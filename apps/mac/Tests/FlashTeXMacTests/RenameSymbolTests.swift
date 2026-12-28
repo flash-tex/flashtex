@@ -104,14 +104,14 @@ final class RenameSymbolTests: XCTestCase {
         XCTAssertTrue(m.editorNavigation.renameShown)
         XCTAssertEqual(m.editorNavigation.renameSymbol, .command("R"))
         XCTAssertEqual(m.editorNavigation.renameNewName, "R")
-        m.planRenameSymbol()
+        await m.planRenameSymbol()
         XCTAssertEqual(m.editorNavigation.renameStatus, "The new name is the current name.")
         m.editorNavigation.renameNewName = "Rn"
-        m.planRenameSymbol()
+        await m.planRenameSymbol()
         XCTAssertEqual(m.editorNavigation.renameStatus, "Refused: \\Rn already exists in the project.")
         XCTAssertNil(m.editorNavigation.renamePlan)
         m.editorNavigation.renameNewName = "\\Reals"
-        m.planRenameSymbol()
+        await m.planRenameSymbol()
         XCTAssertEqual(m.editorNavigation.renamePlan?.summary, "3 occurrences in 2 files")
         XCTAssertTrue(m.editorNavigation.renameStatus.hasPrefix("Proposal: 3 occurrences in 2 files — one undoable edit per open document"))
         await m.applyRenameSymbol()
@@ -122,13 +122,36 @@ final class RenameSymbolTests: XCTestCase {
         XCTAssertEqual(m.navigationNote, "Rename \\R to Reals: 2 of 2 files changed (⌘Z undoes it in each one).")
     }
 
+    /// Esc while Apply reads the project again: nothing is renamed.
+    func testClosingTheSheetDuringApplyRenamesNothing() async {
+        let main = "\\newcommand{\\R}{\\mathbb{R}}\n$\\R$"
+        let m = model(main: main, ch: "\\R and \\Rn")
+        m.caretUTF16 = 30
+        m.presentRenameSymbol()
+        m.editorNavigation.renameNewName = "\\Reals"
+        await m.planRenameSymbol()
+        XCTAssertNotNil(m.editorNavigation.renamePlan)
+        let apply = Task { await m.applyRenameSymbol() }
+        while !m.editorNavigation.renameApplying { await Task.yield() }
+        m.editorNavigation.renameShown = false
+        await apply.value
+        XCTAssertEqual(m.activeText, main)
+        XCTAssertEqual(m.documents[1].text, "\\R and \\Rn")
+        XCTAssertEqual(m.editorNavigation.renamesApplied, [])
+        // The next Apply, with the sheet open again, renames.
+        m.editorNavigation.renameShown = true
+        await m.planRenameSymbol()
+        await m.applyRenameSymbol()
+        XCTAssertEqual(m.documents[1].text, "\\Reals and \\Rn")
+    }
+
     func testRenameLabelAcrossDocumentsAndRefusals() async {
         let m = model(main: "\\section{A}\\label{sec:a}\nSee \\ref{sec:a}.", ch: "\\autoref{sec:a} \\cref{sec:a,sec:b}")
         m.caretUTF16 = 20
         m.presentRenameSymbol()
         XCTAssertEqual(m.editorNavigation.renameSymbol, .label("sec:a"))
         m.editorNavigation.renameNewName = "sec:intro"
-        m.planRenameSymbol()
+        await m.planRenameSymbol()
         XCTAssertEqual(m.editorNavigation.renamePlan?.summary, "4 occurrences in 2 files")
         await m.applyRenameSymbol()
         XCTAssertEqual(m.activeText, "\\section{A}\\label{sec:intro}\nSee \\ref{sec:intro}.")
@@ -166,10 +189,10 @@ final class RenameSymbolTests: XCTestCase {
         m.presentRenameSymbol()
         XCTAssertEqual(m.editorNavigation.renameSymbol, .label("ch:pages"))
         m.editorNavigation.renameNewName = "ch:other"
-        m.planRenameSymbol()
+        await m.planRenameSymbol()
         XCTAssertEqual(m.editorNavigation.renameStatus, "Refused: ch:other already exists in the project.", "an unopened file's key collides too")
         m.editorNavigation.renameNewName = "ch:paging"
-        m.planRenameSymbol()
+        await m.planRenameSymbol()
         let plan = try XCTUnwrap(m.editorNavigation.renamePlan)
         XCTAssertEqual(plan.summary, "3 occurrences in 3 files")
         XCTAssertEqual(plan.unopened, ["ch1.tex", "ch3.tex"])
@@ -191,7 +214,7 @@ final class RenameSymbolTests: XCTestCase {
         m.caretUTF16 = 20
         m.presentRenameSymbol()
         m.editorNavigation.renameNewName = "sec:first"
-        m.planRenameSymbol()
+        await m.planRenameSymbol()
         XCTAssertNotNil(m.editorNavigation.renamePlan)
         m.editorNavigation.renameNewName = "sec:second"
         XCTAssertNil(m.editorNavigation.renamePlan, "Apply is disabled until the new name is planned")
@@ -199,9 +222,30 @@ final class RenameSymbolTests: XCTestCase {
         await m.applyRenameSymbol()
         XCTAssertNil(m.pendingEdit)
         XCTAssertEqual(m.documents.map(\.text), [main, "\\ref{sec:a}"], "nothing is written")
-        m.planRenameSymbol()
+        await m.planRenameSymbol()
         await m.applyRenameSymbol()
         XCTAssertEqual(m.documents[1].text, "\\ref{sec:second}")
+    }
+
+    /// Planning reads and scans every chapter of the project: the main
+    /// thread goes on meanwhile, and a name typed then drops the plan made
+    /// for the earlier one. Two clicks on Apply rename once.
+    func testPlanningLeavesTheMainThreadFree() async {
+        let m = model(main: "\\section{A}\\label{sec:a}", ch: "\\ref{sec:a}")
+        m.caretUTF16 = 20
+        m.presentRenameSymbol()
+        m.editorNavigation.renameNewName = "sec:first"
+        let planning = Task { await m.planRenameSymbol() }
+        await Task.yield()
+        XCTAssertNil(m.editorNavigation.renamePlan, "the plan was made before the main thread went on")
+        m.editorNavigation.renameNewName = "sec:second"
+        await planning.value
+        XCTAssertNil(m.editorNavigation.renamePlan, "a plan for a name no longer in the field")
+        await m.planRenameSymbol()
+        let clicks = (0 ..< 2).map { _ in Task { await m.applyRenameSymbol() } }
+        for click in clicks { await click.value }
+        XCTAssertEqual(m.documents[1].text, "\\ref{sec:second}")
+        XCTAssertEqual(m.navigationNote, "Rename sec:a to sec:second: 2 of 2 files changed (⌘Z undoes it in each one).")
     }
 
     /// The project's text changed after Plan (Live Share, a file on disk):
@@ -211,7 +255,7 @@ final class RenameSymbolTests: XCTestCase {
         m.caretUTF16 = 20
         m.presentRenameSymbol()
         m.editorNavigation.renameNewName = "sec:b"
-        m.planRenameSymbol()
+        await m.planRenameSymbol()
         let changed = "Longer text first \\ref{sec:a} and \\ref{sec:a}"
         m.documents[1].text = changed
         await m.applyRenameSymbol()

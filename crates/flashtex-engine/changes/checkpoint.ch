@@ -42,6 +42,13 @@
 % line (both read |first|). The inline test is the same comparison as
 % before; nothing here changes what the program computes.
 %
+% A macro that calls itself without end (\.{\\newcommand\{\}} in a beamer
+% preamble, half typed) never comes to a checkpoint, where newer work could
+% stop the run. |end_token_list|, which every such loop goes through, asks
+% |flashtex_long_run| (one load of a flag the host's timer sets) and then
+% |flashtex_end_long_run|, which leaves the run only if newer work has
+% waited for it too long (src/checkpoint.rs, |LOOK|).
+%
 % GPL-2.0-or-later, like the rest of crates/flashtex-engine.
 
 @x pdftex.web l.1848 - a line read from the terminal is counted (READ-TRACK)
@@ -67,6 +74,17 @@ begin flashtex_level_opened; update_terminal; {now the user sees the prompt for 
     if dorm_level>ckpt_arm_level then pop_watch:=dorm_level else pop_watch:=ckpt_arm_level;
     end;
   end
+@z
+
+@x pdftex.web l.8262 - a run that goes on without end is looked at
+pop_input;
+check_interrupt;
+end;
+@y
+pop_input;
+check_interrupt;
+if flashtex_long_run then flashtex_end_long_run;
+end;
 @z
 
 @x pdftex.web l.8324 (after changes/web2c-run.ch) - a new input level is counted (READ-TRACK)
@@ -177,6 +195,8 @@ so an engine that is not asked for checkpoints never calls the hook.
 procedure flashtex_checkpoint_hook; external;
 procedure flashtex_level_opened; external;
 function flashtex_dest_matrixused:boolean; external;
+function flashtex_long_run:boolean; external;
+procedure flashtex_end_long_run; external;
 
 @* \[55] Index.
 @z

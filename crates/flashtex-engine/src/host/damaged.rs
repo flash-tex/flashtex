@@ -11,9 +11,10 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 /// Not written by a TeX run as text: its outputs with bytes of their own,
-/// and what an author writes.
+/// and what an author writes (`crop.dtx` and `crop.ins` of the job `crop`).
 const LEFT_ALONE: &[&str] = &[
-    "pdf", "gz", "synctex", "dvi", "xdv", "fmt", "tex", "ltx", "bib", "sty", "cls",
+    "pdf", "gz", "synctex", "dvi", "xdv", "fmt", "tex", "ltx", "bib", "sty", "cls", "dtx", "ins",
+    "clo", "def", "cfg", "fd", "bst",
 ];
 
 /// Remove the damaged files of the document in `root` from its output
@@ -92,6 +93,8 @@ mod tests {
             "chapters/one.aux",
             "out/main.pdf",
             "out/main.tex",
+            "out/main.dtx",
+            "out/main.ins",
             "out/notes.txt",
         ];
         std::fs::create_dir_all(root.join("chapters")).unwrap();

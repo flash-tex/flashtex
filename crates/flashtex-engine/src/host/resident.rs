@@ -1005,6 +1005,10 @@ struct DocTools {
     /// (`incr::Report::deferred`), and that compile (connection, request,
     /// id): a follow-up compile is owed even if the tools change nothing.
     deferred: Option<(Arc<Conn>, Json, i64)>,
+    /// The follow-up compile about to run is of the document without a
+    /// tool's file TeX stopped in (`drop_a_bad_tool_file`): no tool runs
+    /// after it, which would make the same file again.
+    without: bool,
 }
 
 /// For the tests of an idle save cut off (`Engine::save_idle`):
@@ -1603,6 +1607,7 @@ impl Engine {
             // and used now, `super::s0cache`)
             if let Some(p) = &s0_path {
                 super::leave::opened(p);
+                super::crash::drop_suspects(p);
                 super::s0cache::hold(&[p, &p.with_extension("s1")]);
             }
             if let Err(e) = self.open(job.clone()) {
@@ -1654,6 +1659,7 @@ impl Engine {
             }
         }
         let reopen = doc.compiles == 0 && s0_path.as_ref().is_some_and(|p| p.is_file());
+        super::crash::opening(s0_path.as_deref().filter(|_| reopen));
         // A stored S₁ (lane COLD-OPEN): the pages a reopen from it ships
         // first are from S₁'s on, and the document had its run's count.
         // (read once: the open checks and loads this one)
@@ -1791,20 +1797,11 @@ impl Engine {
                 .set_user_edit(cause.is_none() && has_edits(&req));
             // (the last edit is where the user types)
             let last = req.get("edits").and_then(Json::as_array);
-            let last = last.and_then(|a| a.last()).and_then(|e| {
-                let at = u64::try_from(e.int_field("offset")?).ok()?;
-                Some((e.str_field("path")?.to_string(), at))
-            });
-            // (a whole buffer names no place: where the server found it to be)
-            let typed = conn.typed.lock().unwrap_or_else(|p| p.into_inner()).clone();
-            let place = match (&last, typed) {
-                (None, Some(incr::Place::Caret { path, offset })) if has_edits(&req) => {
-                    Some((path, offset))
-                }
-                _ => last,
-            };
             doc.session
-                .set_focus(place.as_ref().map(|(p, at)| (p.as_str(), *at)));
+                .set_focus(last.and_then(|a| a.last()).and_then(|e| {
+                    let at = u64::try_from(e.int_field("offset")?).ok()?;
+                    Some((e.str_field("path")?, at))
+                }));
             let live = self.live.clone();
             doc.session
                 .set_on_provisional(Some(std::rc::Rc::new(move |waits: Option<usize>| {
@@ -1867,7 +1864,11 @@ impl Engine {
                 .str_field("external_tools")
                 .and_then(Policy::parse)
                 .unwrap_or(self.cfg.tools.default);
-            let rounds_left = cause.is_none() || doc.tools.rounds < external::MAX_ROUNDS;
+            if cause.is_none() {
+                doc.tools.without = false;
+            }
+            let rounds_left =
+                !doc.tools.without && (cause.is_none() || doc.tools.rounds < external::MAX_ROUNDS);
             doc.tools.deferred = None;
             if policy == Policy::Auto && rounds_left {
                 let (root, out_dir, jobname) = (
@@ -1897,6 +1898,7 @@ impl Engine {
                 doc.session.set_defer(None);
             }
         }
+        super::crash::panic_test();
         let t_run = Instant::now();
         let busy_run = crate::busy::enter(crate::busy::Part::Typeset);
         let mut open_error = None;
@@ -2020,6 +2022,7 @@ impl Engine {
             }
             other => other,
         };
+        super::crash::opening(None);
         let run_ms = t_run.elapsed().as_secs_f64() * 1e3;
         drop(busy_run);
         let _busy = crate::busy::enter(crate::busy::Part::Done);
@@ -2582,6 +2585,10 @@ impl Engine {
             if cause.is_none() {
                 doc.tools.rounds = 0;
             }
+            if drop_a_bad_tool_file(doc, &self.cfg.tools, &conn, &req, id, cause.is_some()) {
+                doc.tools.rounds += 1;
+                return self.compile(conn, follow_up(req), Instant::now(), Some("tools"));
+            }
             settle(doc, &conn, id, false);
             return;
         }
@@ -2654,6 +2661,13 @@ impl Engine {
             waiting() || cut.is_some_and(|(s, l)| s == nth && n + 1 >= l)
         };
         let done = (!s0 || self.save_s0(&waiting)) && (!s1 || self.save_s1(&waiting));
+        let kept = self.doc.as_ref().filter(|_| done).and_then(|d| {
+            let (key, files) = d.session.rewritten()?;
+            Some(super::outs::keep(&self.s0_path(&d.job)?, key, &files))
+        });
+        if let Some(Err(e)) = kept {
+            eprintln!("flashtex-host: keeping the files a run rewrites: {e}");
+        }
         let (n, last, longest) = looks.get();
         server::say(&format!(
             "flashtex-host: {}",
@@ -2858,6 +2872,15 @@ impl Engine {
         };
         let mut kept = std::mem::take(&mut doc.ladder);
         let touched = doc.session.take_touched_from();
+        // (nor does a rung, or S₁, stored before an edit in a file it had
+        // read: `incr::Session::read_since_s0`)
+        let files = doc.session.take_touched_files();
+        if let Some(l) = &doc.s1_last {
+            let id = doc.session.page_checkpoint(l.page);
+            if id.is_none_or(|id| doc.session.read_since_s0(id, &files)) {
+                doc.s1_last = None;
+            }
+        }
         let same_s0 = s0_data.is_some() && doc.s1_last_s0 == s0_data;
         // (a rung's state is the run's page checkpoint at its page now,
         // whatever its id: a reopen's fills take those afresh, `incr::
@@ -2869,7 +2892,7 @@ impl Engine {
                 && same_s0
                 && *k <= total
                 && *k <= touched
-                && now.is_some()
+                && now.is_some_and(|id| !doc.session.read_since_s0(id, &files))
                 && map_there(*m)
                 && super::s1::rung_path(&p1, *k).is_file();
             if !holds {
@@ -3219,6 +3242,10 @@ impl Engine {
             // the client's compile: a new cycle
             doc.tools.rounds = 0;
         }
+        if std::mem::take(&mut doc.tools.without) {
+            settle(doc, &conn, id, false);
+            return;
+        }
         if doc.tools.running {
             doc.tools.pending = Some((conn, req, id));
             return;
@@ -3250,6 +3277,9 @@ impl Engine {
                 doc.tools.rounds += 1;
                 return self.compile(conn, follow_up(req), Instant::now(), Some("tools"));
             }
+            let mut m = doc.tools.memory.lock().unwrap_or_else(|e| e.into_inner());
+            m.forget_skips();
+            drop(m);
             settle(doc, &conn, id, false);
             return;
         }
@@ -3399,9 +3429,45 @@ fn follow_up(req: Json) -> Json {
     }
 }
 
+/// [`external::Snapshot::drop_a_bad_file`] for the compile that just ended,
+/// the tools' follow-up (`made_now`) or the client's own: whether to compile
+/// the document again.
+fn drop_a_bad_tool_file(
+    doc: &mut Doc,
+    cfg: &external::Config,
+    conn: &Conn,
+    req: &Json,
+    id: i64,
+    made_now: bool,
+) -> bool {
+    let policy = req
+        .str_field("external_tools")
+        .and_then(Policy::parse)
+        .unwrap_or(cfg.default);
+    if policy != Policy::Auto || std::mem::take(&mut doc.tools.without) {
+        return false;
+    }
+    let (diags, _) = super::diag::build(
+        &doc.job.root,
+        id,
+        &doc.session.notes(),
+        &doc.session.terminal(),
+    );
+    let snap = external::snapshot(
+        &doc.job.root,
+        &doc.job.out_dir,
+        &doc.job.jobname,
+        doc.session.journal(),
+    );
+    let dropped = snap.drop_a_bad_file(diags, made_now, conn, id);
+    doc.tools.without = dropped && made_now;
+    dropped
+}
+
 /// The client's compile and its follow-ups are over, as far as external
 /// tools go: say so (`TOOL` `settled`, once per cycle, to 3.2 clients):
-/// whether tools ran, and how many follow-up compiles there were.
+/// whether tools ran, how many follow-up compiles there were, and how many
+/// programs are still skipped.
 fn settle(doc: &mut Doc, conn: &Conn, id: i64, limit: bool) {
     let ran = std::mem::take(&mut doc.tools.active);
     if conn.minor < 2 {
@@ -3413,6 +3479,9 @@ fn settle(doc: &mut Doc, conn: &Conn, id: i64, limit: bool) {
         ("ran".to_string(), Json::Bool(ran)),
         ("rounds".to_string(), Json::Int(doc.tools.rounds as i64)),
     ];
+    let m = doc.tools.memory.lock().unwrap_or_else(|e| e.into_inner());
+    kv.push(("skipped".to_string(), Json::Int(m.skipped() as i64)));
+    drop(m);
     if limit {
         kv.push(("limit".to_string(), Json::Bool(true)));
     }

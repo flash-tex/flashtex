@@ -107,14 +107,18 @@ pub fn shell_status(cmd: &[u8]) -> i32 {
             return status;
         }
     }
-    live_status(cmd)
+    live_status(crate::os::shell_command(cmd))
 }
 
-fn live_status(cmd: &[u8]) -> i32 {
-    crate::os::shell_command(cmd)
-        .status()
-        .map(|s| s.code().unwrap_or(-1))
-        .unwrap_or(127)
+/// The exit status, as [`shell_status`] gives it, of `cmd` run in `dir`.
+pub(crate) fn status_in(cmd: &[u8], dir: &std::path::Path) -> i32 {
+    let mut c = crate::os::shell_command(cmd);
+    c.current_dir(dir);
+    live_status(c)
+}
+
+fn live_status(mut c: std::process::Command) -> i32 {
+    c.status().map(|s| s.code().unwrap_or(-1)).unwrap_or(127)
 }
 
 fn enabled() -> bool {
@@ -626,7 +630,7 @@ fn replay_or_record(cmd: &[u8], md5: &str, state: State) -> i32 {
                 // run removes, its inputs, in place; the live run below
                 // makes what it makes of that)
                 crate::system::file_trace(|| format!("replay failed: {e}"));
-                return live_status(cmd);
+                return live_status(crate::os::shell_command(cmd));
             }
         }
     }

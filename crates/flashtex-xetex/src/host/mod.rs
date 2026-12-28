@@ -706,7 +706,9 @@ fn compile_thread(
             s
         };
         if superseded {
-            let _ = job.apply_files();
+            // (what it could not change is missing from the next compiles'
+            // text too, so the client is told)
+            apply_files(out, &job);
             let o = compile::Outcome::none("cancelled");
             done(out, &job, &o, t0, None, held.keeps(&job), &mut shown);
             continue;
@@ -728,6 +730,23 @@ fn compile_thread(
     }
 }
 
+/// Makes the changes to the files `job` carries; a failure is an `ERROR`.
+fn apply_files(out: &Out, job: &Job) -> bool {
+    let Err(e) = job.apply_files() else {
+        return true;
+    };
+    send_json(
+        out,
+        kind::ERROR,
+        &obj([
+            ("id", Json::Int(job.id)),
+            ("code", js("files")),
+            ("message", js(e)),
+        ]),
+    );
+    false
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_job(
     host: &Host,
@@ -742,16 +761,7 @@ fn run_job(
     held: &mut Held,
     shown: &mut Shown,
 ) {
-    if let Err(e) = job.apply_files() {
-        send_json(
-            out,
-            kind::ERROR,
-            &obj([
-                ("id", Json::Int(job.id)),
-                ("code", js("files")),
-                ("message", js(e)),
-            ]),
-        );
+    if !apply_files(out, job) {
         let o = compile::Outcome::none("failed");
         done(out, job, &o, t0, None, held.keeps(job), shown);
         return;
@@ -966,6 +976,7 @@ fn run_job(
                     ("event".to_string(), js("settled")),
                     ("ran".to_string(), Json::Bool(ran_any)),
                     ("rounds".to_string(), Json::Int(rounds as i64)),
+                    ("skipped".to_string(), Json::Int(memory.skipped() as i64)),
                 ];
                 if again && rounds >= compile::MAX_ROUNDS {
                     f.push(("limit".into(), Json::Bool(true)));

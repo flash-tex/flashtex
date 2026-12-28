@@ -984,30 +984,34 @@ impl Globals {
             if (s >= self.str_ptr) {
                 s = 65541i32;
             } else {
-                if (s < biggest_char) {
-                    if (s < 0i32) {
-                        s = 65541i32;
-                    } else {
-                        {
-                            if (self.selector > pseudo) {
-                                {
-                                    self.print_char(s);
-                                    break 'l_exit_f;
-                                }
-                            }
-                            if (s == __av_eqtb[crate::ix::U(((7892313i32) - 1) as usize)].int()) {
-                                if (self.selector < pseudo) {
+                if (s == biggest_char) {
+                    break 'l_exit_f;
+                } else {
+                    if (s < biggest_char) {
+                        if (s < 0i32) {
+                            s = 65541i32;
+                        } else {
+                            {
+                                if (self.selector > pseudo) {
                                     {
-                                        self.print_ln();
+                                        self.print_char(s);
                                         break 'l_exit_f;
                                     }
                                 }
+                                if (s == __av_eqtb[crate::ix::U(((7892313i32) - 1) as usize)].int()) {
+                                    if (self.selector < pseudo) {
+                                        {
+                                            self.print_ln();
+                                            break 'l_exit_f;
+                                        }
+                                    }
+                                }
+                                nl = __av_eqtb[crate::ix::U(((7892313i32) - 1) as usize)].int();
+                                __av_eqtb[crate::ix::U(((7892313i32) - 1) as usize)].set_int((1i32).wrapping_neg());
+                                self.print_char(s);
+                                __av_eqtb[crate::ix::U(((7892313i32) - 1) as usize)].set_int(nl);
+                                break 'l_exit_f;
                             }
-                            nl = __av_eqtb[crate::ix::U(((7892313i32) - 1) as usize)].int();
-                            __av_eqtb[crate::ix::U(((7892313i32) - 1) as usize)].set_int((1i32).wrapping_neg());
-                            self.print_char(s);
-                            __av_eqtb[crate::ix::U(((7892313i32) - 1) as usize)].set_int(nl);
-                            break 'l_exit_f;
                         }
                     }
                 }

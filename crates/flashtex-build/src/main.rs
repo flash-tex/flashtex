@@ -343,10 +343,7 @@ impl Project {
     }
 
     fn jobname(&self) -> String {
-        self.main
-            .strip_suffix(".tex")
-            .unwrap_or(&self.main)
-            .to_string()
+        flashtex_display_list::job::job_name(&self.root, &self.main)
     }
 
     /// The progress cache file for this main file (`progress::cache_file`).
@@ -1986,7 +1983,8 @@ mod tests {
             root: dir.clone(),
             main: "notes.txt".into(),
         };
-        assert_eq!(p.jobname(), "notes.txt");
+        assert_eq!(p.jobname(), "notes");
+        assert_eq!(p.target(None), dir.join("notes.pdf"));
         assert_eq!(p.target(Some(Path::new("x.pdf"))), PathBuf::from("x.pdf"));
         assert_eq!(p.expected_pages(&Progress::new(progress::Mode::Off)), None);
         let _ = std::fs::remove_dir_all(&dir);

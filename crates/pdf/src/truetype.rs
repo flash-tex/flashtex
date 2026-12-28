@@ -586,10 +586,12 @@ fn parse_cmap(cmap: &[u8]) -> Result<BTreeMap<u32, u16>, String> {
             best = Some((rank, offset));
         }
     }
-    let Some((rank, at)) = best else {
-        return Err("no Unicode cmap subtable of format 4 or 12".into());
-    };
     let mut map = BTreeMap::new();
+    // A symbol font (Webdings, Wingdings) has none: its glyphs are drawn by
+    // number, and no character reaches them.
+    let Some((rank, at)) = best else {
+        return Ok(map);
+    };
     if rank == 2 {
         let groups = rd_u32(cmap, at + 12)? as usize;
         for g in 0..groups {

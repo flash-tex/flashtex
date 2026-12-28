@@ -117,6 +117,16 @@ final class EngineV3AppParityTests: XCTestCase {
         XCTAssertEqual(s.hostStarts, 4, "the first start and three restarts")
         try await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertEqual(s.hostStarts, 4, "no more starts while it is stopped")
+        // The text that ended the engine is edited: one try more, and it
+        // gives up at once if that ends it too (no user has to know ⌘B).
+        model.autoCompile = true
+        for n in 5 ... 6 {
+            s.textChanged(model: model, activeText: "edited \(n)")
+            XCTAssertEqual(s.hostStarts, n, "an edit starts the host")
+            let again = try await waitUntil(20) { self.failedRepeatedly(s) }
+            XCTAssertTrue(again, "phase \(s.phase), \(s.hostStarts) starts")
+            XCTAssertEqual(s.hostStarts, n)
+        }
     }
 
     /// The fake host (`/usr/bin/false`) exits as soon as it starts. The first
@@ -275,7 +285,7 @@ final class EngineV3AppParityTests: XCTestCase {
         XCTAssertEqual(conflict.ours, chosen.expectedDiskSHA256)
         XCTAssertEqual(conflict.theirs, after.sha256)
         XCTAssertEqual(report.state, .failed(reason: conflict.exportSummary))
-        XCTAssertTrue(conflict.exportSummary.contains("the existing file is kept"), conflict.exportSummary)
+        XCTAssertTrue(conflict.exportSummary.contains("Nothing there was replaced"), conflict.exportSummary)
         XCTAssertEqual(model.captureNote, conflict.exportSummary)
         XCTAssertFalse(model.engineV3.exporting, "the engine was never asked for the PDF")
         XCTAssertEqual(Snapshot(out), after, "the newer file on disk is kept")
