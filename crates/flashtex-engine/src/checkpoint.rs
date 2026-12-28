@@ -422,12 +422,11 @@ const LONG_PAGE_S: (f64, f64) = (0.2, 3.0);
 const LONG_START_S: (f64, f64) = (1.0, 9.0);
 
 /// A page slower than any before is given up too, and starts again with the
-/// next key: every so many runs given up in a row ([`GIVEN_UP`]), one gets
-/// [`LONG_PAGE_S`]'s most, twice that the next time, and so on up to
-/// [`LONGEST_S`] (the app ends a host that was silent for a minute of
-/// processor time).
-const PATIENT_EACH: u32 = 8;
-const LONGEST_S: f64 = 40.0;
+/// next key: the 16th run given up in a row ([`GIVEN_UP`]), the 32nd, the
+/// 64th and so on get the most. Not more often, nor longer: a theorem typed
+/// before its `\end` is that many runs too, and each such turn holds up the
+/// keys typed meanwhile. (A page slower still shows once the typing pauses.)
+const PATIENT_FROM: u32 = 16;
 
 /// The longest time over a page, and to a first checkpoint, in microseconds
 /// of engine time (0: none yet).
@@ -462,9 +461,9 @@ fn long_run_s(from_start: bool, shipped: usize) -> f64 {
         0 => most,
         us => (1.25 * us as f64 / 1e6).clamp(least, most),
     };
-    let n = given_up_on(shipped);
-    if n % PATIENT_EACH == PATIENT_EACH - 1 {
-        (most * f64::from(1u32 << (n / PATIENT_EACH).min(6))).min(LONGEST_S)
+    let turn = given_up_on(shipped) + 1;
+    if turn >= PATIENT_FROM && turn.is_power_of_two() {
+        most
     } else {
         once
     }
