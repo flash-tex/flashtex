@@ -301,7 +301,9 @@ document made of nearly full lines). The preview sets them without stretch or sh
 (changes/unsetglue.ch, `flashtex_glue_unset`), so they do not depend on the edits before. An export
 and the command line keep pdfTeX's words. A run there that replayed a call before it read any (D9,
 or BOX-MEMO switched on) starts over at its end without replays (`capacity::note_unset`), and so
-does one that read a destination's unset words.
+does one that read a destination's unset words. That would make many exports run twice (2406.11852v2: 10
+to 19 s), so D9 does not replay there while font expansion is on (`flashtex_intr_call`). It saves
+nothing on such a document unless siunitx is loaded, where it saves about 1 ms per heading.
 
 **So the preview can differ from the PDF on such a line, where pdfTeX itself outputs a leftover.**
 Counted in from-scratch exports on 12-27 (each equal to TeX Live's PDF): one such line in 39 pages
