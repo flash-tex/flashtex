@@ -1066,7 +1066,10 @@ impl Globals {
             .collect()
     }
 
-    /// `print_err` starts a message.
+    /// `print_err` starts a message. (Out of line: it is part of every hot
+    /// routine that can fail.)
+    #[cold]
+    #[inline(never)]
     pub fn dg_mark(&mut self) {
         if enabled() {
             let n = crate::system::terminal_len();
@@ -1075,6 +1078,8 @@ impl Globals {
     }
 
     /// A place that raises `history` to `warning_issued` (`WARNINGS`).
+    #[cold]
+    #[inline(never)]
     pub fn dg_warning(&mut self) {
         WARNINGS.with(|e| e.set(e.get() + 1));
     }

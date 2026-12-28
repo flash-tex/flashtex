@@ -39,7 +39,8 @@ ROOT = Path(__file__).resolve().parents[2]
 LIST = Path(__file__).with_name("engine_statics.txt")
 CRATES = ("crates/flashtex-engine/src", "crates/flashtex-xetex/src")
 CLASSES = {"saved", "journal", "command", "cache", "config", "session", "unreviewed"}
-STATIC = re.compile(r"^[^\n/]*\bstatic (?:mut )?(\w+)\s*:", re.M)
+# (`&'static crate::T` in a signature is a lifetime, not a static)
+STATIC = re.compile(r"^[^\n/]*\bstatic (?:mut )?(\w+)\s*:(?!:)", re.M)
 
 # ExtRecord fields `restore_ext` does not put back itself.
 NOT_PUT_BACK = {

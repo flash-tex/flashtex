@@ -68,28 +68,26 @@
 % |p|, [24.341]) are get_next_file's, where enctex2.ch's file part uses
 % them.
 %
-% [4] pass_text (section 494): skipped tokens of a token list, read in place.
+% [4] pass_text (section 494): skipped tokens of a token list, read by a run.
 %
 % pass_text skips the text of a false conditional: for each token it calls
 % get_next and looks at cur_cmd (and at cur_chr for fi_or_else). Most of
-% that text comes from token lists (macro bodies), and get_next's fast
-% path [3] stores cur_cs, cur_cmd and cur_chr for every token. Here, while
-% no intrinsic is being recorded, a token of a token list that [3]'s fast
-% path would take (loc<>null; a control sequence whose eq_type is below
-% outer_call and not tab_mark..car_ret while align_state=0; a character
-% token that is not out_param and not tab_mark while align_state=0) is
-% read in place: loc moves on, the read-set hook runs for a control
-% sequence as in [3], a brace steps align_state as in [3], and cur_cs,
-% cur_cmd and cur_chr are not stored. A control sequence whose command is
-% fi_or_else or if_test, and every other token, goes to get_next, as
-% before. So cur_cmd and cur_chr hold what pass_text's own get_next would
-% have left whenever they are read: pass_text reads them only right after
-% get_next, and it leaves with the three set by the get_next of the
-% fi_or_else that ends it. Nothing between two tokens reads them: the loop
-% runs no other code, and get_next's exit hook (flashtex_intr_next) runs
-% only while a recording is in progress, when every token goes through
-% get_next. A token not read in place leaves the state as get_next found
-% it.
+% that text comes from token lists (macro bodies). flashtex_skip_run
+% (src/argcopy.rs), called before each get_next on a token list, makes whole
+% rounds of the loop at once and returns the level l after them. While no
+% intrinsic and no box is being recorded, it reads a token that [3]'s fast
+% path would take: loc moves on, a brace steps align_state, and l goes up at
+% an if_test and down at a \fi, as section 494 does it. It stops before
+%   - a fi_or_else at level 0, which ends the skipping;
+%   - a control sequence whose eq_type is outer_call or more;
+%   - a command tab_mark..car_ret (car_ret=out_param), whatever align_state
+%     is: these are rare here, and get_next sees what each of them is;
+%   - a control sequence the read-set has not noted yet;
+%   - the end of the list.
+% get_next reads the token it stops at, as before. cur_cs, cur_cmd and
+% cur_chr are not stored for the tokens the run reads: pass_text looks at
+% them only right after get_next, and it leaves with the three set by the
+% get_next of the fi_or_else that ends it.
 %
 % [5] macro_call (section 392): a delimited argument's tokens, read in place.
 %
@@ -189,6 +187,30 @@
 %   - cur_tok is not stored, as nothing reads it before the loop's next token
 %     assigns it; no_new_control_sequence is set as [6] sets it.
 % dl_new_node does nothing for these words (scanner_status is matching).
+%
+% [13] scan_toks (section 477): a body's tokens stored by the run.
+%
+% flashtex_text_run (src/argcopy.rs) is [12]'s run for the body of a
+% definition or a token list: it is called before each token of the body
+% that comes from a token list, with p the last word stored, and makes whole
+% rounds of the loop of section 477. When the body is not expanded it takes
+% what [7] reads in place and stores. When it is (xpand), a token whose
+% command is at most max_command leaves the loop of section 478 at once and
+% x_token makes the same cur_tok of it, so those are taken, and no others.
+% A mac_param, the brace that closes the body, and what get_next treats
+% specially end the run. The words are the ones store_new_token would take
+% ([12]). It does nothing while a box or an intrinsic is being recorded.
+%
+% [14] \csname and \ifcsname (sections 372, 374): a name by runs.
+%
+% flashtex_name_run takes the characters of the name that come from a token
+% list, up to the first control sequence, brace, tab_mark or out_param, as
+% [12] does: for each of them get_x_token returns with cur_cs=0 and the token
+% is stored. flashtex_name_chars then copies the list's characters to the
+% buffer as section 374 does. Where one would go past pk_buf_stack
+% (changes/stackpeak.ch) it returns -1 and section 374's own loop runs from
+% the start: only that loop moves the high-water mark or reports an
+% overflow.
 %
 % [2] divide_scaled (section 689): one 64-bit division, not a digit loop.
 %
@@ -357,6 +379,9 @@ loop@+begin if text(p)>0 then if length(text(p))=l then
 @p function flashtex_csx_find(@!j,@!l:integer):pointer; external;
 procedure flashtex_csx_note(@!j,@!l:integer;@!p:pointer); external;
 function flashtex_arg_run(@!p:pointer;@!n:halfword):pointer; external;
+function flashtex_text_run(@!p:pointer;@!n:halfword;@!x:boolean):pointer; external;
+function flashtex_name_run(@!p:pointer):pointer; external;
+function flashtex_name_chars(@!r:pointer):integer; external;
 function id_lookup(@!j,@!l:integer):pointer; {search the hash table}
 label done, {go here when the walk has found or entered the name}
   found; {go here if you found it}
@@ -478,6 +503,24 @@ if state=token_list then if loc<>null then
 if c<0 then get_next_slow
 else if intr_rec_on then flashtex_intr_next;
 end;
+@z
+
+@x [25] m.372 - a name's characters taken from a token list by the run [14]
+repeat get_x_token;
+@y
+repeat if state=token_list then p:=flashtex_name_run(p);
+get_x_token;
+@z
+
+@x [25] m.372 - ... and put in the buffer by it
+j:=first; p:=link(r);
+while p<>null do
+@y
+j:=flashtex_name_chars(r);
+if j>=0 then p:=null
+else  begin j:=first; p:=link(r);
+  end;
+while p<>null do
 @z
 
 @x [25] m.389 l.9326 - macro_call: a delimited argument's tokens, read in place [5]
@@ -632,6 +675,16 @@ label found,continue,done,done1,done2,done3,found1;
 @!c:integer; {its command code}
 @z
 
+@x [27] m.477 - scan_toks: a body's tokens stored by the run [13]
+loop@+  begin if xpand then @<Expand the next part of the input@>
+@y
+loop@+  begin if state=token_list then
+    begin c:=align_state; p:=flashtex_text_run(p,unbalance,xpand);
+    unbalance:=unbalance+align_state-c;
+    end;
+  if xpand then @<Expand the next part of the input@>
+@z
+
 @x [27] m.477 - scan_toks: a body's tokens, read in place [7]
   else begin intr_weak:=true; get_token; intr_weak:=false;
     end;
@@ -680,39 +733,15 @@ begin save_scanner_status:=scanner_status; scanner_status:=skipping; l:=0;
 skip_line:=line;
 loop@+  begin get_next;
 @y
-@p procedure pass_text;
-label done, continue;
+@p function flashtex_skip_run(@!l:integer):integer; external;
+procedure pass_text;
+label done;
 var l:integer; {level of $\.{\\if}\ldots\.{\\fi}$ nesting}
 @!save_scanner_status:small_number; {|scanner_status| upon entry}
-@!t:halfword; {a token}
-@!q:pointer; {the control sequence of |t|}
-@!c:integer; {its command code}
 @!wn:boolean; {|write_noexpanding|, which skipping cannot change}
 begin save_scanner_status:=scanner_status; scanner_status:=skipping; l:=0;
 skip_line:=line; wn:=write_noexpanding;
-loop@+  begin continue:
-  if state=token_list then if loc<>null then if not intr_rec_on then
-    if not wn then
-    begin t:=info(loc);
-    if t>=cs_token_flag then
-      begin q:=t-cs_token_flag; c:=eq_type(q);
-      if (c<outer_call)and((c>car_ret)or(c<tab_mark)or(align_state<>0)) then
-        begin if (c<>fi_or_else)and(c<>if_test) then
-          begin loc:=link(loc);
-          if rs_on then if not rs_seen[q] then flashtex_cs_read(q);
-          goto continue;
-          end;
-        end;
-      end
-    else  begin c:=t div @'400;
-      if (c<>out_param)and((c<>tab_mark)or(align_state<>0)) then
-        begin loc:=link(loc);
-        if c=left_brace then incr(align_state)
-        else if c=right_brace then decr(align_state);
-        goto continue;
-        end;
-      end;
-    end;
+loop@+  begin if state=token_list then if not wn then l:=flashtex_skip_run(l);
   get_next;
 @z
 
@@ -813,6 +842,24 @@ loop@+  begin if not intr_rec_on then if not bm_rec_on then
   done: get_token;
   if cur_tok<right_brace_limit then
     if cur_cmd<right_brace then incr(unbalance)
+@z
+
+@x [53a] \.{\\ifcsname} - a name's characters taken from a token list by the run [14]
+  repeat get_x_token;
+@y
+  repeat if state=token_list then p:=flashtex_name_run(p);
+  get_x_token;
+@z
+
+@x [53a] \.{\\ifcsname} - ... and put in the buffer by it
+m:=first; p:=link(n);
+while p<>null do
+@y
+m:=flashtex_name_chars(n);
+if m>=0 then p:=null
+else  begin m:=first; p:=link(n);
+  end;
+while p<>null do
 @z
 
 @x enctex2.ch [54/enc\TeX] - read_buffer: what it does without \mubytein, inlined [9]

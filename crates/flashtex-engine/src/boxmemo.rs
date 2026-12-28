@@ -3545,8 +3545,13 @@ impl Seen {
         if self.freed.len() <= w {
             self.freed.resize(w + 1, 0);
         }
-        self.freed[w] |= 1u64 << (e as usize % 64);
-        self.freed_lists.push(e);
+        // (once each: a long run frees the same words tens of millions of
+        // times)
+        let bit = 1u64 << (e as usize % 64);
+        if self.freed[w] & bit == 0 {
+            self.freed[w] |= bit;
+            self.freed_lists.push(e);
+        }
     }
 
     fn was_freed(&self, e: i32) -> bool {
@@ -4826,8 +4831,10 @@ impl Globals {
     }
 
     /// `delete_token_ref` frees the token list at reference count `p`: the
-    /// meanings found equal to it go (§12.4).
-    #[inline]
+    /// meanings found equal to it go (§12.4). (Out of line: `get_next` and
+    /// `macro_call` free lists, and with the thread-local in them would ask
+    /// for its address at each call.)
+    #[inline(never)]
     pub fn flashtex_bm_freed(&mut self, p: i32) {
         if !SEEN_ANY.with(|a| a.get()) {
             return;
@@ -12650,6 +12657,8 @@ mod tests {
         define(&mut g, LATE, 2000, &[6]);
         assert!(is(&g, LATE, &[6]));
         g.flashtex_bm_freed(3000);
+        g.flashtex_bm_freed(3000);
+        assert_eq!(with_seen(&g, |s| s.freed_lists.len()), 1, "a list is noted once");
         define(&mut g, REUSED, 3000, &[7]);
         assert!(is(&g, REUSED, &[7]));
         let names = [Absent::new(vec![97, 98]), Absent::new(vec![98, 99])];

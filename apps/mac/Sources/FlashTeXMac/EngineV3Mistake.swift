@@ -411,9 +411,22 @@ enum EngineV3Mistake {
         return (.init(path: f.file, startByte: r.lowerBound + from, endByte: r.lowerBound + end), "\(name)\(line) reports this.")
     }
 
+    /// The character of "There is no 中 (U+4E2D) in font …"; nil for the one
+    /// that stands for a byte that is not UTF-8 (no text has it).
+    static func missingCharacter(_ message: String) -> String? {
+        guard let hex = message.range(of: #"(?<=\(U\+)[0-9A-Fa-f]+(?=\) in font)"#, options: .regularExpression),
+              let code = UInt32(message[hex], radix: 16), code != 0xFFFD, let c = Unicode.Scalar(code) else { return nil }
+        return String(c)
+    }
+
+    /// The first `character` in the texts that is not in a comment.
+    static func first(_ character: String, in texts: [String: String]) -> RuntimeV1.SourceRange? {
+        EngineV3DiagPresent.matches(NSRegularExpression.escapedPattern(for: character), in: texts).first?.source
+    }
+
     /// Whether a message of this code may read the project's chapters (`withChapters`).
     static func readsChapters(_ code: String) -> Bool {
-        code == "latex/environment-mismatch" || code == "tex/emergency-stop" || code.hasPrefix("latex/unused-global-option")
+        code == "latex/environment-mismatch" || code == "tex/emergency-stop" || code == "tex/missing-character" || code.hasPrefix("latex/unused-global-option")
     }
 
     /// The chapters `texts` input, and theirs, read from the project's copy (`text`), with `texts` themselves.
@@ -431,5 +444,24 @@ enum EngineV3Mistake {
             new = next
         }
         return all
+    }
+}
+
+/// The status bar's note about bibtex, biber and makeindex.
+enum EngineV3ToolNote {
+    /// The status bar's words for a program that did not run. The two hosts
+    /// word a missing `.bib` "not found: /p/refs.bib" and "refs.bib not found".
+    static func notRun(_ tool: String, because reason: String) -> String {
+        let names = reason.hasPrefix("not found: ") ? reason.dropFirst("not found: ".count) : reason.hasSuffix(" not found") ? reason.dropLast(" not found".count) : ""
+        guard !names.isEmpty else { return "\(tool) not run: \(reason)" }
+        let files = names.components(separatedBy: ", ").map { ($0 as NSString).lastPathComponent }
+        return "No bibliography was made: \(files.formatted(.list(type: .and).locale(Locale(identifier: "en")))) \(files.count == 1 ? "was" : "were") not found."
+    }
+
+    /// What is left of `note` when a compile's programs are done: neither
+    /// "Running …" nor, once the host says that it skips none (`skipped`,
+    /// nil from an older host), why one did not run (`skip`).
+    static func settled(_ note: String?, skip: String?, skipped: Int64?) -> String? {
+        note?.hasPrefix("Running ") == true || (note == skip && skipped == 0) ? nil : note
     }
 }
