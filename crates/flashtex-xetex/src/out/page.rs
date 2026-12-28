@@ -52,10 +52,6 @@ pub trait Metrics {
     }
 }
 
-/// An included PDF page is a form without a group (xdvipdfmx gives it
-/// none): PDF paints each of its objects with the alpha in effect, which a
-/// reader that draws the page whole cannot do (spec §4.9).
-
 /// The parts of the line state PDF operators set.
 pub mod line {
     use flashtex_display_list::page::Stroke;

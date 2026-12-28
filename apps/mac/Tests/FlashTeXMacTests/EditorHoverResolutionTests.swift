@@ -168,7 +168,7 @@ final class EditorHoverResolutionTests: XCTestCase {
         // No project root: the hover must not claim the file is missing.
         let unsaved = EI.resolveGraphics("plot.pdf", in: "", context: Context())
         XCTAssertTrue(unsaved.unknown)
-        XCTAssertEqual(unsaved.summary, "Resolved against the project root when the document is saved.")
+        XCTAssertEqual(unsaved.summary, "Resolved against the project folder when the document is saved.")
     }
 
     // MARK: through quickInfo

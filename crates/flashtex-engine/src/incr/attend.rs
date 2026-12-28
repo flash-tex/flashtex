@@ -127,10 +127,8 @@ impl Session {
             let done = self.attend_run(place, r, to, t0, &stop, never)?;
             // (the caret's own pages are still to come)
             self.attended = attended;
-            if done == Attended::Stopped {
-                if stop() {
-                    return Ok(Attended::Stopped);
-                }
+            if done == Attended::Stopped && stop() {
+                return Ok(Attended::Stopped);
             }
         }
         let (r, to) = match self.attend_span(place) {
@@ -225,8 +223,8 @@ impl Session {
         // does going past `to` without converging: a barrier later in the
         // document (a command, a clock read) keeps it from that
         // (`Obs::keep_old`).
-        // (after a reopen, up to the stored rung after `to`: `to` is one
-        // too, 50 pages on, and its state need not be this run's again)
+        // (after a reopen, up to the page checkpoint after `to`: `to` may be
+        // a stored rung, whose state need not be this run's again)
         let most = match self.s1_open {
             Some(_) => self.attend_end(r, to + 1).unwrap_or(to),
             None => to,
@@ -376,7 +374,8 @@ impl Session {
     }
 
     /// The restart point for a key at `place` and the page count up to which
-    /// to typeset from it; `None`: checkpoints between pages are there.
+    /// to typeset from it; `None`: checkpoints between pages are there, or
+    /// this restart point was prepared already (`attended`).
     fn attend_span(&mut self, place: &Place) -> Result<Option<(CheckpointId, usize)>, String> {
         let r = match place {
             Place::Caret { .. } => self

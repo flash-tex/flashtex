@@ -169,7 +169,7 @@ final class EditorModelTests: XCTestCase {
         XCTAssertEqual(m.rotorItems(.diagnostics).map(\.label), ["Error at line 10: math mode is not implemented — recovery: rendered as text"])
         XCTAssertEqual(m.rotorItems(.captures).map(\.label), ["Insertion point a1, line 12, column 1, byte \(byte)"])
         XCTAssertEqual(AccessibleEditorModel(text: text).rotorItems(.captures), [])
-        XCTAssertEqual(AccessibleEditorModel.RotorCategory.allCases.map(\.title), ["Headings", "Environments", "Diagnostics", "Captures"])
+        XCTAssertEqual(AccessibleEditorModel.RotorCategory.allCases.map(\.title), ["Headings", "Environments", "Problems", "Captures"])
 
         // Cycling wraps in both directions.
         let first = m.rotorItems(.headings)[0], second = m.rotorItems(.headings)[1]
