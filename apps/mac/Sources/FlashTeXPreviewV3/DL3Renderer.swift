@@ -118,7 +118,7 @@ public final class DL3RenderFont: @unchecked Sendable {
             // Codes are glyph ids in the face (XeTeX's native fonts, Typst):
             // drawn as they are, no encoding, no cmap.
             return .success(DL3RenderFont(key: font.keyHex, cgFont: cg, glyphs: [], glyphIdCount: max(1, cg.numberOfGlyphs),
-                                          fontTransform: (inProgram ? .identity : fontTransform(font, cg)).concatenating(pdfTextUnit)))
+                                          fontTransform: inProgram ? .identity : fontTransform(font, cg)))
         }
         var glyphs = [CGGlyph](repeating: 0, count: 256)
         if font.format == "type1" {
@@ -185,6 +185,14 @@ public final class DL3RenderFont: @unchecked Sendable {
     /// names and is adjusted too, as the whole font is where the text uses
     /// the alphabet (a subset of a few letters can still differ).
     static let pdfTextUnit = CGAffineTransform(scaleX: Double(Float(0.001)) * 1000, y: Double(Float(0.001)) * 1000)
+
+    /// Whether text drawn through `m` (glyph matrix, then the context's) is a
+    /// size Core Graphics adjusts. At any other, `pdfTextUnit` only moves an
+    /// edge now and then: a pixel or two a page differed from the PDF's.
+    static func isAdjustedSize(_ m: CGAffineTransform) -> Bool {
+        let size = abs(m.a * m.d - m.b * m.c).squareRoot()
+        return size < 18.5 && abs(size - size.rounded()) < 1e-3
+    }
 
     /// Glyph space → text space beyond the program's own 1/unitsPerEm.
     static func fontTransform(_ font: DL3Font, _ cg: CGFont) -> CGAffineTransform {
@@ -1162,6 +1170,8 @@ public enum DL3Renderer {
         }
         var stack: [GState] = []
         var glyphMatrix = CGAffineTransform.identity
+        // (`glyph_ids` fonts, under the glyph matrix now)
+        var offWhole = false
         var lastFont: DL3RenderFont?
         var ink = TileInk()
         // The k-th GLYPH's exact origin (ORIGINS, spec §4.2), when the writer sent them.
@@ -1223,6 +1233,7 @@ public enum DL3Renderer {
                 guard let cgFont = font.cgFont else { continue }
                 let g = font.glyph(Int(code))
                 var tm = font.fontTransform.concatenating(glyphMatrix)
+                if offWhole, font.glyphIdCount > 0 { tm = DL3RenderFont.pdfTextUnit.concatenating(tm) }
                 tm.tx = ox
                 tm.ty = oy
                 if !cull.isEmpty, !cull.contains(where: { ink.meets($0, font: font, matrix: tm) }) { continue }
@@ -1501,6 +1512,7 @@ public enum DL3Renderer {
             case .matrix(let n):
                 let m = page.matrix(n)
                 glyphMatrix = CGAffineTransform(a: m.a, b: m.b, c: m.c, d: m.d, tx: 0, ty: 0)
+                offWhole = DL3RenderFont.isAdjustedSize(glyphMatrix.concatenating(ctx.ctm))
             case .span, .unsupported:
                 break
             case .textRender(let m):
