@@ -9525,6 +9525,121 @@ fn a_reopen_after_an_edit_that_changed_the_aux_goes_on_from_s1() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Plain words typed far down an `\input` chapter leave the stored rungs of
+/// its pages before them as they were, but those are keyed by the whole
+/// chapter (LaTeX's `\input` takes its length first), so the next reopen
+/// refused the first of them and every one after (Infinite Descent: 353 of
+/// 592 pages typeset). The idle save now writes them again. A change made to
+/// the chapter while no host runs is still refused.
+#[test]
+fn a_reopen_after_words_typed_in_a_chapter_loads_every_rung() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1-chapter");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    for d in [&proj, &out, &cache] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let whole = article(18);
+    let (pre, body) = whole.split_once("\\begin{document}\n").unwrap();
+    let body = body.replacen("\\end{document}\n", "", 1);
+    // (some pages, then the chapter)
+    let (first, body) = body.split_at(body.find("\\section{Part 2}").unwrap());
+    let main = format!(
+        "{pre}\\begin{{document}}\n{first}\\input{{chap}}\n\\end{{document}}\n"
+    );
+    std::fs::write(proj.join("main.tex"), main).unwrap();
+    std::fs::write(proj.join("chap.tex"), body).unwrap();
+    // (the edit's part, and the words put at its start)
+    let typed = |text: &str, part: &str, words: &str| {
+        let key = format!("\\section{{{part}}}\n\n");
+        assert!(text.contains(&key), "no {part}");
+        text.replacen(&key, &format!("{key}{words}"), 1)
+    };
+    let env = [
+        ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+        ("FLASHTEX_S1_LADDER", "3"),
+        ("FLASHTEX_S1_LADDER_FILLS_BELOW", "0"),
+    ];
+    let top = || {
+        let pages = std::fs::read_dir(&cache).unwrap().flatten().filter_map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            n.rsplit_once("s1r").and_then(|(_, p)| p.parse::<i64>().ok())
+        });
+        pages.max().expect("no rung stored")
+    };
+    // (the first edit runs from the chapter's opening, to compare; the next
+    // in the same place starts beside it, `incr::Session::trusts`)
+    let once = typed(body, "Part 8", "Some more words here. ");
+    let edited = typed(body, "Part 8", "Some more words here, and more. ");
+    let (tx, notes) = std::sync::mpsc::channel();
+    let host = start_host_lines("s1cha", &env, Some(tx));
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    for (what, text) in [("the open", body), ("words", &once), ("more", &edited)] {
+        std::fs::write(proj.join("chap.tex"), text).unwrap();
+        let o = s1_compile_until_unchanged(&mut c, &mut view, &proj, &out, &mut id);
+        if what == "more" {
+            // (the run kept the chapter's rungs, or nothing is shown)
+            let at = o.done.int_field("restart_page");
+            assert!(at.is_some_and(|p| p >= 9), "{}", o.done);
+        }
+        let said = loop {
+            let l = notes
+                .recv_timeout(Duration::from_secs(900))
+                .expect("the host said nothing of S1");
+            if l.contains("\"saved_s1\"") || l.contains("\"no_s1\"") {
+                break l;
+            }
+        };
+        assert!(said.contains("\"saved_s1\""), "{what}: {said}");
+    }
+    let _ = c.bye();
+    drop(host);
+    let scratch = start_host("s1chs");
+    let last = top();
+    for (k, text) in [
+        ("the reopen", None),
+        ("words before the rungs", Some(typed(&edited, "Part 2", "Other words. "))),
+        ("words after some rungs", Some(typed(&edited, "Part 9", "Other words. "))),
+    ] {
+        // (each from the files the edit's host left)
+        let (kept, p, o) = (base.join("kept"), proj.join("chap.tex"), &out);
+        if text.is_none() {
+            copy_dir(&cache, &kept.join("s0"));
+            copy_dir(o, &kept.join("out"));
+        } else {
+            for (from, to) in [("s0", &cache), ("out", &out)] {
+                std::fs::remove_dir_all(to).unwrap();
+                copy_dir(&kept.join(from), to);
+            }
+        }
+        if let Some(text) = &text {
+            std::fs::write(&p, text).unwrap();
+        }
+        let host = start_host_env("s1chr", &env);
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let mut r = req(1, &proj, &out, "main.tex");
+        r.viewport = Some(S1_VIEW);
+        let done = compile(&mut c, &mut view, &r).done;
+        let from = done.int_field("s1_pages");
+        match text {
+            None => assert_eq!(from, Some(last), "{k}: {done}"),
+            Some(_) => assert!(from.is_none_or(|n| n < last), "{k}: {done}"),
+        }
+        let (p2, o2) = snapshot(&base, &proj, &out, "r");
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", k);
+        let _ = c.bye();
+        drop(host);
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Lane REOPEN-3: an image read on the first page and written only on the
 /// last (a figure read early that floats to the end) is open at every page
 /// checkpoint between, which no new process can go on from. The save took

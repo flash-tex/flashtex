@@ -119,10 +119,7 @@ impl Job {
         .to_string();
         let jobname = match j.str_field("jobname") {
             Some(n) => n.to_string(),
-            None => Path::new(main)
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "texput".into()),
+            None => flashtex_display_list::job::job_name(&root, main),
         };
         let strs = |k: &str| -> Vec<String> {
             j.get(k)
