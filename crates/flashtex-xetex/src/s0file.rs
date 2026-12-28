@@ -91,7 +91,8 @@ pub struct Meta {
     pub rec: Record,
     /// The output files the run had opened by S₀, in order.
     pub opens: Vec<String>,
-    /// The user's files open at S₀, as the last run read them.
+    /// The user's files open at S₀, and the runs' own read before it, as the
+    /// last run read them.
     pub texts: Vec<(String, Vec<u8>)>,
 }
 
