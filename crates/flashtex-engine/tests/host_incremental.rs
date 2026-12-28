@@ -9360,18 +9360,19 @@ fn a_reopen_after_words_typed_in_a_chapter_loads_every_rung() {
         });
         pages.max().expect("no rung stored")
     };
-    let edited = typed(body, "Part 8", "Some more words here. ");
+    // (the first edit runs from the chapter's opening, to compare; the next
+    // in the same place starts beside it, `incr::Session::trusts`)
+    let once = typed(body, "Part 8", "Some more words here. ");
+    let edited = typed(body, "Part 8", "Some more words here, and more. ");
     let (tx, notes) = std::sync::mpsc::channel();
     let host = start_host_lines("s1cha", &env, Some(tx));
     let mut c = Client::connect(&host.1).unwrap();
     let mut view = View::default();
     let mut id = 0;
-    for what in ["the open", "the edit"] {
-        if what == "the edit" {
-            std::fs::write(proj.join("chap.tex"), &edited).unwrap();
-        }
+    for (what, text) in [("the open", body), ("words", &once), ("more", &edited)] {
+        std::fs::write(proj.join("chap.tex"), text).unwrap();
         let o = s1_compile_until_unchanged(&mut c, &mut view, &proj, &out, &mut id);
-        if what == "the edit" {
+        if what == "more" {
             // (the run kept the chapter's rungs, or nothing is shown)
             let at = o.done.int_field("restart_page");
             assert!(at.is_some_and(|p| p >= 9), "{}", o.done);
