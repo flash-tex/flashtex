@@ -1769,6 +1769,14 @@ impl Globals {
         if crate::capacity::replays_off() {
             return false;
         }
+        // (with font expansion on, a line can show what its node held before,
+        // changes/unsetglue.ch, which a replay changes: an export would start
+        // over for each such line, `capacity::note_unset`)
+        if !crate::system::is_resident()
+            && self.int_par(crate::generated::consts::pdf_adjust_spacing_code) > 0
+        {
+            return false;
+        }
         let cs = self.cur_cs;
         let slot = if self.intr_cand[cs as usize] != 0 {
             (self.intr_cand[cs as usize] - 1) as usize

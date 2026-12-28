@@ -142,6 +142,7 @@ pub fn note_unset_read() {
     if garbage() {
         GARBAGE_READ.with(|c| c.set(true));
     }
+    crate::capacity::note_unset();
 }
 
 /// Whether a read `note_unset_read` flagged is pending (`take_garbage_read`
@@ -197,13 +198,15 @@ impl crate::generated::Globals {
     /// what a run from scratch has there only while the nodes lie as in one:
     /// not after a BOX-MEMO replay or a jump to an old run. So the preview
     /// neither stretches nor shrinks it; any other run, an export for one,
-    /// leaves it as pdfTeX does.
+    /// leaves it as pdfTeX does, and starts over if it has replayed a call.
     pub fn flashtex_glue_unset(&mut self, r: i32) {
         if preview() {
             let r = r as usize;
             self.mem[r + 5].set_hh_b0(0);
             self.mem[r + 5].set_hh_b1(0);
             self.mem[r + 6].set_gr(0.0);
+        } else {
+            crate::capacity::note_unset();
         }
     }
 }
