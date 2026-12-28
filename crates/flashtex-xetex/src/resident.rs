@@ -139,6 +139,10 @@ pub const STOPPED: u8 = 2;
 /// newer work may stop it (the pdfTeX engine's `incr::PROTECT_PAGES`).
 const PROTECT_PAGES: usize = 3;
 
+/// The most the checkpoints of an engine set aside whole hold
+/// ([`Kept::Engine`]).
+const ASIDE_BYTES: usize = 256 << 20;
+
 /// Where the text of a compile differs from the compile's before it: until
 /// a changed page is out from there, newer work does not stop the run (the
 /// pdfTeX engine's `Obs::protect_edit`). Stopped at every key, the runs of a
@@ -2252,7 +2256,19 @@ impl Engine {
         // Put the kept state back: from a page, else S₀, else the format
         // point, else the start (a restore that fails -- a file it reopens
         // gone -- falls back to the next).
-        let whole = keep && start == Start::Fresh && !retention.low;
+        // (a large one goes: two engines at once would hold too much)
+        let holds = self.g.as_ref().map_or(0, |g| g.kept_estimate());
+        let whole = keep
+            && start == Start::Fresh
+            && !retention.low
+            && holds <= ASIDE_BYTES.min(retention.budget);
+        if crate::conv::on() && keep && start == Start::Fresh {
+            let what = if whole { "set aside" } else { "dropped" };
+            eprintln!(
+                "[conv] the last run's engine {what}: its checkpoints hold {} MB",
+                holds >> 20
+            );
+        }
         loop {
             if start == Start::Fresh {
                 let old = whole.then(|| Aside {
