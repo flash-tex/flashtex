@@ -2348,7 +2348,7 @@ impl Globals {
         if self.scanner_status == 0 && enabled() {
             match ALLOC.load(Ordering::Relaxed) {
                 NODE => self.dl_note_node(p),
-                LIST_TOKEN => self.flashtex_preempt_poll(),
+                LIST_TOKEN => self.dl_list_token_poll(),
                 _ => {}
             }
         }
@@ -2376,6 +2376,13 @@ impl Globals {
     #[inline(always)]
     pub fn dl_token_end(&mut self) {
         ALLOC.store(NODE, Ordering::Relaxed);
+    }
+
+    /// Out of line: `get_avail` is part of nearly every hot routine, and
+    /// one that holds a thread-local's address asks for it at each call.
+    #[inline(never)]
+    fn dl_list_token_poll(&mut self) {
+        self.flashtex_preempt_poll();
     }
 
     #[inline(never)]
