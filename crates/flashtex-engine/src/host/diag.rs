@@ -354,6 +354,42 @@ pub fn build_with(
     (diags, b.used_spans)
 }
 
+/// The line of a `{` still open as TeX ends: "### simple group (level 1)
+/// entered at line 13 ({)" (e-TeX §1393, after "(\\end occurred inside a group").
+fn open_group(l: &str) -> Option<usize> {
+    let at = l.strip_prefix("### simple group (level ")?;
+    let at = at.split_once(") entered at line ")?.1;
+    at.strip_suffix(" ({)")?.parse().ok()
+}
+
+/// The last `{` on line `line` of `path` that no `}` of the file closes: the
+/// file, the line, its byte column and its byte offset. TeX does not say
+/// which file its line is in, and a macro's own `{` is in none: then nothing.
+fn open_brace_on(path: &Path, line: usize) -> Option<(String, usize, usize, usize)> {
+    let src = std::fs::read(path).ok()?;
+    let mut open: Vec<usize> = Vec::new();
+    let mut k = 0;
+    while k < src.len() {
+        match src[k] {
+            b'\\' => k += 1,
+            b'%' => {
+                while k + 1 < src.len() && !crate::texlines::is_end(src[k + 1]) {
+                    k += 1;
+                }
+            }
+            b'{' => open.push(k),
+            b'}' => {
+                open.pop();
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+    let (start, end) = *crate::texlines::lines(&src).get(line.checked_sub(1)?)?;
+    let at = *open.iter().rev().find(|k| (start..end).contains(k))?;
+    Some((path.display().to_string(), line, at - start, at))
+}
+
 /// "File ended while scanning use of \\X" (TeX reads an unclosed argument
 /// to the end of the file) names no place: the file level has ended when
 /// TeX reports it. TeX shows what it had read, though: the line after
@@ -361,14 +397,16 @@ pub fn build_with(
 /// `error_line`). That text is looked for in the project's files TeX
 /// opened, and the report placed on the argument's opening brace, which
 /// is never closed; so are the stop reports right after it that name no
-/// place either ("Emergency stop", "Fatal error occurred"). Nothing is
+/// place either ("Emergency stop", "Fatal error occurred"). A brace left
+/// open in an `\\input` file has a place, the wrong one: the `\\input` in
+/// the file that reads it. It moves the same way. Nothing is
 /// placed when the text is not found. Read only from what TeX printed and
 /// the files: the engine's output is not touched.
 fn locate_runaways(out: &mut [(usize, Diag)], terminal: &[u8], root: &Path, b: &mut Builder) {
     let mut i = 0;
     while i < out.len() {
         let (at, d) = &out[i];
-        if d.file.is_some() || !d.message.starts_with("File ended while scanning") {
+        if !d.message.starts_with("File ended while scanning") {
             i += 1;
             continue;
         }
@@ -599,6 +637,21 @@ pub fn scan_terminal(term: &[u8], root: &Path) -> Vec<(usize, Diag)> {
             d.message = l.trim_end().to_string();
             d.origin = "tex".into();
             d.code = "tex/missing-character".into();
+        } else if let Some((path, line, col, offset)) = open_group(l).and_then(|n| {
+            opened_files(term, root)
+                .into_iter()
+                .find_map(|(p, _)| open_brace_on(&p, n))
+        }) {
+            // `{\em ...` with no `}`: TeX only prints this list as it ends.
+            d.severity = Some(Severity::Warning);
+            d.message = "This { is never closed.".into();
+            d.origin = "tex".into();
+            d.code = "tex/group-never-closed".into();
+            d.file = Some(path);
+            d.line = Some(line as i64);
+            d.col = Some(col as i64);
+            d.range = Some((col as i64, col as i64 + 1));
+            d.offset = Some(offset as i64);
         } else if l.starts_with("pdfTeX warning") {
             d.severity = Some(Severity::Warning);
             d.message = l.clone();
@@ -1129,6 +1182,59 @@ mod tests {
             ["./main.tex", "./intro.tex"]
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A brace left open in an `\\input` chapter: TeX is back at the
+    /// `\\input` of main.tex when it reports it, but the row is on the
+    /// chapter's brace. A report whose text is found nowhere keeps TeX's place.
+    #[test]
+    fn a_brace_left_open_in_a_chapter_is_placed_in_the_chapter() {
+        let root = std::env::temp_dir().join(format!("flashtex-runaway3-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("chap.tex"), "Hello.\nSome \\textbf{bold text.\n").unwrap();
+        std::fs::write(root.join("main.tex"), "\\input{chap}\n").unwrap();
+        for (shown, place) in [
+            ("bold text.", ("chap.tex", 2)),
+            ("other text.", ("main.tex", 1)),
+        ] {
+            let term = format!("(./main.tex (./chap.tex)\nRunaway argument?\n{{{shown}\n! File ended while scanning use of \\textbf .\n");
+            let mut out = vec![(
+                term.find("! File ended").unwrap(),
+                Diag {
+                    message: "File ended while scanning use of \\textbf .".into(),
+                    file: Some(root.join("main.tex").display().to_string()),
+                    line: Some(1),
+                    ..Diag::default()
+                },
+            )];
+            locate_runaways(&mut out, term.as_bytes(), &root, &mut Builder::new(&root));
+            let d = &out[0].1;
+            assert_eq!(d.file, Some(root.join(place.0).display().to_string()));
+            assert_eq!(d.line, Some(place.1));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `{\\em word` with no `}` is no error to TeX, which ends with a list
+    /// of the open groups: a warning on the `{`. A group a macro left open
+    /// has no `{` in the project to show, so it is not reported.
+    #[test]
+    fn a_group_never_closed_is_reported_at_its_brace() {
+        let root = std::env::temp_dir().join(format!("flashtex-group-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let doc = "\\textbf{a}\n% {\n\\{ {\\em b} {\\em word\n\\textbf{c}\n";
+        std::fs::write(root.join("main.tex"), doc).unwrap();
+        let found = |line: usize| {
+            let term = format!("(./main.tex [1] (./main.aux) )\n(\\end occurred inside a group at level 1)\n\n### simple group (level 1) entered at line {line} ({{)\n### bottom level\n");
+            scan_terminal(term.as_bytes(), &root)
+        };
+        let d = &found(3)[0].1;
+        assert_eq!(d.code, "tex/group-never-closed");
+        assert_eq!(d.file, Some(root.join("main.tex").display().to_string()));
+        assert_eq!((d.line, d.range), (Some(3), Some((11, 12))));
+        assert_eq!(d.offset, Some(doc.find("{\\em word").unwrap() as i64));
+        assert!(found(1).is_empty() && found(2).is_empty() && found(9).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
