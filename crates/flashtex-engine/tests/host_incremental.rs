@@ -2231,14 +2231,19 @@ fn a_slow_page_after_the_one_typed_on_holds_no_key() {
 #[test]
 fn a_key_ends_a_run_that_cannot_be_the_result() {
     let fill = "\\edef\\big{\\big\\big}".repeat(19);
-    let endless = "\\def\\on{\\on}\\on ";
+    let endless = [
+        "\\def\\on{\\on}\\on ",
+        "\\loop\\iftrue\\repeat ",
+        "\\def\\on{\\message{on}\\on}\\on ",
+        "\\def\\on{\\immediate\\write-1{on}\\on}\\on ",
+    ];
     // (calls replayed first, or the overflow is pdfTeX's own: as in
     // `a_run_that_replayed_and_runs_out_of_main_memory_is_compiled_again`)
     let measure = "\\def\\kloop{\\ifnum\\count200<20000 \\advance\\count200 1 \\kern0.1pt \\expandafter\\kloop\\fi}\
         \\def\\measure{\\begingroup\\setbox0\\hbox{\\count200=0 \\kloop}\\global\\dimen1=\\wd0 \\endgroup}\
         \\measure\\measure\\measure";
     let swallows = format!("{measure}\\setbox0\\vbox\\bgroup\\def\\big{{0123456789}}{fill} ");
-    for typed in [endless, &swallows] {
+    for typed in endless.into_iter().chain([&*swallows]) {
         a_key_after(typed);
     }
 }

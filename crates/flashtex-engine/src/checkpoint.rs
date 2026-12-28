@@ -398,15 +398,19 @@ static HINTED: (std::sync::Mutex<()>, std::sync::Condvar) =
 /// (`\newcommand{}` in a beamer deck's preamble, on the way to
 /// `\newcommand{\name}`; pdfTeX never ends there either).
 static LOOK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-const LOOK_AFTER: std::time::Duration = std::time::Duration::from_millis(250);
+const LOOK_AFTER: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// Engine time without a checkpoint after which newer work ends a run, at
 /// least and at most: between them, a quarter more than the longest time a
-/// run of this process went without one and then came to it ([`SLOWEST`]; a
-/// page of `\ce` formulas, 2.4 s). A healthy run given up all the same
-/// starts again with the next key, so each time in a row ([`GIVEN_UP`]) it
-/// gets twice as long.
-const LONG_RUN_S: (f64, f64) = (1.0, 3.0);
+/// run of this process went without one and then came to it ([`SLOWEST`]: a
+/// document typeset once has shown how long its pages take, up to 2.4 s for
+/// one of `\ce` formulas). A healthy run given up all the same, for a page
+/// slower than any before, starts again with the next key, so each time in a
+/// row ([`GIVEN_UP`]) it gets twice as long, up to [`LONGEST_S`].
+const LONG_RUN_S: (f64, f64) = (0.2, 3.0);
+
+/// The app ends a host that was silent for a minute of processor time.
+const LONGEST_S: f64 = 40.0;
 
 /// The longest time between two checkpoints of a run so far, in
 /// microseconds of engine time.
@@ -2952,13 +2956,19 @@ impl Globals {
         } else {
             3.0 * LONG_RUN_S.1
         };
-        let limit = once * f64::from(1u32 << GIVEN_UP.load(Relaxed).min(6));
-        if crate::os::thread_cpu_s() - l.last_checkpoint_cpu < limit {
+        let limit = (once * f64::from(1u32 << GIVEN_UP.load(Relaxed).min(8))).min(LONGEST_S);
+        let ran = crate::os::thread_cpu_s() - l.last_checkpoint_cpu;
+        if ran < limit {
             look_later();
             return;
         }
         if l.observer.as_ref().is_some_and(|o| o.newer_waits()) {
             GIVEN_UP.fetch_add(1, Relaxed);
+            if std::env::var_os("FLASHTEX_INCR_DEBUG").is_some() {
+                eprintln!(
+                    "[ckpt] {ran:.2} s without a checkpoint, limit {limit:.2}: left for newer work"
+                );
+            }
             self.layer().given_up = true;
             std::panic::resume_unwind(Box::new(StopRun));
         }
