@@ -927,7 +927,7 @@ final class EngineV3Session {
         let next = EngineV3StallBound.describe(EngineV3StallBound.seconds(explicit: true))
         log("stopping the host while typesetting: \(why); \(Int(worked)) s of processor time, silent for \(Int(silent)) s")
         stopRunningCompile(statusNote: "stopped · \(why) · ⌘B compiles with a \(next) limit",
-                           firstError: "TeX did not finish: \(why). The compile was stopped; ⌘B compiles again with a \(next) limit.")
+                           firstError: "TeX did not finish: \(why). The compile was stopped. Compile Again allows up to \(next).")
     }
 
     /// The processor time the host has used since its last message, read by
