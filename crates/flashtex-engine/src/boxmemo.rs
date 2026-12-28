@@ -2020,11 +2020,11 @@ struct Fruit {
 }
 
 /// The recording's hot state, outside `ST`'s `RefCell` borrow: the body's
-/// input level, and what it has done with each control sequence (`seen[p]
-/// - stamp`, one of [`SEEN_READ`], [`SEEN_TOKEN`], [`SEEN_WRITTEN`],
-/// [`SEEN_COPY`], [`SEEN_MACRO`]; any other value: nothing yet), so that
-/// `get_next`'s hook costs a load and a compare. `stamp` moves on by 8 at
-/// each recording.
+/// input level, and what it has done with each control sequence
+/// (`seen[p] - stamp`, one of [`SEEN_READ`], [`SEEN_TOKEN`],
+/// [`SEEN_WRITTEN`], [`SEEN_COPY`], [`SEEN_MACRO`]; any other value: nothing
+/// yet), so that `get_next`'s hook costs a load and a compare. `stamp`
+/// moves on by 8 at each recording.
 ///
 /// It is the engine's (`Globals::host`, outside the word space, which no
 /// checkpoint restores, as no restore touched the thread's copy it was
@@ -10343,7 +10343,7 @@ impl Globals {
         }
         let end: Vec<u8> = (b"\\end{".iter().copied())
             .chain(arg.iter().map(|&t| (t % 256) as u8))
-            .chain([b'}'])
+            .chain(*b"}")
             .collect();
         let ends = |l: &[u8]| l.windows(end.len()).any(|w| w == end);
         let line: Vec<u8> = (fl.loc_field..=fl.limit_field)
@@ -12013,7 +12013,7 @@ mod tests {
         for seed in 0..5_000 {
             let mut ops = random_log(seed);
             let want = new_cs_first(&ops);
-            with_names += usize::from(want.first().is_some_and(|o| enters_string(o)));
+            with_names += usize::from(want.first().is_some_and(enters_string));
             let (at, cap) = (ops.as_ptr(), ops.capacity());
             new_cs_first_in_place(&mut ops);
             assert_eq!(ops, want, "seed {seed}");

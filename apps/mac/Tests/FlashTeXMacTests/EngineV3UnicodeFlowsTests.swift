@@ -91,8 +91,29 @@ final class EngineV3UnicodeFlowsTests: XCTestCase {
         for word in ["naïve", "café", "Œuvre", "see section 1"] {
             XCTAssertTrue(text.contains(word), "\(word) in the exported text: \(text)")
         }
-        let data = try Data(contentsOf: dest)
-        XCTAssertNotNil(data.range(of: Data("LMRoman10-Regular".utf8)), "the OpenType font (Latin Modern, TU) is embedded")
+        let names = fontNames(try XCTUnwrap(pdf.page(at: 0)?.pageRef))
+        XCTAssertTrue(names.contains { $0.contains("LMRoman10-Regular") }, "the OpenType font (Latin Modern, TU) is embedded: \(names)")
+    }
+
+    /// The `/BaseFont` names of a page's fonts. (Read through the PDF: an export packs its objects, so the
+    /// names are not in the file's plain bytes.)
+    private func fontNames(_ page: CGPDFPage) -> [String] {
+        var resources: CGPDFDictionaryRef?
+        var fonts: CGPDFDictionaryRef?
+        guard let dict = page.dictionary,
+              CGPDFDictionaryGetDictionary(dict, "Resources", &resources), let resources,
+              CGPDFDictionaryGetDictionary(resources, "Font", &fonts), let fonts else { return [] }
+        var names: [String] = []
+        CGPDFDictionaryApplyBlock(fonts, { _, object, _ in
+            var font: CGPDFDictionaryRef?
+            var name: UnsafePointer<CChar>?
+            if CGPDFObjectGetValue(object, .dictionary, &font), let font,
+               CGPDFDictionaryGetName(font, "BaseFont", &name), let name {
+                names.append(String(cString: name))
+            }
+            return true
+        }, nil)
+        return names
     }
 
     func testPrintUsesTheExportedPDF() async throws {

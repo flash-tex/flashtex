@@ -12031,13 +12031,28 @@ fn the_edited_page_follows_the_unchanged_page_asked_for_without_a_stop() {
 /// (BOX-MEMO.md §22): a key on a page of `\text`s takes them from the last
 /// one, and each page has the fonts a scratch compile gives it where the
 /// maths version, the size or the font's declaration changed between calls.
+/// Whole environments are not remembered here (§23): a display put back whole
+/// asks for no fonts.
 #[test]
 fn remembered_maths_fonts_are_the_ones_in_force() {
+    maths_fonts_equal_scratch("maths-fonts", &[("FLASHTEX_BOXMEMO_SPANS", "")], true);
+}
+
+/// The same pages with the displays themselves put back, as they are for a user.
+#[test]
+fn displays_put_back_have_the_maths_fonts_in_force() {
+    maths_fonts_equal_scratch("maths-displays", &[], false);
+}
+
+/// Two keys on each page of a document whose pages differ in their maths
+/// fonts: each page equals a scratch compile's. With `counted`, the second key
+/// takes the fonts from the first.
+fn maths_fonts_equal_scratch(tag: &str, env: &[(&str, &str)], counted: bool) {
     if find_texlive_bin().is_none() {
         common::no_texlive();
         return;
     }
-    let base = common::fresh_dir("flashtex-host-maths-fonts");
+    let base = common::fresh_dir(&format!("flashtex-host-{tag}"));
     let _ = std::fs::remove_dir_all(&base);
     let (proj, out) = (base.join("proj"), base.join("out"));
     std::fs::create_dir_all(&proj).unwrap();
@@ -12054,8 +12069,8 @@ fn remembered_maths_fonts_are_the_ones_in_force() {
     );
     let mut text = text;
     std::fs::write(proj.join("main.tex"), &text).unwrap();
-    let host = start_host("maths-fonts");
-    let scratch = start_host("maths-fontss");
+    let host = start_host_env(tag, env);
+    let scratch = start_host(&format!("{tag}s"));
     let mut c = Client::connect(&host.1).unwrap();
     let mut view = View::default();
     let mut r = req(1, &proj, &out, "main.tex");
@@ -12077,7 +12092,7 @@ fn remembered_maths_fonts_are_the_ones_in_force() {
             assert_eq!(o.done.str_field("mode"), Some("incremental"), "{}", o.done);
             // (four changes of size a `\text`, each row typeset twice)
             assert!(
-                key == 0 || boxmemo_hits(&o.done) - before >= 32,
+                !counted || key == 0 || boxmemo_hits(&o.done) - before >= 32,
                 "page {name}: the maths fonts were made again: {}",
                 o.done
             );
@@ -14857,6 +14872,54 @@ fn a_document_that_reads_a_file_it_writes_shows_every_page() {
         let _ = c.bye();
         let _ = std::fs::remove_dir_all(&base);
     }
+}
+
+/// The size, the MD5 sum and the bytes of a file the run is writing, after a
+/// restart below its opening: of what this run has written so far, as for
+/// an `\input` of it, not of what the last run had left in it.
+#[test]
+fn the_size_and_sum_of_a_file_being_written_are_this_runs() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-sizeopen");
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let main = "main.tex";
+    let mut text = String::from(
+        "\\documentclass{article}\n\\newwrite\\nw\n\\begin{document}\n\\immediate\\openout\\nw=notes.txt\nStart.\n\\newpage\n",
+    );
+    for i in 1..=8 {
+        text.push_str(&format!(
+            "Page {i}. [\\pdffilesize{{notes.txt}}] [\\pdfmdfivesum file{{notes.txt}}] \
+             [\\pdffiledump length 30{{notes.txt}}]\n\\immediate\\write\\nw{{line {i}}}\\newpage\n"
+        ));
+    }
+    text.push_str("\\end{document}\n");
+    std::fs::write(proj.join(main), &text).unwrap();
+    let host = start_host("sizeopen");
+    let scratch = start_host("sizeopens");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    compile(&mut c, &mut view, &req(1, &proj, &out, main));
+    for (key, at) in ["Page 5", "Page 7", "Start"].into_iter().enumerate() {
+        let mut r = req(key as i64 + 2, &proj, &out, main);
+        r.edits = vec![Edit {
+            path: main.into(),
+            offset: text.find(at).unwrap() as u64,
+            delete: 0,
+            insert: "q".into(),
+        }];
+        text.insert(text.find(at).unwrap(), 'q');
+        compile(&mut c, &mut view, &r);
+        let what = format!("key {key}");
+        let (p2, o2) = snapshot(&base, &proj, &out, &what);
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, main, &what);
+    }
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 /// How many calls BOX-MEMO has replayed (`DONE.stages.boxmemo`).
