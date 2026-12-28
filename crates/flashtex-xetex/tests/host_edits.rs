@@ -1660,7 +1660,7 @@ fn specials_kept_from_page_to_page() {
         "\\documentclass{{article}}\n\\usepackage{{graphicx}}\n\\begin{{document}}\n\
          {}\\includegraphics{{fig.mps}}\n\n\
          \\special{{x:initoverlay ov}}\\special{{x:clipoverlay no}}Hidden.\\special{{x:clipoverlay ov}}\n\n\
-         \\special{{landscape}}\\special{{pdf:mapline =cmr9 cmr12 <cmr12.pfb}}\n{}\
+         \\special{{landscape}}\\special{{pdf:mapline cmr9 cmr12 <cmr12.pfb}}\n{}\
          {{\\XeTeXgenerateactualtext=1 Text spelled out.}} \\font\\nine=cmr9 {{\\nine Nine points.}}\n\n\
          {}\\special{{pdf:literal direct /OC /oc1 BDC}}Layer.\\special{{pdf:literal direct EMC}}\n\n\
          {}\\includegraphics[width=3cm]{{fig.mps}}\n\n{}\\end{{document}}\n",
