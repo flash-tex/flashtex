@@ -181,12 +181,31 @@ pub fn set_last_byte_reads(n: u64) {
 /// Preview mode (`crate::incr`): PDF streams are stored (zlib level 0), not
 /// compressed. Nothing the engine prints or computes depends on the level
 /// zlib is given, only the PDF's bytes; the export is a separate normal run.
+/// And a line whose glue setting pdfTeX leaves unset is neither stretched
+/// nor shrunk (`flashtex_glue_unset`).
 pub fn set_preview(on: bool) {
     PREVIEW.with(|p| p.set(on));
 }
 
 pub fn preview() -> bool {
     PREVIEW.with(|p| p.get())
+}
+
+impl crate::generated::Globals {
+    /// `hpack` returns the line `r` without its glue setting
+    /// (changes/unsetglue.ch): it holds what its words held before, which is
+    /// what a run from scratch has there only while the nodes lie as in one:
+    /// not after a BOX-MEMO replay or a jump to an old run. So the preview
+    /// neither stretches nor shrinks it; any other run, an export for one,
+    /// leaves it as pdfTeX does.
+    pub fn flashtex_glue_unset(&mut self, r: i32) {
+        if preview() {
+            let r = r as usize;
+            self.mem[r + 5].set_hh_b0(0);
+            self.mem[r + 5].set_hh_b1(0);
+            self.mem[r + 6].set_gr(0.0);
+        }
+    }
 }
 
 /// How many `pdftex_warn`s this thread has printed (to tell whether a
