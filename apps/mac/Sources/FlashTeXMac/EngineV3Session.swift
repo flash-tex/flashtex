@@ -454,6 +454,9 @@ final class EngineV3Session {
     /// slowly (a malformed font that crashes it after a long compile) never
     /// fits three restarts in the minute, and must stop all the same.
     @ObservationIgnored private var restartsWithoutDone = 0
+    /// `restart` gave up (`phase` `.failed`): the text at hand ends the
+    /// engine, so the next edit tries once more (`textChanged`).
+    @ObservationIgnored private var gaveUpOnText = false
     @ObservationIgnored private var stopping = false
     /// Bumped by every host launch and by `stop()`: an event or a HELLO
     /// exchange started for an earlier host (replaced, or stopped) carries
@@ -896,6 +899,13 @@ final class EngineV3Session {
                                             silentSeconds: Double(nowNs &- lastHostActivityNs) / 1e9) else { return }
         let s = EngineV3StallBound.describe(EngineV3StallBound.seconds(explicit: explicit))
         log("no output from the host for \(s) while typesetting: stopping it (an endless loop?)")
+        // The text was edited while it ran: what looped is the text before
+        // that edit, so the text at hand compiles on the fresh host.
+        if let t = typesettingID, lastSentID > t {
+            stopRunningCompile(statusNote: "restarting the engine: the text before your last edit did not finish in \(s) (an endless loop?)", firstError: nil)
+            stalledTexts = nil
+            return
+        }
         stopRunningCompile(statusNote: "stopped · no output for \(s) (an endless loop?) · ⌘B compiles with a \(EngineV3StallBound.describe(EngineV3StallBound.seconds(explicit: true))) limit",
                            firstError: "TeX did not finish: no output for \(s) (an endless loop?). The compile was stopped; ⌘B compiles again with a \(EngineV3StallBound.describe(EngineV3StallBound.seconds(explicit: true))) limit.")
     }
@@ -986,7 +996,9 @@ final class EngineV3Session {
         restarts = restarts.filter { $0.timeIntervalSinceNow > -Self.restartWindowSeconds } + [Date()]
         restartsWithoutDone += 1
         guard restarts.count <= 3, restartsWithoutDone <= 3 else {
-            phase = .failed("The preview engine stopped repeatedly (\(why)). Compile (⌘B) to restart it.")
+            log("not restarting the host: \(why)")
+            gaveUpOnText = true
+            phase = .failed("The preview engine stopped repeatedly while compiling this text. Your next edit, or Compile (⌘B), starts it again.")
             return
         }
         log("restarting the host: \(why)")
@@ -1401,6 +1413,12 @@ final class EngineV3Session {
             caretModelTextChanged(model: model, text: activeText)
             problemHold.lastEditNs = MonotonicClock.nowNs()
         }
+        if gaveUpOnText, case .failed = phase, model.autoCompile {
+            // (once: the counts stay, so another stop gives up at once)
+            gaveUpOnText = false
+            restarts = []
+            start(model: model)
+        }
         guard phase == .ready, connection != nil else { return }
         let now = MonotonicClock.nowNs()
         let path = model.activePath
@@ -1457,6 +1475,7 @@ final class EngineV3Session {
         case .idle, .failed:
             restarts = []
             restartsWithoutDone = 0
+            gaveUpOnText = false
             start(model: model)
         }
     }
@@ -1783,8 +1802,11 @@ final class EngineV3Session {
                 w.invalid = caretEditorOutOfStep
                 caretWindows[req.id] = w
             }
-            lastHostActivityNs = MonotonicClock.nowNs()
-            unanswered[req.id] = lastHostActivityNs
+            // (an edit sent while a compile runs is no sign of life of the
+            // host: typing on would put the stall bound off for ever)
+            let now = MonotonicClock.nowNs()
+            if unanswered.isEmpty { lastHostActivityNs = now }
+            unanswered[req.id] = now
             if explicit { explicitID = req.id }
             armStallBound()
             lastSentID = req.id

@@ -67,6 +67,36 @@ final class EngineV3RunawayTests: XCTestCase {
         XCTAssertTrue(fixed, "the fixed text did not compile: \(s.statusNote)")
     }
 
+    /// The loop is edited away while it runs, and typing goes on: the bound
+    /// counts from the host's last sign of life, not from the last key, and
+    /// the fixed text compiles by itself (it was held as the text that
+    /// looped, until one more edit).
+    func testALoopEditedAwayWhileItRunsCompilesByItself() async throws {
+        try EngineV3TestHost.require()
+        let m = ShellModel()
+        m.replaceProject(entryText: Self.good, named: "main.tex")
+        m.engineV3Enabled = true
+        m.autoCompile = true
+        let s = m.engineV3
+        s.start(model: m)
+        defer { s.stop() }
+        try await EngineV3TestHost.awaitReady(s)
+        let ok = try await waitUntil("the first compile", timeout: 120) { s.statusNote.hasPrefix("ok") && !s.compiling }
+        XCTAssertTrue(ok, s.statusNote)
+        m.updateActiveText(Self.loop)
+        let started = try await waitUntil("the loop's start", timeout: 60) { s.typesettingID != nil }
+        XCTAssertTrue(started, s.statusNote)
+        let generation = s.hostGeneration
+        for n in 1 ... 16 where s.hostGeneration == generation { // 8 s of typing, twice the bound
+            m.updateActiveText(Self.fixed.replacingOccurrences(of: "Fixed", with: "Fixed \(n)"))
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+        XCTAssertGreaterThan(s.hostGeneration, generation, "typing on kept the loop running")
+        let fixed = try await waitUntil("the fixed text", timeout: 60) { s.statusNote.hasPrefix("ok") && !s.compiling }
+        XCTAssertTrue(fixed, "the fixed text did not compile: \(s.statusNote)")
+        XCTAssertNil(s.firstError)
+    }
+
     // MARK: the rule
 
     func testTheBoundIs30sForTypingAnd5MinutesForCommandB() {
