@@ -1000,6 +1000,19 @@ struct SourceEditorView: NSViewRepresentable {
             shadowMisses += 1
             return SourceEditorView.nativeText(of: tv)
         }
+
+        /// The storage's text where the shadow has it: nothing is copied.
+        func textAtHand(of tv: NSTextView) -> String? {
+            shadow.flatMap { $0.length16 == tv.textStorage?.length ? $0.text : nil }
+        }
+
+        /// The storage holds a change AppKit told no one of (a word typed
+        /// over with an input method that was then given up, Esc): taken as
+        /// the ordinary edit it is.
+        func takeUnreportedChange(in tv: NSTextView) {
+            lastEdit = nil
+            textDidChange(Notification(name: NSText.didChangeNotification, object: tv))
+        }
         /// > 0 while this coordinator itself edits the text view (string reset,
         /// pending edit, navigation selection); the delegate then neither writes
         /// the binding nor announces.
