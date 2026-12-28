@@ -1619,6 +1619,59 @@ fn an_edit_that_changes_no_page_still_sends_the_pages_it_typesets() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// TeX gives up on a page after the one in view: the pages after it were the
+/// last good run's, and the next compile, without the text TeX gave up on,
+/// has them. (A run that stopped at the page in view first had them thrown
+/// away: the document settled with pages the host could not send.)
+#[test]
+fn the_pages_after_a_fatal_error_come_back_when_it_is_mended() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-mended");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let text = article(12);
+    std::fs::write(proj.join("main.tex"), &text).unwrap();
+    let host = start_host("me");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    for id in 1..=3 {
+        compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+    }
+    let pages = view.count;
+    let par = |from: usize| from + text[from..].find("\n\n").unwrap() + 2;
+    let (near, far) = (par(text.len() / 6), par(text.len() / 2));
+    let edit = |offset: usize, delete: usize, insert: &str| Edit {
+        path: "main.tex".into(),
+        offset: offset as u64,
+        delete: delete as u64,
+        insert: insert.into(),
+    };
+    let bad = "\\input{nofile}";
+    let mut r = req(4, &proj, &out, "main.tex");
+    r.viewport = Some(pages as u32 / 6);
+    r.edits = vec![edit(far, 0, bad), edit(near, 0, "Some words typed here. ")];
+    let o = compile(&mut c, &mut view, &r);
+    assert_eq!(o.done.str_field("status"), Some("error"), "{}", o.done);
+    assert!(view.count < pages, "TeX did not give up: {}", o.done);
+    let mut r = req(5, &proj, &out, "main.tex");
+    r.edits = vec![edit(far + "Some words typed here. ".len(), bad.len(), "")];
+    let o = compile(&mut c, &mut view, &r);
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    let (p2, o2) = snapshot(&base, &proj, &out, "mes");
+    let scratch = start_host("mes");
+    compare_with_scratch(
+        &scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", "mended",
+    );
+    let _ = c.bye();
+    drop(host);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Preemption (lane P4-L5-RESTART): a COMPILE sent while the previous one is
 /// still re-typesetting (typing) stops it at its next checkpoint: its DONE is
 /// `cancelled`, the newer compile's pages come, and after it every page the
@@ -9608,9 +9661,7 @@ fn a_reopen_after_words_typed_in_a_chapter_loads_every_rung() {
     let body = body.replacen("\\end{document}\n", "", 1);
     // (some pages, then the chapter)
     let (first, body) = body.split_at(body.find("\\section{Part 2}").unwrap());
-    let main = format!(
-        "{pre}\\begin{{document}}\n{first}\\input{{chap}}\n\\end{{document}}\n"
-    );
+    let main = format!("{pre}\\begin{{document}}\n{first}\\input{{chap}}\n\\end{{document}}\n");
     std::fs::write(proj.join("main.tex"), main).unwrap();
     std::fs::write(proj.join("chap.tex"), body).unwrap();
     // (the edit's part, and the words put at its start)
@@ -9625,10 +9676,14 @@ fn a_reopen_after_words_typed_in_a_chapter_loads_every_rung() {
         ("FLASHTEX_S1_LADDER_FILLS_BELOW", "0"),
     ];
     let top = || {
-        let pages = std::fs::read_dir(&cache).unwrap().flatten().filter_map(|e| {
-            let n = e.file_name().to_string_lossy().into_owned();
-            n.rsplit_once("s1r").and_then(|(_, p)| p.parse::<i64>().ok())
-        });
+        let pages = std::fs::read_dir(&cache)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                n.rsplit_once("s1r")
+                    .and_then(|(_, p)| p.parse::<i64>().ok())
+            });
         pages.max().expect("no rung stored")
     };
     // (the first edit runs from the chapter's opening, to compare; the next
@@ -9664,8 +9719,14 @@ fn a_reopen_after_words_typed_in_a_chapter_loads_every_rung() {
     let last = top();
     for (k, text) in [
         ("the reopen", None),
-        ("words before the rungs", Some(typed(&edited, "Part 2", "Other words. "))),
-        ("words after some rungs", Some(typed(&edited, "Part 9", "Other words. "))),
+        (
+            "words before the rungs",
+            Some(typed(&edited, "Part 2", "Other words. ")),
+        ),
+        (
+            "words after some rungs",
+            Some(typed(&edited, "Part 9", "Other words. ")),
+        ),
     ] {
         // (each from the files the edit's host left)
         let (kept, p, o) = (base.join("kept"), proj.join("chap.tex"), &out);

@@ -2032,6 +2032,8 @@ impl Engine {
                             rep.revalidated = r2.revalidated;
                         }
                         rep.rerun_pages = r2.rerun_pages;
+                        // (TeX gave up after the page: `Live::end_at`)
+                        rep.fatal = r2.fatal;
                         rep.paused = r2.paused;
                         rep.preempted = r2.preempted;
                         // the rest's passes may have stopped for the tools
