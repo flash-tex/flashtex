@@ -2954,6 +2954,7 @@ fn a_jump_within_a_file_that_runs_from_the_start_names_the_right_lines() {
 /// typesets few pages, and the last one's end is a from-scratch compile's.
 fn typed_as_the_last_one_shows(
     name: &str,
+    env: &[(&str, &str)],
     text: &str,
     keys: &[(usize, &str)],
     page: impl Fn(&View, usize, u32) -> u32,
@@ -2965,7 +2966,7 @@ fn typed_as_the_last_one_shows(
     std::fs::create_dir_all(&proj).unwrap();
     std::fs::create_dir_all(&out).unwrap();
     std::fs::write(proj.join("main.tex"), text).unwrap();
-    let (host, scratch) = (start_host(name), start_host(&format!("{name}s")));
+    let (host, scratch) = (start_host_env(name, env), start_host(&format!("{name}s")));
     let mut c = Client::connect(&host.1).unwrap();
     let mut view = View::default();
     let mut id = 0;
@@ -3076,7 +3077,7 @@ fn jumps_in_a_deck_start_beside_the_letter_typed() {
     let keys = [(38, "\\label{typed}"), (2, "x"), (50, "y"), (18, "w")];
     // (a frame's second slide: beamer reads the frame whole, and both slides
     // are of its last line)
-    typed_as_the_last_one_shows("deck", &deck, &keys, |view, frame, _| {
+    typed_as_the_last_one_shows("deck", &[], &deck, &keys, |view, frame, _| {
         assert_eq!(view.count, 110, "two slides a frame");
         2 * frame as u32 - 1
     });
@@ -3115,7 +3116,7 @@ fn a_jump_after_typing_in_a_paper_starts_beside_the_letter_typed() {
         (8, "y"),
         (45, "z"),
     ];
-    typed_as_the_last_one_shows("paper", &paper, &keys, |view, _, line| {
+    typed_as_the_last_one_shows("paper", &[], &paper, &keys, |view, _, line| {
         page_of_line(view, line, "main.tex").expect("a line on one page")
     });
 }
@@ -3153,9 +3154,15 @@ fn a_jump_in_a_file_whose_size_was_read_starts_beside_the_letter_typed() {
         (60, "y"),
         (45, "z"),
     ];
-    typed_as_the_last_one_shows("size", &paper, &keys, |view, _, line| {
-        page_of_line(view, line, "main.tex").expect("a line on one page")
-    });
+    // (also with a checkpoint at every paragraph: the run then goes on from
+    // the one just before the size is read, and its first look for newer
+    // work comes while the read point is due)
+    let dense = [("FLASHTEX_SEGMENT_S", "0")];
+    for (name, env) in [("size", &[][..]), ("sized", &dense[..])] {
+        typed_as_the_last_one_shows(name, env, &paper, &keys, |view, _, line| {
+            page_of_line(view, line, "main.tex").expect("a line on one page")
+        });
+    }
 }
 
 /// While a paragraph typed in the first chapter waits for the pass after the

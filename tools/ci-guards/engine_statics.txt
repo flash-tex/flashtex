@@ -45,6 +45,7 @@ crates/flashtex-engine/src/checkpoint.rs LOOK 1 session
 crates/flashtex-engine/src/checkpoint.rs N 1 session
 crates/flashtex-engine/src/checkpoint.rs PREEMPT_HINT 1 session
 crates/flashtex-engine/src/checkpoint.rs PREEMPT_SEEN 1 session
+crates/flashtex-engine/src/checkpoint.rs PREEMPT_WAITS 1 session
 crates/flashtex-engine/src/checkpoint.rs REGIONS 1 config
 crates/flashtex-engine/src/checkpoint.rs RESTORE_STEPS 1 session
 crates/flashtex-engine/src/checkpoint.rs SLOWEST 1 session
