@@ -3069,7 +3069,7 @@ final class CompletionRowView: NSView {
         addSubview(icon)
         label.font = DS.NSFonts.monoCandidate
         label.textColor = .labelColor
-        label.lineBreakMode = .byTruncatingTail
+        label.lineBreakMode = .byTruncatingMiddle // files and labels alike at the start differ at the end
         label.frame = NSRect(x: 30, y: 4, width: Self.defaultNameWidth, height: 16)
         label.autoresizingMask = [.maxXMargin]
         addSubview(label)

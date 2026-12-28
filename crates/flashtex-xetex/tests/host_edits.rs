@@ -126,6 +126,9 @@ struct Step {
     /// (the oracle makes them after its compile); that compile is not
     /// compared (what it read depends on when), the next ones are.
     during: Option<(u64, Vec<Op>)>,
+    /// Compare the pages of the compile's last pass only: the resident host
+    /// may make one more pass than the oracle.
+    last_pass: bool,
 }
 
 fn step(ops: Vec<Op>) -> Step {
@@ -419,7 +422,7 @@ fn run(
             outs.push(None);
             continue;
         }
-        let (pages, page_hashes) = ev
+        let (mut pages, mut page_hashes): (Vec<_>, Vec<_>) = ev
             .iter()
             .filter_map(|e| match e {
                 Event::Page(p) => {
@@ -430,7 +433,7 @@ fn run(
                 _ => None,
             })
             .unzip();
-        let fonts = ev
+        let mut fonts: Vec<String> = ev
             .iter()
             .filter_map(|e| match e {
                 Event::Font(f) => Some(f.info.str_field("ps_name").unwrap_or("").to_string()),
@@ -447,6 +450,12 @@ fn run(
                 _ => None,
             })
             .unzip();
+        if s.last_pass {
+            let n = done.int_field("pages").unwrap_or(0) as usize;
+            pages.drain(..pages.len().saturating_sub(n));
+            page_hashes.drain(..page_hashes.len().saturating_sub(n));
+            fonts.dedup();
+        }
         outs.push(Some(Out {
             status,
             pdf: std::fs::read(out.join("main.pdf")).unwrap_or_default(),
@@ -1195,6 +1204,86 @@ fn cancelled_compiles_between_edits() {
         step(vec![w("main.tex", &doc)]),
     ];
     check("cancel", &steps);
+}
+
+/// A value that takes all five passes to reach the page that shows it
+/// (handed on four times through the `.aux`), edited, and a key far below
+/// typed while the first pass runs. That key's run goes on from the stopped
+/// one's pages: with the `.aux` as the last complete run left it (below), it
+/// was a pass wasted, and the last page that shows the value kept the old one.
+#[test]
+fn a_value_that_takes_every_pass_after_a_stopped_one() {
+    let mut body = String::from(
+        "\\makeatletter\n\\def\\val#1#2{\\expandafter\\gdef\\csname v#1\\endcsname{#2}}\n\\def\\sv#1#2{\\immediate\\write\\@auxout{\\string\\val{#1}{#2}}}\n\\def\\gv#1{\\@ifundefined{v#1}{?}{\\csname v#1\\endcsname}}\n\\makeatother\n\\begin{document}\n\\sv{1}{first}Start.\n\n",
+    );
+    for i in 1..=12 {
+        body.push_str(&format!(
+            "{}Value {i} is \\gv{{{i}}}.\n\n",
+            filler(&format!("S{i}"), 8)
+        ));
+        if (2..=4).contains(&i) {
+            body.push_str(&format!("\\sv{{{i}}}{{\\gv{{{}}}}}", i - 1));
+        }
+    }
+    let doc = format!("\\documentclass{{article}}\n{body}\\end{{document}}\n");
+    let mut text = doc.clone();
+    let ends = |text: &str| Step {
+        last_pass: true,
+        ..step(vec![w("main.tex", text)])
+    };
+    let mut steps = vec![ends(&doc)];
+    for (i, ms) in [20, 50, 90, 130].into_iter().enumerate() {
+        text = text.replacen("\\sv{1}{", &format!("\\sv{{1}}{{new{i} "), 1);
+        steps.push(Step {
+            ops: vec![w("main.tex", &text)],
+            cancel_ms: Some(ms),
+            ..Step::default()
+        });
+        text = text.replacen("S11 1", "S11 1, late,", 1);
+        steps.push(ends(&text));
+    }
+    check("every-pass", &steps);
+}
+
+/// Files the document writes as it goes (one open from the first page to
+/// the last, one closed and opened again on the way), an early line of them
+/// edited, and a key far below while that run goes on: the key's run goes on
+/// from the stopped one's pages, with the files as that one had written them.
+/// They had been put back as the last complete run left them, and kept its
+/// early line.
+#[test]
+fn files_written_on_after_a_stopped_run() {
+    let doc = |early: &str, late: &str| {
+        let mut body = String::new();
+        for i in 1..=14 {
+            body.push_str(&format!(
+                "{}\\immediate\\write\\nw{{part {i}}}\\immediate\\write\\nb{{part {i}}}\n",
+                filler(&format!("S{i}"), 6)
+            ));
+            if i % 5 == 0 {
+                body.push_str("\\immediate\\closeout\\nb\\immediate\\openout\\nb=again.txt\n");
+            }
+        }
+        format!(
+            "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\newwrite\\nw\\newwrite\\nb\n\\begin{{document}}\n\\immediate\\openout\\nw=notes.txt\\immediate\\openout\\nb=again.txt\n\\immediate\\write\\nw{{{early}}}\\immediate\\write\\nb{{{early}}}\n{body}{late}\n\\end{{document}}\n"
+        )
+    };
+    let mut steps = vec![step(vec![w("main.tex", doc("early", "late"))])];
+    for (i, ms) in [40, 80, 120].into_iter().enumerate() {
+        let early = format!("early {}", "longer ".repeat(i + 1));
+        steps.push(Step {
+            ops: vec![w("main.tex", doc(&early, "late"))],
+            cancel_ms: Some(ms),
+            ..Step::default()
+        });
+        for late in [&format!("late {i}"), "late"] {
+            steps.push(Step {
+                last_pass: true,
+                ..step(vec![w("main.tex", doc(&early, late))])
+            });
+        }
+    }
+    check("files-after-stop", &steps);
 }
 
 /// Edits saved while a compile runs (not cancelled), in the main file and
