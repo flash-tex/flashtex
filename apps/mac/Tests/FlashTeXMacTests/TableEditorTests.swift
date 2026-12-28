@@ -152,7 +152,7 @@ final class TableEditorTests: XCTestCase {
         m.presentTableEditor()
         let state = m.tableEditor
         XCTAssertEqual(state.mode, .create)
-        XCTAssertEqual(state.ruleStyles, [.hline, .booktabs], "booktabs offered: this root document can load it")
+        XCTAssertEqual(state.ruleStyles, [.hline, .booktabs], "booktabs offered: this main file can load it")
         XCTAssertEqual(state.missingPackages, ["booktabs", "tabularx"])
         state.newTable = LaTeXTable.NewTable(rows: 2, columns: 2, environment: "tabular", alignment: "c", rules: .booktabs)
         m.applyTableEditor()

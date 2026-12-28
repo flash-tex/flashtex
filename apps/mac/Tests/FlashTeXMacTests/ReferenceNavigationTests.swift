@@ -81,7 +81,7 @@ final class ReferenceNavigationTests: XCTestCase {
         XCTAssertEqual(m.activePath, "ch4.tex")
         XCTAssertEqual(m.selection?.path, "ch4.tex")
         XCTAssertEqual(m.selection?.nsRange.location, (m.activeText as NSString).range(of: "\\label{sec:4-2}").location)
-        XCTAssertTrue(m.navigationNote?.hasPrefix("Definition of sec:4-2") == true, m.navigationNote ?? "nil")
+        XCTAssertTrue(m.navigationNote?.hasPrefix("Went to \\label{sec:4-2}") == true, m.navigationNote ?? "nil")
 
         // A key no file holds still says so.
         m.activePath = "main.tex"

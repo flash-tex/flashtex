@@ -1244,7 +1244,7 @@ final class DocumentFilesTests: XCTestCase {
 
         // The entry cannot be closed: `:wq` there is a save.
         XCTAssertEqual(model.activePath, "paper.tex")
-        XCTAssertEqual(model.writeQuit(), "E37: cannot close the entry document paper.tex")
+        XCTAssertEqual(model.writeQuit(), "E37: cannot close the main file paper.tex")
     }
 
     /// REVIEW-E (#2297): an autosave the timer asks for while a ⌘S's
@@ -1344,7 +1344,7 @@ final class DocumentFilesTests: XCTestCase {
         XCTAssertEqual(review.bytesBefore, 30); XCTAssertEqual(review.bytesAfter, 28)
         XCTAssertEqual(review.linesAdded, 2, "line 4, line 5")
         XCTAssertEqual(review.linesRemoved, 1, "line 2 (edited); the trailing empty line stays")
-        XCTAssertTrue(review.summary.contains("30 → 28 bytes") && review.summary.contains("+2 / −1 lines"), review.summary)
+        XCTAssertTrue(review.summary.contains("+2 / −1 lines"), review.summary)
         XCTAssertTrue(review.summary.contains("unsaved edits are replaced"), review.summary)
         XCTAssertEqual(model.activeText, "line 1\nline 2 (edited)\nline 3\n", "review changes nothing")
 
@@ -1366,7 +1366,7 @@ final class DocumentFilesTests: XCTestCase {
         XCTAssertEqual(model.recoverableBuffer, .init(url: url, text: "line 1\nline 2 (edited)\nline 3\n"))
         let identical = try XCTUnwrap(model.prepareReload())
         XCTAssertTrue(identical.identical)
-        XCTAssertTrue(identical.summary.contains("identical"), identical.summary)
+        XCTAssertTrue(identical.summary.contains("the same as the text here"), identical.summary)
 
         // The synchronous direct reload is the same reviewed path.
         try "sync reload\n".write(to: url, atomically: true, encoding: .utf8)

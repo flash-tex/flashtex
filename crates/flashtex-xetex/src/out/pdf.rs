@@ -5182,7 +5182,7 @@ fn special_marks(
             _ => {}
         }
     }
-    for kind in [b's', b'm'] {
+    for kind in *b"sm" {
         let count = |v: &[(usize, u8)]| v.iter().filter(|x| x.1 == kind).count();
         if count(&got) != count(&want) {
             got.retain(|x| x.1 != kind);
