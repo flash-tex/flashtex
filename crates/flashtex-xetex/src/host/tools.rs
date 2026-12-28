@@ -655,8 +655,8 @@ pub fn after_compile(
             let old = std::env::var("PATH").unwrap_or_default();
             env.push(("PATH", format!("{}:{old}", bin.display())));
         }
-        // biber takes instructions from the document: contained, it writes
-        // its outputs and a scratch directory (`flashtex_engine::host::contain`)
+        // biber runs with limited access: it writes its outputs and a scratch
+        // directory (`flashtex_engine::host::contain`)
         let mut argv: Vec<OsString> = vec![];
         let mut scratch = None;
         // why it did not start

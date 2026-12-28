@@ -1493,7 +1493,7 @@ impl Job {
         };
         let mut cmd = match r.key.tool {
             Tool::Biber if problem.is_none() => {
-                // (it takes instructions from the document: `super::contain`)
+                // (with limited access: `super::contain`)
                 match super::contain::Contained::biber(&prog, &[], &scratch) {
                     Ok(c) => {
                         let mut cmd = Command::new(&c.program);

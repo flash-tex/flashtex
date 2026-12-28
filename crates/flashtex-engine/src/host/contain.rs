@@ -1,12 +1,10 @@
 //! biber, contained on macOS.
 //!
-//! biber takes instructions from the document: the `.bcf` is the document's
-//! to write and the `.bib` files come with it. pdflatex's restricted shell
-//! escape does not allow biber, and FlashTeX starts it without being asked,
-//! so on macOS it runs under the system's `sandbox-exec`: it may read files
-//! (as TeX may) and write its own outputs and scratch files, and nothing
-//! else. No network, no other file, no link, no other program's services;
-//! a program it starts is held to the same. Its output is the same bytes.
+//! FlashTeX starts biber by itself, which pdflatex never does, so on macOS
+//! it runs with limited file and network access, under the system's
+//! `sandbox-exec`: it reads files, as TeX may, and writes its own outputs
+//! and scratch files. A program it starts has the same limits. Its output
+//! is the same bytes.
 //!
 //! biber is a packed program that unpacks itself into the temporary
 //! directory the first time. That copy is what later runs execute, the
