@@ -265,7 +265,7 @@ enum EngineV3Explain {
         // lane DIAG-PARITY
         "tex/overfull-hbox", "tex/underfull-hbox", "tex/overfull-vbox", "tex/underfull-vbox", "tex/extra-alignment-tab",
         "tex/double-superscript", "tex/double-subscript", "tex/missing-right-delimiter", "tex/extra-right-delimiter",
-        "tex/missing-right-brace", "tex/missing-left-brace", "tex/illegal-unit", "tex/missing-number", "tex/missing-character",
+        "tex/missing-right-brace", "tex/missing-left-brace", "tex/illegal-unit", "tex/missing-number", "tex/missing-character", "tex/group-never-closed",
         "latex/unicode-not-set-up", "latex/caption-outside-float", "latex/can-be-used-only-in-preamble",
         "latex/command-already-defined", "latex/missing-item", "latex/allowed-only-in-math-mode", "latex/not-in-outer-par-mode",
         "latex/float-too-large", "latex/undefined-reference", "latex/undefined-citation", "latex/multiply-defined-label",
@@ -344,8 +344,11 @@ enum EngineV3Explain {
             return "A length needs a unit: 2pt, 1.5em, 3cm or 0.5\\textwidth, not a bare number."
         case "tex/missing-number":
             return "TeX expected a number or a length here (such as 2 or 3pt) and found something else."
+        case "tex/group-never-closed":
+            return "What this { starts, such as a font or a size, goes on to the end of the document. Add the missing }."
         case "tex/missing-character":
-            return "The font has no glyph for this character, so nothing is printed. Use a command for the symbol, or a font that has it."
+            return message.contains("U+FFFD") ? "A file of the project is not saved as UTF-8, so a letter in it cannot be read and nothing is printed for it. Save that file again as UTF-8."
+                : "The font does not have this character, so nothing is printed. Use a command for the symbol, or a font that has it."
         case "latex/unicode-not-set-up":
             return "pdfLaTeX has no definition for this character. Write it as a LaTeX command (symbol packages such as amssymb have most), or declare it with \\DeclareUnicodeCharacter."
         case "latex/caption-outside-float":

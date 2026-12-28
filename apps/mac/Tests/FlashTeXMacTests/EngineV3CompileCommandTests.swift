@@ -160,4 +160,32 @@ final class EngineV3CompileCommandTests: XCTestCase {
         try "A chapter.\n\\newpage\nNow on two pages.\n".write(to: dir.appendingPathComponent("chap.tex"), atomically: true, encoding: .utf8)
         try await waitUntil("the recompile after the outside change") { s.pageCount == 2 && !s.compiling }
     }
+
+    /// An open input renamed on disk is no longer in the project copy under
+    /// its old name, where an `\input` of that name still found it.
+    func testARenamedTabsOldNameLeavesTheCopy() async throws {
+        let dir = try project([
+            "main.tex": "\\documentclass{article}\n\\begin{document}\n\\input{chap}\n\\end{document}\n",
+            "chap.tex": "A chapter on one page.\n",
+        ])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let model = try await startedModel(opening: dir.appendingPathComponent("main.tex"))
+        defer { model.engineV3.stop() }
+        let s = model.engineV3
+        _ = await model.project.openDocument("chap.tex")
+        model.compileCommand()
+        try await Task.sleep(nanoseconds: 300_000_000)
+        try await waitUntil("the compile with chap.tex open") { !s.compiling }
+        let copy = try XCTUnwrap(s.projectCopyRoot)
+        func inCopy(_ name: String) -> Bool { FileManager.default.fileExists(atPath: copy.appendingPathComponent(name).path) }
+        XCTAssertTrue(inCopy("chap.tex"))
+
+        let to = dir.appendingPathComponent("part.tex")
+        try FileManager.default.moveItem(at: dir.appendingPathComponent("chap.tex"), to: to)
+        _ = model.project.memberRenamedOnDisk("chap.tex", to: to) // (the file's watcher may have said so already)
+        try await waitUntil("the tab's new name") { model.documents.contains { $0.path == "part.tex" } }
+        model.compileCommand()
+        try await waitUntil("the old name gone") { !inCopy("chap.tex") && inCopy("part.tex") && !s.compiling }
+        XCTAssertEqual(s.pageCount, 1)
+    }
 }

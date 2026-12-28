@@ -447,6 +447,7 @@ final class ProjectDocuments {
         saving[newPath] = saving.removeValue(forKey: path)
         saveConflicts[newPath] = saveConflicts.removeValue(forKey: path)
         model.liveShareRenamed(path, to: newPath)
+        model.engineV3.documentRenamed(from: path)
     }
 
     /// The open member `path` is `newPath` now, on disk already: its tab,
