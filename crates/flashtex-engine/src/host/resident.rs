@@ -1001,6 +1001,10 @@ struct DocTools {
     /// (`incr::Report::deferred`), and that compile (connection, request,
     /// id): a follow-up compile is owed even if the tools change nothing.
     deferred: Option<(Arc<Conn>, Json, i64)>,
+    /// The follow-up compile about to run is of the document without a
+    /// tool's file TeX stopped in (`drop_a_bad_tool_file`): no tool runs
+    /// after it, which would make the same file again.
+    without: bool,
 }
 
 /// For the tests of an idle save cut off (`Engine::save_idle`):
@@ -1854,7 +1858,11 @@ impl Engine {
                 .str_field("external_tools")
                 .and_then(Policy::parse)
                 .unwrap_or(self.cfg.tools.default);
-            let rounds_left = cause.is_none() || doc.tools.rounds < external::MAX_ROUNDS;
+            if cause.is_none() {
+                doc.tools.without = false;
+            }
+            let rounds_left =
+                !doc.tools.without && (cause.is_none() || doc.tools.rounds < external::MAX_ROUNDS);
             doc.tools.deferred = None;
             if policy == Policy::Auto && rounds_left {
                 let (root, out_dir, jobname) = (
@@ -2568,6 +2576,10 @@ impl Engine {
             if cause.is_none() {
                 doc.tools.rounds = 0;
             }
+            if drop_a_bad_tool_file(doc, &self.cfg.tools, &conn, &req, id, cause.is_some()) {
+                doc.tools.rounds += 1;
+                return self.compile(conn, follow_up(req), Instant::now(), Some("tools"));
+            }
             settle(doc, &conn, id, false);
             return;
         }
@@ -3204,6 +3216,10 @@ impl Engine {
             // the client's compile: a new cycle
             doc.tools.rounds = 0;
         }
+        if std::mem::take(&mut doc.tools.without) {
+            settle(doc, &conn, id, false);
+            return;
+        }
         if doc.tools.running {
             doc.tools.pending = Some((conn, req, id));
             return;
@@ -3382,6 +3398,68 @@ fn follow_up(req: Json) -> Json {
         ),
         other => other,
     }
+}
+
+/// A compile stopped for good (`fatal`) inside a file a tool made, an index
+/// say (`\index{x@\input nofile }`): that file is removed, and true returned
+/// for the document to be compiled again without it. The client's own
+/// compile read what a tool made of an earlier text, and the tools run again
+/// after the new one, as from scratch: before, a corrected entry never got
+/// to makeindex, and the document had no PDF until its output folder was
+/// deleted. When it was the tools' follow-up (`made_now`), the document is
+/// left without the file, and the client told.
+fn drop_a_bad_tool_file(
+    doc: &mut Doc,
+    cfg: &external::Config,
+    conn: &Conn,
+    req: &Json,
+    id: i64,
+    made_now: bool,
+) -> bool {
+    let policy = req
+        .str_field("external_tools")
+        .and_then(Policy::parse)
+        .unwrap_or(cfg.default);
+    if policy != Policy::Auto || std::mem::take(&mut doc.tools.without) {
+        return false;
+    }
+    let (diags, _) = super::diag::build(
+        &doc.job.root,
+        id,
+        &doc.session.notes(),
+        &doc.session.terminal(),
+    );
+    let Some(file) = diags.into_iter().find(|d| d.fatal).and_then(|d| d.file) else {
+        return false;
+    };
+    let snap = external::snapshot(
+        &doc.job.root,
+        &doc.job.out_dir,
+        &doc.job.jobname,
+        doc.session.journal(),
+    );
+    let Some((tool, source, made)) = snap.remove_made(Path::new(&file)) else {
+        return false;
+    };
+    doc.tools.without = made_now;
+    if made_now && conn.minor >= 2 {
+        let kv = [
+            ("id", Json::Int(id)),
+            ("event", js("skip")),
+            ("tool", js(tool)),
+            ("file", js(source)),
+            (
+                "reason",
+                js(format!("left out: LaTeX stopped in {made}, which it made")),
+            ),
+        ];
+        server::send_json(
+            &conn.out,
+            kind::TOOL,
+            &Json::Obj(kv.map(|(k, v)| (k.to_string(), v)).into()),
+        );
+    }
+    true
 }
 
 /// The client's compile and its follow-ups are over, as far as external

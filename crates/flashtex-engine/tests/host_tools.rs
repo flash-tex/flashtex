@@ -2390,6 +2390,61 @@ fn a_dtx_files_index_and_changes_have_docs_styles() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// An index TeX stops in for good (an entry inputs a file there isn't):
+/// the document is typeset without it, and the client told. Corrected, the
+/// entry reaches makeindex and the index is there: the bad `.ind` used to
+/// stop every later compile before that, until the output folder was
+/// deleted.
+#[test]
+fn a_bad_index_costs_the_index_alone() {
+    let Some(bin) = tex_bin() else {
+        eprintln!("skipped: no TeX Live");
+        return;
+    };
+    let host = start_host("badindex", &[]);
+    let d = scratch("badindex");
+    let bad = r"bad@\input nofile ";
+    let doc = format!(
+        "\\documentclass{{article}}\n\\usepackage{{makeidx}}\\makeindex\n\\begin{{document}}\n\
+         One\\index{{alpha}}.\\newpage Two\\index{{{bad}}}.\n\\printindex\n\
+         \\section{{Last}}\\label{{last}}\n\\end{{document}}\n"
+    );
+    std::fs::write(d.join("main.tex"), &doc).unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let out = |f: &str| std::fs::read_to_string(d.join("out").join(f)).unwrap_or_default();
+    let cy = cycle(&mut c, &req(1, &d, "auto"));
+    assert!(out("main.aux").contains("\\newlabel{last}"), "{cy:?}");
+    assert!(!d.join("out/main.ind").exists());
+    let skips = cy.events("skip");
+    let why = skips.last().unwrap().str_field("reason").unwrap();
+    assert_eq!(why, "left out: LaTeX stopped in main.ind, which it made");
+
+    // the bad index of an earlier session, and the entry corrected
+    std::fs::copy(d.join("out/main.idx"), d.join("out/by-hand.idx")).unwrap();
+    let by_hand = || {
+        let ok = Command::new(bin.join("makeindex"))
+            .args(["-q", "by-hand.idx"])
+            .current_dir(d.join("out"))
+            .status();
+        assert!(ok.unwrap().success());
+        out("by-hand.ind")
+    };
+    std::fs::write(d.join("out/main.ind"), by_hand()).unwrap();
+    let mut r = req(2, &d, "auto");
+    r.edits = vec![Edit {
+        path: "main.tex".into(),
+        offset: doc.find(bad).unwrap() as u64,
+        delete: bad.len() as u64,
+        insert: "good".into(),
+    }];
+    let cy = cycle(&mut c, &r);
+    std::fs::copy(d.join("out/main.idx"), d.join("out/by-hand.idx")).unwrap();
+    assert!(out("main.ind").contains("\\item good, 2"), "{cy:?}");
+    assert_eq!(out("main.ind"), by_hand());
+    assert!(out("main.aux").contains("\\newlabel{last}"), "{cy:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// The glossaries package, as latexmk's `glossaries_latexmkrc` makes it:
 /// TeX Live's makeglossaries makes every glossary (here the main one and
 /// the acronyms) in one run, then a compile prints them.

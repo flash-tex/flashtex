@@ -449,6 +449,26 @@ impl Snapshot {
         self.rules.is_empty()
     }
 
+    /// Remove `file` if a rule makes it (`main.ind`), and say which tool,
+    /// from what source, and its name. Never where the output directory is
+    /// the project's own or holds it: the file may be the author's.
+    pub(crate) fn remove_made(&self, file: &Path) -> Option<(&'static str, String, String)> {
+        let (root, out) = (
+            self.root.canonicalize().ok()?,
+            self.out.canonicalize().ok()?,
+        );
+        if root.starts_with(&out) {
+            return None;
+        }
+        let file = file.canonicalize().ok()?;
+        let (rule, made) = self.rules.iter().find_map(|r| {
+            let m = r.made.iter().find(|m| out.join(m) == file)?;
+            Some((r, m))
+        })?;
+        std::fs::remove_file(&file).ok()?;
+        Some((rule.key.tool.name(), rule.key.source(), made.clone()))
+    }
+
     /// Every file the snapshot read and hashes for its rules' state, as
     /// each rule names it (relative to the output directory, or as the
     /// `.aux` named it), in order (tests check what a confined host read).
