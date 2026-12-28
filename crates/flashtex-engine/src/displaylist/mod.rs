@@ -258,6 +258,9 @@ struct FontsFor {
 }
 type FontsAsked = (crate::fswatch::Asked, FontsFor);
 
+/// A file's text, and the line of each of its spans there.
+type LinesBefore = (Arc<Vec<u8>>, Vec<(u32, u32)>);
+
 /// An encoding's glyph names, by code.
 type GlyphNames = Arc<Vec<Vec<u8>>>;
 
@@ -325,7 +328,7 @@ struct State {
     /// By file id: the text of a file at the last compile that ran to its
     /// end, and the line of each of its spans there, once an edit has moved
     /// them (`follow_text`).
-    lines_before: HashMap<u32, (std::sync::Arc<Vec<u8>>, Vec<(u32, u32)>)>,
+    lines_before: HashMap<u32, LinesBefore>,
     /// The last page or form emitted at each index, with what it was made
     /// from (`Memo`): a stream shipped again from the same inputs -- a
     /// document's next `.aux` pass, the unchanged pages a restart re-runs --
@@ -2109,16 +2112,14 @@ fn vouch_for_fonts() -> Option<String> {
         return None;
     }
     let recording = crate::fswatch::record();
-    let Some((mut memo, mut type3, mut type3_encs)) = with(|st| {
+    let (mut memo, mut type3, mut type3_encs) = with(|st| {
         st.compile += 1;
         (
             std::mem::take(&mut st.font_memo),
             std::mem::take(&mut st.type3_files),
             std::mem::take(&mut st.type3_encs),
         )
-    }) else {
-        return None;
-    };
+    })?;
     if memo.len() > FONT_MEMO_MAX {
         memo.clear();
     }
