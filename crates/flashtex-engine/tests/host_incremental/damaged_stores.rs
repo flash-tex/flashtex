@@ -148,7 +148,7 @@ fn a_reopen_from_damaged_files_equals_a_scratch_compile() {
     let _ = std::fs::remove_dir_all(&k.base);
 }
 
-/// A panic of the engine thread ends the host at once, as a crash does: the
+/// A panic of the engine thread ends the host at once, as a fault does: the
 /// app starts another. (The thread alone ended, and the client waited for a
 /// `DONE` that never came.) It came before the compile from the stored files
 /// was done, so the next host does not open them again: it drops them.
@@ -160,43 +160,46 @@ fn a_crash_on_stored_files_ends_the_host_and_the_next_drops_them() {
         return;
     }
     let k = Kept::new("flashtex-host-crash");
-    // (`SIGTERM`, as when the app quits, leaves no mark: below)
-    let mut host = k.host("cra", &[("FLASHTEX_HOST_PANIC", "1")]);
-    let mut c = Client::connect(&host.1).unwrap();
-    let mut r = req(1, &k.proj, &k.out, "main.tex");
-    r.viewport = Some(S1_VIEW);
-    c.compile(&r).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let status = loop {
-        if let Some(s) = host.0.try_wait().unwrap() {
-            break s;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the host still runs without its engine"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    assert!(!status.success(), "{status}");
-    assert_eq!(k.files("bad").len(), 1, "the crash left no mark");
-    let host = k.host("crb", &[]);
-    let mut c = Client::connect(&host.1).unwrap();
-    let (mut view, mut id) = (View::default(), 0);
-    let o = s1_compile_until_unchanged(&mut c, &mut view, &k.proj, &k.out, &mut id);
-    assert_eq!(o.done.str_field("mode"), Some("cold"), "{}", o.done);
-    assert!(k.files("bad").is_empty(), "the mark is still there");
-    let (p2, o2) = snapshot(&k.base, &k.proj, &k.out, "x");
     let scratch = start_host("crs");
-    compare_with_scratch(
-        &scratch.1,
-        &view,
-        &k.proj,
-        &k.out,
-        &p2,
-        &o2,
-        "main.tex",
-        "after the crash",
-    );
-    let _ = c.bye();
+    // a panic of the engine, then a fault
+    for (n, crash) in ["1", "-1"].into_iter().enumerate() {
+        k.put_back();
+        let mut host = k.host(&format!("cra{n}"), &[("FLASHTEX_HOST_PANIC", crash)]);
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut r = req(1, &k.proj, &k.out, "main.tex");
+        r.viewport = Some(S1_VIEW);
+        c.compile(&r).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let status = loop {
+            if let Some(s) = host.0.try_wait().unwrap() {
+                break s;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the host still runs without its engine"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(!status.success(), "{status}");
+        assert_eq!(k.files("bad").len(), 1, "the crash left no mark");
+        let host = k.host(&format!("crb{n}"), &[]);
+        let mut c = Client::connect(&host.1).unwrap();
+        let (mut view, mut id) = (View::default(), 0);
+        let o = s1_compile_until_unchanged(&mut c, &mut view, &k.proj, &k.out, &mut id);
+        assert_eq!(o.done.str_field("mode"), Some("cold"), "{}", o.done);
+        assert!(k.files("bad").is_empty(), "the mark is still there");
+        let (p2, o2) = snapshot(&k.base, &k.proj, &k.out, &format!("x{n}"));
+        compare_with_scratch(
+            &scratch.1,
+            &view,
+            &k.proj,
+            &k.out,
+            &p2,
+            &o2,
+            "main.tex",
+            "after the crash",
+        );
+        let _ = c.bye();
+    }
     let _ = std::fs::remove_dir_all(&k.base);
 }

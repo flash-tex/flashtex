@@ -73,10 +73,6 @@ const SIGABRT: i32 = 6;
 const SIGTERM: i32 = 15;
 #[cfg(unix)]
 const SIG_DFL: usize = 0;
-/// `siginfo_t`'s code for a signal another process sent (`<sys/signal.h>`;
-/// Linux's is 0).
-#[cfg(unix)]
-const SI_USER: c_int = 0x10001;
 #[cfg(target_os = "macos")]
 const O_WRONLY_CREAT_APPEND: i32 = 0x0001 | 0x0200 | 0x0008;
 #[cfg(target_os = "linux")]
@@ -269,25 +265,17 @@ pub fn drop_suspects(s0: &Path) -> bool {
 }
 
 /// `SIGSEGV`, `SIGBUS`: the mark, then what would have happened without
-/// this handler. A fault happens again once the earlier handler (Rust's,
-/// which reports a stack overflow) is back; a signal sent by a process
-/// does not, so it is raised with the default action.
+/// this handler: the earlier one (Rust's, which reports a stack overflow) is
+/// back, and the fault happens again.
 #[cfg(unix)]
-extern "C" fn on_fault(sig: c_int, info: *mut libc::siginfo_t, _: *mut c_void) {
+extern "C" fn on_fault(sig: c_int) {
     mark_suspect();
-    // SAFETY: sigaction(2), signal(2) and raise(3) are async-signal-safe;
-    // `info` is the kernel's, and `BEFORE` was written before this handler
-    // was installed.
+    // SAFETY: sigaction(2) is async-signal-safe; `BEFORE` was written before
+    // this handler was installed.
     unsafe {
-        let sent = info.is_null() || (*info).si_code <= 0 || (*info).si_code == SI_USER;
-        if sent {
-            signal(sig, SIG_DFL);
-            raise(sig);
-        } else {
-            let before = &raw const BEFORE;
-            let k = usize::from(sig == libc::SIGBUS);
-            libc::sigaction(sig, (*before).as_ptr().add(k).cast(), std::ptr::null_mut());
-        }
+        let before = &raw const BEFORE;
+        let k = usize::from(sig == libc::SIGBUS);
+        libc::sigaction(sig, (*before).as_ptr().add(k).cast(), std::ptr::null_mut());
     }
 }
 
@@ -297,14 +285,18 @@ static mut BEFORE: [std::mem::MaybeUninit<libc::sigaction>; 2] =
     [const { std::mem::MaybeUninit::zeroed() }; 2];
 
 /// For the tests: `FLASHTEX_HOST_PANIC=N`, the process's `N`th compile
-/// panics.
+/// panics; `-N`, it reads an address that is not mapped.
 pub fn panic_test() {
     static N: AtomicUsize = AtomicUsize::new(0);
     if let Some(n) = std::env::var("FLASHTEX_HOST_PANIC")
         .ok()
-        .and_then(|v| v.parse::<usize>().ok())
+        .and_then(|v| v.parse::<isize>().ok())
     {
-        if N.fetch_add(1, Ordering::Relaxed) + 1 == n {
+        if N.fetch_add(1, Ordering::Relaxed) + 1 == n.unsigned_abs() {
+            if n < 0 {
+                // SAFETY: none: the crash asked for.
+                unsafe { std::ptr::without_provenance::<u8>(8).read_volatile() };
+            }
             panic!("FLASHTEX_HOST_PANIC");
         }
     }
@@ -358,7 +350,7 @@ pub fn install() {
                 // (on the thread's signal stack: Rust gives every thread one)
                 let mut a: libc::sigaction = std::mem::zeroed();
                 a.sa_sigaction = on_fault as *const () as usize;
-                a.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
+                a.sa_flags = libc::SA_ONSTACK;
                 libc::sigaction(s, std::ptr::null(), before.add(k));
                 libc::sigaction(s, &a, std::ptr::null_mut());
             }
