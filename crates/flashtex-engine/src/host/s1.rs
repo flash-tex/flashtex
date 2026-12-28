@@ -61,16 +61,17 @@ use std::sync::Mutex;
 /// is followed by; v7: the side table's entries the same as at S₀ by place
 /// too (S₀ v16 holds them, `displaylist::SidePlaces`); v8 (lane fuzz-4): the
 /// forms its writer had emitted (`Head::forms`); v9: the records hold the
-/// length of the used-character journal (`ExtRecord::marks`).
-pub const MAGIC: &[u8] = b"flashtex S1 v9";
+/// length of the used-character journal (`ExtRecord::marks`); v10: sealed
+/// (`persist::Sealed`).
+pub const MAGIC: &[u8] = b"flashtex S1 v10";
 
 /// Lane REOPEN: a ladder's rung stored over the rung before it: the chunks
 /// that differ from that rung's, and its header as a difference from that
 /// rung's header ([`delta`]). After the magic: the rung before's page count
 /// (`File::base`), the font map's hash (as [`MAGIC`]'s), the header's hash,
 /// the difference; then the chunk lists, as an S₁ file's (v2: dense; v3:
-/// the header as S₁ v8's; v4: as v9's).
-pub const RUNG_MAGIC: &[u8] = b"flashtex S1 rung v4";
+/// the header as S₁ v8's; v4: as v9's; v5: as v10's).
+pub const RUNG_MAGIC: &[u8] = b"flashtex S1 rung v5";
 
 /// One step of a header stored as a difference ([`delta`]): copy `len`
 /// bytes from `off` in the header before (`lit` empty), or put `lit`.
@@ -1553,6 +1554,10 @@ impl File {
                     as usize;
             let mut r = Reader::new(bytes.get(8..8 + hlen).ok_or("S1 file truncated")?);
             let magic = Vec::<u8>::dec(&mut r)?;
+            if magic == MAGIC || magic == RUNG_MAGIC {
+                // (every byte, before any more of it is believed)
+                crate::persist::unsealed(bytes).map_err(|e| format!("S1 file {e}"))?;
+            }
             let (b, map_hash, head, hb) = if magic == MAGIC {
                 let map_hash = <[u64; 2]>::dec(&mut r)?;
                 let start = r.pos;
@@ -1591,7 +1596,7 @@ impl File {
                 return Err("an S1 file with pages".into());
             }
             let data_off = (8 + hlen).next_multiple_of(S0_PAGE);
-            if bytes.len() < data_off + present.len() * CHUNK_BYTES {
+            if bytes.len() < data_off + present.len() * CHUNK_BYTES + crate::persist::SEAL {
                 return Err("S1 file truncated".into());
             }
             (head, present, data_off, base, map_hash, hb)

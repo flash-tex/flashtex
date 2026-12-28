@@ -20,6 +20,7 @@
 
 use flashtex_display_list::sha256::{hex, Sha256};
 use flashtex_engine::cachetidy;
+use flashtex_engine::persist;
 use flashtex_engine::resolver::Format;
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -193,9 +194,13 @@ fn sha_file(p: &Path) -> Option<String> {
     Some(hex(&flashtex_display_list::sha256::sha256(&d)))
 }
 
+const MANIFEST_MAGIC: &str = "flashtex-host-unicode format 2 ";
+
 /// The manifest beside a cached format: its files and lookups, one a line.
-fn encode(files: &[FileRec], lookups: &[LookupRec]) -> String {
-    let mut s = String::from("flashtex-host-unicode format 1\n");
+/// `mark`: the format file's content (`persist::file_mark`), so that one
+/// that is not what was built is made again, never loaded.
+fn encode(mark: &str, files: &[FileRec], lookups: &[LookupRec]) -> String {
+    let mut s = format!("{MANIFEST_MAGIC}{mark}\n");
     for f in files {
         s.push_str(&format!(
             "file\t{}\t{}\t{}\t{}\n",
@@ -211,11 +216,9 @@ fn encode(files: &[FileRec], lookups: &[LookupRec]) -> String {
     s
 }
 
-fn decode(t: &str) -> Option<(Vec<FileRec>, Vec<LookupRec>)> {
+fn decode(t: &str) -> Option<(String, Vec<FileRec>, Vec<LookupRec>)> {
     let mut lines = t.lines();
-    if lines.next()? != "flashtex-host-unicode format 1" {
-        return None;
-    }
+    let mark = lines.next()?.strip_prefix(MANIFEST_MAGIC)?.to_string();
     let (mut files, mut lookups) = (vec![], vec![]);
     for l in lines {
         let p: Vec<&str> = l.splitn(5, '\t').collect();
@@ -235,7 +238,7 @@ fn decode(t: &str) -> Option<(Vec<FileRec>, Vec<LookupRec>)> {
             _ => return None,
         }
     }
-    Some((files, lookups))
+    Some((mark, files, lookups))
 }
 
 /// Whether what the format was made from is unchanged; files whose
@@ -344,11 +347,11 @@ pub fn ensure(exe: &Path, fmt: &str, children: &super::proc::Children) -> Result
     // refreshed when a file was found unchanged by its content.
     let check = || -> Option<Option<String>> {
         let text = fs::read_to_string(&manifest).ok()?;
-        let (mut files, lookups) = decode(&text)?;
-        if !fmt_file.is_file() || !still_valid(&mut files, &lookups, fmt) {
+        let (mark, mut files, lookups) = decode(&text)?;
+        if !persist::file_is(&fmt_file, &mark) || !still_valid(&mut files, &lookups, fmt) {
             return None;
         }
-        let now = encode(&files, &lookups);
+        let now = encode(&mark, &files, &lookups);
         Some((now != text).then_some(now))
     };
     let lock = || -> Result<File, String> {
@@ -412,11 +415,12 @@ pub fn ensure(exe: &Path, fmt: &str, children: &super::proc::Children) -> Result
         ));
     }
     let (files, lookups) = read_set(&fs::read_to_string(&rs).unwrap_or_default());
+    let mark = persist::file_mark(&built).map_err(|e| format!("{}: {e}", built.display()))?;
     let tmp = slot.join(format!("{fmt}.fmt.tmp"));
     fs::rename(&built, &tmp)
         .and_then(|_| fs::rename(&tmp, &fmt_file))
         .map_err(|e| format!("{}: {e}", fmt_file.display()))?;
-    write_atomic(&manifest, encode(&files, &lookups).as_bytes())
+    write_atomic(&manifest, encode(&mark, &files, &lookups).as_bytes())
         .map_err(|e| format!("{}: {e}", manifest.display()))?;
     let _ = fs::remove_dir_all(&work);
     cachetidy::after_write(&root);
@@ -483,8 +487,8 @@ mod tests {
         let (files, lookups) = read_set(&text);
         assert_eq!(files.len(), 1);
         assert_eq!(lookups.len(), 1);
-        let (f2, l2) = decode(&encode(&files, &lookups)).unwrap();
-        assert_eq!((f2, l2), (files.clone(), lookups));
+        let (m2, f2, l2) = decode(&encode("mark", &files, &lookups)).unwrap();
+        assert_eq!((&*m2, f2, l2), ("mark", files.clone(), lookups));
         // a changed file invalidates, an unchanged one under a new mtime
         // does not
         let mut fs2 = files.clone();
