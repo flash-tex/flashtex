@@ -229,7 +229,7 @@ final class ProjectScaffoldState {
                 showCreated(created, keptOpen: keptOpen, in: opened)
                 return .opened(created.entry)
             case .blockedByUnsavedEdits:
-                note = "The files were written, but the current buffer has unsaved edits. Save or discard it, then open \(created.entry.path) with ⌘O."
+                note = "The files were written, but this document has unsaved edits. Save or discard them, then open \(created.entry.path) with ⌘O."
                 return .refused("unsaved edits")
             case .saveFailed, .readFailed:
                 note = model.captureNote ?? "could not open the new main.tex"

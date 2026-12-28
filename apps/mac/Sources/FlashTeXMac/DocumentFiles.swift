@@ -25,11 +25,11 @@ struct DocumentConflict: Equatable {
         let what: String = switch kind {
         case .modifiedExternally: "was modified on disk since it was opened"
         case .deletedExternally: "was deleted on disk since it was opened"
-        case .alreadyExists: "appeared on disk although this buffer was never saved there"
+        case .alreadyExists: "appeared on disk, although this text was never saved there"
         case .modifiedDuringSave: "changed while it was being saved"
         }
         let by = viaHelper ? "" : " (direct file access: check is best-effort, not locked)"
-        return "\(url.lastPathComponent) \(what)\(by); your buffer is kept unsaved. Overwrite, reload, or keep editing."
+        return "\(url.lastPathComponent) \(what)\(by). Your text is kept here, unsaved. Overwrite the file, reload it, or keep editing."
     }
 }
 
@@ -1182,7 +1182,7 @@ extension ShellModel {
     }
 
     /// Where each dirty document's text goes on a discard (#806): the entry's
-    /// buffer to Edit > Restore Discarded Buffer (this session), each member's
+    /// buffer to Edit > Restore Discarded Text (this session), each member's
     /// snapshot to File > Restore Unsaved Snapshot…. That item is enabled only
     /// once the member is open again under its project, so the hint says so
     /// (#811). A buffer with no file (and so no project folder) is kept for
@@ -1193,7 +1193,7 @@ extension ShellModel {
         var routes: [String] = []
         let entry = project.entryPath
         if dirty.contains(entry) {
-            routes.append("\(entry) via Edit › Restore Discarded Buffer (this session"
+            routes.append("\(entry) via Edit › Restore Discarded Text (this session"
                 + (documentURL == nil ? " only: it has no file, so no snapshot is kept)" : ")"))
         }
         let members = dirty.filter { $0 != entry }
@@ -1226,7 +1226,7 @@ extension ShellModel {
         case .saveFirst:
             if project.isDirty(project.entryPath) {
                 guard documentURL != nil, saveTex() else {
-                    captureNote = "Could not save the current buffer (\(files.status)); nothing replaced before \(action)."
+                    captureNote = "Could not save this document (\(files.status)); nothing replaced before \(action)."
                     return .refused(.saveFailed)
                 }
             }
@@ -1312,7 +1312,7 @@ extension ShellModel {
             let routes = discarding == nil ? nil : discardRecoveryRoutes
             guard adoptOpenedText(text, url: url, discarding: discarding, manifest: ready?.manifest) else { return .saveFailed }
             captureNote = "Opened \(url.lastPathComponent)"
-                + (routes.map { "; discarded text kept: \($0)" } ?? (recoverableBuffer == nil ? "" : "; the previous unsaved text is kept (Edit › Restore Discarded Buffer)"))
+                + (routes.map { "; discarded text kept: \($0)" } ?? (recoverableBuffer == nil ? "" : "; the previous unsaved text is kept (Edit › Restore Discarded Text)"))
             // A snapshot kept by an earlier session (or an earlier discard) of
             // this file is offered, never applied: the disk text is what opened.
             files.offeredSnapshots = []
@@ -1384,7 +1384,7 @@ extension ShellModel {
     func restoreDiscardedBuffer() -> Bool {
         guard let kept = recoverableBuffer else { return false }
         if hasUnsavedDocuments {
-            captureNote = "Current buffer has unsaved edits; save it before restoring the discarded buffer."
+            captureNote = "This document has unsaved edits. Save it before restoring the discarded text."
             return false
         }
         replaceProject(entryText: kept.text, named: kept.url?.lastPathComponent ?? "main.tex", sameFile: kept.url.map(isOpenEntry) ?? false)
@@ -1399,7 +1399,7 @@ extension ShellModel {
         files.conflict = nil
         recoverableBuffer = nil
         watchOpenDocument()
-        captureNote = "Restored the discarded buffer (\(kept.text.utf8.count) bytes, unsaved)."
+        captureNote = "Restored the discarded text. It is not saved yet."
         return true
     }
 
@@ -1801,14 +1801,14 @@ extension ShellModel {
 
         var summary: String {
             let name = url.lastPathComponent
-            if identical { return "\(name) on disk is identical to the buffer (\(bytesAfter) bytes); reloading changes nothing." }
+            if identical { return "\(name) on disk is the same as the text here; reloading changes nothing." }
             let change = ShellModel.lineChanges(from: currentText, to: diskText)
-            var edits = entryDirty ? "Your unsaved edits are replaced (recoverable this session via Edit › Restore Discarded Buffer). " : ""
+            var edits = entryDirty ? "Your unsaved edits are replaced; Edit › Restore Discarded Text brings them back until you quit. " : ""
             if !discardedMembers.isEmpty {
-                edits += "Unsaved edits to \(discardedMembers.joined(separator: ", ")) are discarded too (recoverable via File › Restore Unsaved Snapshot… once they are open again). "
+                edits += "Unsaved edits to \(discardedMembers.joined(separator: ", ")) are discarded too; File › Restore Unsaved Snapshot… brings them back once those files are open again. "
             }
-            return "Reload \(name) directly: \(bytesBefore) → \(bytesAfter) bytes, +\(change.added) / −\(change.removed) lines. \(edits)"
-                + "The reload is pinned to the reviewed snapshot (sha256 \(diskSha256.prefix(12))) and refused if the file changes again."
+            return "Reload \(name): +\(change.added) / −\(change.removed) lines. \(edits)"
+                + "If the file changes again before you confirm, nothing is replaced."
         }
     }
 
@@ -1973,7 +1973,7 @@ extension ShellModel {
             let routes = discarding == nil ? nil : discardRecoveryRoutes
             guard adoptOpenedText(text, url: url, discarding: discarding, manifest: ready?.manifest) else { return .saveFailed }
             captureNote = "Reloaded \(url.lastPathComponent) from disk"
-                + (routes.map { "; discarded text kept: \($0)." } ?? (recoverableBuffer == nil ? "." : "; previous buffer kept (Edit › Restore Discarded Buffer)."))
+                + (routes.map { "; discarded text kept: \($0)." } ?? (recoverableBuffer == nil ? "." : "; the text from before is kept (Edit › Restore Discarded Text)."))
             return .opened
         case .missing:
             captureNote = "\(url.lastPathComponent) disappeared after the reload was reviewed; nothing replaced."
@@ -1987,7 +1987,7 @@ extension ShellModel {
     /// What reloading member `path` changes: its sizes and line counts.
     static func memberReloadSummary(path: String, buffer: String, disk: String, dirty: Bool) -> String {
         func lines(_ s: String) -> Int { s.isEmpty ? 0 : s.split(separator: "\n", omittingEmptySubsequences: false).count }
-        var out = "Reload \(path): \(buffer.utf8.count) → \(disk.utf8.count) bytes, \(lines(buffer)) → \(lines(disk)) lines. Other tabs stay open."
+        var out = "Reload \(path): \(lines(buffer)) → \(lines(disk)) lines. Other tabs stay open."
         if dirty { out += " Its unsaved edits are kept as a snapshot (File › Restore Unsaved Snapshot…)." }
         if buffer == disk { out = "\(path) already matches the file on disk." }
         return out
@@ -2137,7 +2137,7 @@ extension ShellModel {
         case .deleted:
             // Nothing to overwrite: not a blocking conflict; Save recreates it.
             if files.conflict?.url == url { files.conflict = nil }
-            captureNote = "\(url.lastPathComponent) was deleted on disk; Save will recreate it from the buffer."
+            captureNote = "\(url.lastPathComponent) was deleted on disk; Save puts it back with the text here."
         case .modified:
             // No unsaved edits: the disk text is taken, as TeXShop, VS Code
             // and Xcode do; nothing is lost (the buffer is the last save).
@@ -2200,7 +2200,7 @@ extension ShellModel {
     }
 
     /// The banner's Reload: the disk text replaces this buffer; the unsaved
-    /// edits stay recoverable (Edit > Restore Discarded Buffer, or File >
+    /// edits stay recoverable (Edit > Restore Discarded Text, or File >
     /// Restore Unsaved Snapshot… for a member).
     func reloadTheirsFromDisk() {
         guard activePath == project.entryPath else {
@@ -2229,7 +2229,7 @@ extension ShellModel {
             return
         }
         let review = prepareReload()
-        var note = "Edit › Restore Discarded Buffer brings your edits back."
+        var note = "Edit › Restore Discarded Text brings your edits back."
         if let members = review?.discardedMembers, !members.isEmpty {
             note += " Reload also takes away the unsaved edits to \(members.joined(separator: ", ")); File › Restore Unsaved Snapshot… brings those back."
         }
@@ -2299,7 +2299,7 @@ extension ShellModel {
             // meanwhile keep the buffer dirty; a different open file is untouched.
             guard let self, self.documentURL == url, SourceDigest.sha256Hex(text) == sha else { return }
             self.savedText = text
-            self.noteSaveConfirmation("Late confirmation: \(url.lastPathComponent) was saved" + (self.isDirty ? " (buffer edited since; still unsaved)." : "."), for: url)
+            self.noteSaveConfirmation("Late confirmation: \(url.lastPathComponent) was saved" + (self.isDirty ? " (edited since, so still unsaved)." : "."), for: url)
             self.bridgeSourceSaved(url: url, text: text)
         }
     }

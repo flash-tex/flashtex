@@ -190,7 +190,7 @@ final class NavigationTests: XCTestCase {
         model.replaceProject(entryText: "plain text\n")
         XCTAssertEqual(model.displayedDiagnostics, [])
         model.goToDiagnostic(forward: true)
-        XCTAssertEqual(model.navigationNote, "The last compile has no diagnostics.")
+        XCTAssertEqual(model.navigationNote, "The last compile has no problems.")
         XCTAssertNil(model.selection)
         // Nothing typeset: the caret maps to no glyph, and the note says so.
         model.revealCaretInPreview()
@@ -206,7 +206,7 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(model.navigationNote, "None of the 2 diagnostics has a source in main.tex.")
         model.engineV3Diagnostics = []
         model.goToDiagnostic(forward: true)
-        XCTAssertTrue(model.navigationNote?.contains("no diagnostics") == true, model.navigationNote ?? "nil")
+        XCTAssertTrue(model.navigationNote?.contains("no problems") == true, model.navigationNote ?? "nil")
         XCTAssertNil(model.selection)
     }
 }

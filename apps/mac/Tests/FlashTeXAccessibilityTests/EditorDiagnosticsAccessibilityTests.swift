@@ -22,7 +22,7 @@ final class EditorDiagnosticsAccessibilityTests: XCTestCase {
         XCTAssertEqual(Nav.ordered(items), Nav.ordered(Nav.ordered(items)), "idempotent")
         XCTAssertEqual(Nav.summary(items), "1 error, 2 warnings")
         XCTAssertEqual(Nav.summary([items[0]]), "1 warning")
-        XCTAssertEqual(Nav.summary([]), "no diagnostics")
+        XCTAssertEqual(Nav.summary([]), "no problems")
     }
 
     func testNextAndPreviousWrapAndAnnounceNOfM() throws {
@@ -120,7 +120,7 @@ final class EditorDiagnosticsAccessibilityTests: XCTestCase {
             let row = rows[i]
             let severityWord = step.item.severity == .error ? "Error" : "Warning"
             XCTAssertTrue(step.announcement.hasPrefix("\(severityWord) \(step.ordinal) of \(step.total): \(step.item.message)"))
-            XCTAssertEqual(row.label, "Diagnostic \(i + 1) of 3: \(severityWord): \(step.item.message)")
+            XCTAssertEqual(row.label, "Problem \(i + 1) of 3: \(severityWord): \(step.item.message)")
             // The row's value starts with the exact recovery line the announcement ends with.
             let line = try XCTUnwrap(step.item.recoveryLine)
             XCTAssertTrue(step.announcement.contains(" — " + line), step.announcement)

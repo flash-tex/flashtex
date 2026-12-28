@@ -444,10 +444,10 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          requires: "a preview showing the document",
                          menuItem: "Reveal Caret in Preview")
         case .restoreDiscardedBuffer:
-            return Entry(command: self, title: "Restore Discarded Buffer", shortcuts: ["Edit › Restore Discarded Buffer"], menu: "Edit",
-                         description: "Brings back the unsaved text replaced by a Discard decision when another file was opened; the restored buffer stays unsaved.",
-                         requires: "a discarded buffer from this session",
-                         menuItem: "Restore Discarded Buffer")
+            return Entry(command: self, title: "Restore Discarded Text", shortcuts: ["Edit › Restore Discarded Text"], menu: "Edit",
+                         description: "Brings back the unsaved text replaced by a Discard decision when another file was opened; the restored text stays unsaved.",
+                         requires: "text discarded in this session",
+                         menuItem: "Restore Discarded Text")
         case .accessibilityHelp:
             return Entry(command: self, title: "Help window", shortcuts: ["Help › FlashTeX Accessibility Help"], menu: "Help",
                          description: "Opens the Accessibility Help window: focus order, what VoiceOver reads in each pane, and every command in this table.",

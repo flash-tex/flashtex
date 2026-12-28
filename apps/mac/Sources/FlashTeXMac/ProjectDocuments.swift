@@ -1468,7 +1468,7 @@ final class ProjectDocuments {
         saveConflicts[path] = nil
         model.updateActiveText(disk)
         // A member has no session buffer to restore (the entry's Edit ›
-        // Restore Discarded Buffer): its discarded edits are offered right
+        // Restore Discarded Text): its discarded edits are offered right
         // away, so File › Restore Unsaved Snapshot… brings them back (#2786).
         if wasDirty { model.offerDirtySnapshot(for: url, currentText: disk) }
         status = "reloaded \(path) from disk (\(disk.utf8.count) bytes)"

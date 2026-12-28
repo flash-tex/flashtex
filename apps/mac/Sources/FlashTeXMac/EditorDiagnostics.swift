@@ -1213,7 +1213,7 @@ extension EditorDiagnostics {
     /// hints identically.
     static var popoverHint: String {
         "Move the insertion point onto the underlined text to hear this message. "
-            + "Step through every diagnostic with ⌘⇧] and ⌘⇧[; the Problems list shows the same message."
+            + "Step through every problem with ⌘⇧] and ⌘⇧[; the Problems list shows the same message."
     }
 
     /// The popover a keyboard "show diagnostics here" command opens at

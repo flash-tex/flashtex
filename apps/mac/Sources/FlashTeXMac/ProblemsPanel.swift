@@ -44,7 +44,7 @@ struct ProblemsPanel: View {
                     FilterChip(title: "Errors", selected: model.problemsSeverityFilter == .error) { model.problemsSeverityFilter = .error }
                     FilterChip(title: "Warnings", selected: model.problemsSeverityFilter == .warning) { model.problemsSeverityFilter = .warning }
                 }
-                .help("Filter the list by severity; counts above are for every diagnostic")
+                .help("Filter the list by severity; the counts above are for every problem")
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Problems severity filter")
                 PanelCloseButton(help: "Hide the Problems panel (⌘⇧M shows it again)",

@@ -586,7 +586,7 @@ struct StatusBar: View {
             // #653): shown only with View > Show Preview Debug Status.
             if model.previewDebugStatus {
                 Label("r\(chrome.editorRevision)", systemImage: "pencil.line")
-                    .help("Editor revision (increments on every edit)")
+                    .help("Counts the edits made in this document")
             }
             // The Vim mode indicator is NOT here: it is `VimStatusLine`, at the
             // bottom of the editor pane where vim puts a window's status line.

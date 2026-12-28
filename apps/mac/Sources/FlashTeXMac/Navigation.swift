@@ -420,9 +420,9 @@ extension ShellModel {
         guard let chosen else {
             let total = result.diagnostics.count
             let open = documents.count > 1 ? "an open document (\(documents.map(\.path).joined(separator: ", ")))" : activePath
-            navigationNote = total == 0 ? "The last compile has no diagnostics."
-                : report.staleNote.map { "No diagnostic can be selected: " + $0 + "." }
-                ?? "None of the \(total) diagnostic\(total == 1 ? "" : "s") has a source in \(open)."
+            navigationNote = total == 0 ? "The last compile has no problems."
+                : report.staleNote.map { "No problem can be selected: " + $0 + "." }
+                ?? "None of the \(total) problem\(total == 1 ? "" : "s") has a place in \(open)."
             return
         }
         let switched = chosen.path != activePath
