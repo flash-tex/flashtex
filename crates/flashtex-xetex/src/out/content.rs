@@ -364,7 +364,7 @@ impl<M: Metrics> Builder<'_, M> {
             // shows depends on the catalog's /OCProperties, which the
             // display list does not carry (as in the pdfTeX engine's
             // `displaylist::interp`).
-            b"BDC" if a.first().and_then(Obj::as_name) == Some(b"OC") => {
+            b"BDC" if matches!(a.first().and_then(Obj::as_name), Some(b"OC")) => {
                 let what = "optional content (BDC /OC)".to_string();
                 self.cur().unsupported(what, None);
             }

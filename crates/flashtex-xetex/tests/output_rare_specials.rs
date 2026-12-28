@@ -302,8 +302,8 @@ fn a_character_past_16_bits_in_a_tfm_font() {
 #[test]
 fn a_virtual_font_without_its_font() {
     let tfm = repo("apps/mac/Fonts/texmf/fonts/tfm/public/cm/cmr10.tfm");
-    let size = [0, 0xA0, 0, 0]; // 10pt
-    let mut vf = vec![247, 202, 0, 0, 0, 0, 0];
+    let size = [0u8, 0xA0, 0, 0]; // 10pt
+    let mut vf: Vec<u8> = vec![247, 202, 0, 0, 0, 0, 0];
     vf.extend(size);
     vf.extend([243, 0, 0, 0, 0, 0, 0, 0x10, 0, 0]);
     vf.extend(size);
