@@ -246,7 +246,7 @@ final class ProjectTreeActionTests: XCTestCase {
         XCTAssertEqual(name("chapter.2", for: "one.tex"), "chapter.2.tex")
         XCTAssertEqual(NewFilePath.resolve("main", renaming: "one.tex"), .failure(.isEntry))
         XCTAssertEqual(NewFilePath.resolve("a/.bib", renaming: "refs.bib"), .failure(.invalid("empty file name")))
-        XCTAssertEqual(NewFilePath.resolve("../refs", renaming: "refs.bib"), .failure(.invalid("path escapes the project root via '..'")))
+        XCTAssertEqual(NewFilePath.resolve("../refs", renaming: "refs.bib"), .failure(.invalid("that is outside the project folder")))
     }
 
     /// A package loaded by the main file (open) and by another package (closed):

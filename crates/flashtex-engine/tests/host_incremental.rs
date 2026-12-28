@@ -12773,6 +12773,27 @@ fn spans_follow_a_file_saved_as_a_compile_starts() {
     }
 }
 
+/// The same, the file saved being the one before the edit: the run finds
+/// nothing changed, and the spans the host moved for the edit go back. The
+/// edit fuzz found it on beamer-overlays (lane wrong-pages): the frames cut
+/// and put back named lines further down by as many as were cut.
+#[test]
+fn spans_go_back_with_a_file_put_back_as_a_compile_starts() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let steps = r#"
+{"file":"main.tex","at":1346,"delete":426,"insert":"","wire":true}
+{"file":"main.tex","at":1346,"delete":0,"insert":"\n\n  This closing paragraph is on both slides.\n\\end{frame}\n\n% 2 slides: \\uncover keeps the space on slide 1; \\alert colours on slide 2.\n\\begin{frame}\n  \\frametitle{Uncover and alert}\n  The engine is \\alert<2>{incremental}: it keeps the layout of every\n  unchanged paragraph.\n\n  \\uncover<2->{This paragraph is invisible on the first slide but its space\n  is reserved, so the sentence below does not move between the two slides.}","wire":false}
+"#;
+    let src = manifest.join("../../fixtures/real-world/beamer-overlays");
+    if let Err(e) = edit_fuzz::replay_interleaved(&PdftexFuzz, &src, "main.tex", steps) {
+        panic!("{e}");
+    }
+}
+
 /// [`spans_into_the_engines_own_outputs_do_not_move`] for a file a tool
 /// the run executes writes: a `\write18` makeindex, whose `.ind` beside
 /// the sources the host kept as a user's text. The edit fuzz (lane
@@ -14577,6 +14598,60 @@ fn a_table_put_back_prints_its_box_reports_again() {
         assert!(log(&out).matches("in paragraph at lines").count() >= 2);
     }
     assert!(hits > 0, "the table was set again at every key");
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A picture a macro draws and that writes to the log is put back only at
+/// the same place of the log's line (§32): after a `\message` its text begins
+/// a line of its own, at a line's start it does not.
+#[test]
+fn a_macros_picture_put_back_writes_to_the_log_as_drawn() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-macrolog");
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let main = "main.tex";
+    let text = "\\documentclass{article}\n\
+                \\newenvironment{pic}{\\setbox0\\hbox\\bgroup}{\\egroup\\leavevmode\\box0 }\n\
+                \\newcommand\\shape{\\begin{pic}\\immediate\\write-1{drawn}x\\end{pic}}\n\
+                \\begin{document}\nTyped here.\n\nBefore \\shape\\ and after.\n\\end{document}\n";
+    std::fs::write(proj.join(main), text).unwrap();
+    let env = [
+        ("FLASHTEX_BOXMEMO_NAMES", "none"),
+        ("FLASHTEX_BOXMEMO_SPANS", "pic"),
+    ];
+    let host = start_host_env("macrolog", &env);
+    let scratch = start_host("macrologs");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    compile(&mut c, &mut view, &req(1, &proj, &out, main));
+    // (the log from the text's start to the page)
+    let log = |dir: &Path| {
+        let t = String::from_utf8_lossy(&std::fs::read(dir.join("main.log")).unwrap()).into_owned();
+        let at = t.rfind("\ndrawn").unwrap();
+        t[t[..at].rfind('\n').unwrap()..t.rfind("[1").unwrap()].to_string()
+    };
+    let mut hits = 0;
+    for (key, insert) in ["q", "q", "\\message{m}", "q"].into_iter().enumerate() {
+        let mut r = req(key as i64 + 2, &proj, &out, main);
+        r.edits = vec![Edit {
+            path: main.into(),
+            offset: text.find("yped").unwrap() as u64,
+            delete: 0,
+            insert: insert.into(),
+        }];
+        hits = boxmemo_hits(&compile(&mut c, &mut view, &r).done);
+        let what = format!("key {key}");
+        let (p2, o2) = snapshot(&base, &proj, &out, &what);
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, main, &what);
+        assert_eq!(log(&out), log(&o2), "{what}: the log");
+    }
+    assert!(hits > 0, "the picture was drawn again at every key");
     let _ = c.bye();
     let _ = std::fs::remove_dir_all(&base);
 }

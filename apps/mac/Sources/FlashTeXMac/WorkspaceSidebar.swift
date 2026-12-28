@@ -465,14 +465,14 @@ struct ProjectSection: View {
                 let path = String(id.dropFirst(ProjectFolderFiles.idPrefix.count))
                 items.append(.divider)
                 if ProjectFolderFiles.opensElsewhere(path) { items.append(.init(title: "Open in Its Own App", action: { openInItsApp(path) })) }
-                items.append(.init(title: "Reveal in Finder", action: { RevealInFinder.reveal(path: path, root: model.project.projectRoot) }))
+                items.append(.init(title: "Show in Finder", action: { RevealInFinder.reveal(path: path, root: model.project.projectRoot) }))
             }
             // Tree mode's folder rows: the folder itself, when it is on disk.
             if id.hasPrefix(ProjectFileTree.folderPrefix) {
                 let folder = String(id.dropFirst(ProjectFileTree.folderPrefix.count))
                 if RevealInFinder.target(path: folder, root: model.project.projectRoot) != nil {
                     items.append(.divider)
-                    items.append(.init(title: "Reveal in Finder", action: { RevealInFinder.reveal(path: folder, root: model.project.projectRoot) }))
+                    items.append(.init(title: "Show in Finder", action: { RevealInFinder.reveal(path: folder, root: model.project.projectRoot) }))
                 }
             }
             return items
@@ -485,7 +485,7 @@ struct ProjectSection: View {
         // file deleted or moved after the menu opened is a no-op, not a crash.
         if RevealInFinder.target(path: path, root: model.project.projectRoot) != nil {
             items.append(.divider)
-            items.append(.init(title: "Reveal in Finder", action: { RevealInFinder.reveal(path: path, root: model.project.projectRoot) }))
+            items.append(.init(title: "Show in Finder", action: { RevealInFinder.reveal(path: path, root: model.project.projectRoot) }))
         }
         if doc.role != .entry {
             items.append(.divider)
@@ -518,7 +518,7 @@ struct ProjectSection: View {
                 items.append(.init(title: "Create flashtex.toml…", action: { Task { await model.manifest.createManifestInteractive() } })) // ProjectManifest.swift
             }
             items.append(.divider)
-            items.append(.init(title: "Reveal Project in Finder", action: { RevealInFinder.revealRoot(root) }))
+            items.append(.init(title: "Show Project in Finder", action: { RevealInFinder.revealRoot(root) }))
         }
         return items
     }

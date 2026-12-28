@@ -43,7 +43,7 @@ final class ShellChrome {
     private(set) var captureNote: String?
     /// Counts the capture notes, so the same words said twice show twice.
     private(set) var captureNoteSerial = 0
-    /// bibtex, biber or makeindex running or failing, else a file being fetched.
+    /// bibtex, biber or makeindex running or failing, the compile that follows them, else a file being fetched.
     private(set) var toolNote: String?
     /// Where the caret is: "Ln 12, Col 5". Set once the caret has rested
     /// (StatusBreadcrumb), never by the refresh.
@@ -102,7 +102,9 @@ final class ShellChrome {
             let median = ms.sorted()[ms.count / 2]
             set(\.latencyHelp, String(format: "Last keystroke to its page on screen %.0f ms (median %.0f over %d)", last, median, ms.count))
         } else { set(\.latencyHelp, "") }
-        set(\.compiling, s.compiling || { if case .starting = s.phase { true } else { false } }())
+        // (bibtex or makeindex ran: TeX compiles again with what it wrote, by
+        // itself, and the pages are not final until the last of those passes)
+        set(\.compiling, s.compiling || s.toolsRunning || { if case .starting = s.phase { true } else { false } }())
         let text: String?
         var highlighted = false
         switch s.phase {
@@ -114,7 +116,7 @@ final class ShellChrome {
             else if s.staleCount > 0 { text = "\(s.staleCount) page\(s.staleCount == 1 ? "" : "s") out of date" }
             else { text = nil } // errors are the Problems panel's and the text's marks, not the page's
         }
-        set(\.toolNote, s.phase == .ready ? s.toolNote ?? s.bundleProgressNote : nil)
+        set(\.toolNote, s.phase == .ready ? s.toolsStatus ?? s.bundleProgressNote : nil)
         set(\.staleText, text)
         set(\.staleHighlighted, highlighted)
     }

@@ -31,10 +31,10 @@ final class SourceEditorViewTests: XCTestCase {
 
     /// A mark with a synthetic identity (the painter only uses range, severity and tooltip).
     static func mark(_ range: NSRange, _ severity: RuntimeV1.Severity, _ message: String, recovery: String? = nil,
-                     index: Int = 0) -> EditorDiagnostics.Mark {
+                     index: Int = 0, code: String? = nil) -> EditorDiagnostics.Mark {
         EditorDiagnostics.Mark(identity: .init(resultID: "r", index: index,
                                                source: .init(path: "main.tex", startByte: range.location, endByte: NSMaxRange(range))),
-                               nsRange: range, severity: severity, message: message, recovery: recovery, resultStatus: .ok)
+                               nsRange: range, severity: severity, message: message, recovery: recovery, resultStatus: .ok, code: code)
     }
 
     static func marks(count: Int, in text: String) -> [EditorDiagnostics.Mark] {

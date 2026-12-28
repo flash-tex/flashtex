@@ -175,24 +175,17 @@ struct MemoryPressureBanner: View {
     var body: some View {
         let advisor = PerformanceAdvisor.shared
         if advisor.suggestingLowMemory {
-            HStack(alignment: .firstTextBaseline, spacing: DS.Space.m) {
-                Image(systemName: "memorychip")
-                    .foregroundStyle(DS.Colors.severityWarning)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: DS.Space.xs) {
-                    Text(Self.headline).font(DS.Fonts.secondary.weight(.semibold))
-                    Text(Self.detail).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
+            EditorNotice(icon: "memorychip", iconColor: DS.Colors.severityWarning) {
+                Text(Self.headline).font(DS.Fonts.secondary.weight(.semibold))
+                Text(Self.detail).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } actions: {
                 Button("Use Low Memory") { advisor.switchToLowMemory() }
                     .ideSecondary()
                     .accessibilityIdentifier("performance.suggest.low-memory")
                 Button("Not Now") { advisor.notNow() }
                     .ideSecondary()
             }
-            .padding(DS.Space.m)
-            .background(DS.Colors.surfaceSecondary)
             .accessibilityElement(children: .contain) // the buttons stay reachable
             .accessibilityLabel(Self.headline)
             .accessibilityIdentifier("performance.suggest")
