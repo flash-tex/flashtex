@@ -5005,3 +5005,35 @@ fn a_margin_kerns_unset_halves_are_no_difference() {
     assert!(log.contains("\\kern"), "{log}");
     assert!(stat(&s, "span_hits") >= 2, "{s}");
 }
+
+#[test]
+fn a_replay_leaves_prev_tail_where_the_call_does() {
+    // pdfTeX's `prev_tail`, the tail before the last `tail_append`: a
+    // letter due an auto kern after an empty discretionary tests
+    // `link(prev_tail) = tail` to put the kern before the discretionary.
+    // A replay appended the call's nodes and left `prev_tail` where it
+    // was, so the kern came after the discretionary. (And a call whose
+    // first node is such a letter reads the list from before it.)
+    let Some(tfm) = cmr10() else {
+        common::no_texlive();
+        return;
+    };
+    let d = scratch("prev-tail");
+    std::fs::write(d.join("cmr10.tfm"), tfm).unwrap();
+    let src = "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+        \\showboxdepth=100 \\showboxbreadth=1000 \\hsize=200pt \\tolerance=10000 \\font\\rm=cmr10 \\rm\n\
+        \\pdfoutput=1 \\knbccode\\rm`b=300 \\pdfprependkern=1\n\
+        \\def\\measure#1{a\\discretionary{}{}{}#1}\\def\\first#1{b#1}\n\
+        \\setbox3\\hbox{\\measure{}b \\measure{}b \\measure{}b \\measure{\\kern1pt}b \\measure{\\kern1pt}b\n\
+        \\measure{\\kern1pt\\unkern}b \\measure{\\kern1pt\\unkern}b}\\showbox3\n\
+        \\let\\measure\\first \\setbox3\\hbox{a\\discretionary{}{}{}\\measure{}c a\\discretionary{}{}{}\\measure{}c\n\
+        a\\discretionary{}{}{}\\measure{}c}\\showbox3\n\
+        \\def\\measure#1{a\\discretionary{}{}{}}\\def\\late{\\pdfprependkern=0 \\measure{}\\pdfprependkern=1 b}\n\
+        \\setbox3\\hbox{\\late\\late\\late\\late}\\showbox3 \\end\n";
+    let (s, log) = check_in(&d, "prev-tail", &[("t.tex", src)], "");
+    assert!(
+        log.contains("\\kern 3.0 (for \\pdfprependkern/\\pdfappendkern)\n.\\discretionary"),
+        "{log}"
+    );
+    assert!(stat(&s, "hits") >= 8, "{s}");
+}
