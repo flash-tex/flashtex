@@ -45,7 +45,7 @@ impl Globals {
                 let c = self.eqtb[(q - 1) as usize].hh_b0();
                 if t == par
                     || c >= k::outer_call
-                    || (c <= k::car_ret && c >= k::tab_mark && align == 0)
+                    || ((k::tab_mark..=k::car_ret).contains(&c) && align == 0)
                     || (rs && !self.rs_seen[q as usize])
                 {
                     break;
