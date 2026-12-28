@@ -172,7 +172,7 @@ final class ProjectDocumentsTests: XCTestCase {
 
         // Detach: refused for the entry and for unsaved edits; explicit discard keeps the text.
         let r2 = await p.detachDocument("main.tex")
-        XCTAssertEqual(r2, .refused("cannot detach the entry document main.tex"))
+        XCTAssertEqual(r2, .refused("cannot detach the main file main.tex"))
         guard case .refused(let dirtyWhy) = await p.detachDocument("chapter.tex") else { return XCTFail("dirty detach must be refused") }
         XCTAssertTrue(dirtyWhy.contains("unsaved"), dirtyWhy)
         XCTAssertEqual(model.documents.count, 3)
@@ -212,7 +212,7 @@ final class ProjectDocumentsTests: XCTestCase {
         guard found.count == 5 else { return XCTFail("expected five discovered includes, got \(found.count)") }
         XCTAssertEqual(found[0].state, .unresolvable("that is outside the project folder"))
         XCTAssertEqual(found[1].state, .unresolvable("link.tex is a symbolic link"))
-        XCTAssertEqual(found[2].state, .unresolvable("no such file under the project root"))
+        XCTAssertEqual(found[2].state, .unresolvable("no such file under the project folder"))
         XCTAssertEqual(found[3].state, .unresolvable("a path here starts in the project folder, not with / or ~"))
         XCTAssertEqual(found[4].state, .unresolvable("argument needs macro expansion"))
         let r7 = await model.project.openDiscoveredIncludes()
@@ -231,9 +231,9 @@ final class ProjectDocumentsTests: XCTestCase {
         model.replaceProject(entryText: "\\input{chapter}\n")
         XCTAssertNil(model.documentURL)
         let found = model.project.discoverIncludes()
-        XCTAssertEqual(found.map(\.state), [.unresolvable("no project root (the entry document is not saved)")])
+        XCTAssertEqual(found.map(\.state), [.unresolvable("no project folder (the main file is not saved yet)")])
         guard case .refused(let why) = await model.project.openDocument("chapter.tex") else { return XCTFail() }
-        XCTAssertTrue(why.contains("no project root"), why)
+        XCTAssertTrue(why.contains("no project folder"), why)
     }
 
     // MARK: silent-failure fixes (GH: tab bar / Project menu save, go-to-definition
@@ -278,7 +278,7 @@ final class ProjectDocumentsTests: XCTestCase {
         var note: String?
         let ok = await model.openAndSwitch("chapter.tex", role: .opened) { note = $0 }
         XCTAssertFalse(ok)
-        XCTAssertEqual(note.map { $0.contains("no project root") }, true, note ?? "nil")
+        XCTAssertEqual(note.map { $0.contains("no project folder") }, true, note ?? "nil")
     }
 
     /// On success `openAndSwitch` switches the active document, the same as
@@ -347,7 +347,7 @@ final class ProjectDocumentsTests: XCTestCase {
         XCTAssertEqual(saved, .saved(path: "chapter.tex", sha256: SourceDigest.sha256Hex("Chapter one, saved.\n")))
         XCTAssertEqual(try String(contentsOf: chapterURL, encoding: .utf8), "Chapter one, saved.\n")
         XCTAssertFalse(p.isDirty("chapter.tex"))
-        XCTAssertEqual(try String(contentsOf: project.main, encoding: .utf8), "\\begin{document}\nMain.\n\\input{chapter}\n\\end{document}\n", "the entry file is untouched")
+        XCTAssertEqual(try String(contentsOf: project.main, encoding: .utf8), "\\begin{document}\nMain.\n\\input{chapter}\n\\end{document}\n", "the main file is untouched")
         XCTAssertFalse(p.isDirty("main.tex"))
         // An external change is a conflict: nothing overwritten, buffer kept dirty.
         try "external chapter\n".write(to: chapterURL, atomically: true, encoding: .utf8)
@@ -406,7 +406,7 @@ final class ProjectDocumentsTests: XCTestCase {
         model.updateActiveText("after reload\n")
         guard case .saved = p.saveDocumentNow("chapter.tex") else { return XCTFail("the next save is normal: \(p.status)") }
         XCTAssertEqual(try String(contentsOf: chapterURL, encoding: .utf8), "after reload\n")
-        XCTAssertEqual(try String(contentsOf: project.main, encoding: .utf8), "\\begin{document}\nMain.\n\\input{chapter}\n\\end{document}\n", "the entry file is untouched")
+        XCTAssertEqual(try String(contentsOf: project.main, encoding: .utf8), "\\begin{document}\nMain.\n\\input{chapter}\n\\end{document}\n", "the main file is untouched")
     }
 
     /// A member reloaded from a file that starts with a UTF-8 byte-order
@@ -569,7 +569,7 @@ final class ProjectDocumentsTests: XCTestCase {
         XCTAssertEqual(closure.nodes.map(\.resolvedPath), ["chapter.tex", "ch/section.tex", "main.tex", "appendix.tex", nil, "appendix.tex"])
         guard closure.nodes.count == 6 else { return XCTFail("expected six closure nodes, got \(closure.nodes.count)") }
         XCTAssertEqual(closure.nodes[2].state, .unresolvable("\\input{main} closes an include cycle: main.tex → chapter.tex → ch/section.tex → main.tex"))
-        XCTAssertEqual(closure.nodes[4].state, .unresolvable("no such file under the project root"))
+        XCTAssertEqual(closure.nodes[4].state, .unresolvable("no such file under the project folder"))
         XCTAssertTrue(closure.nodes[5].duplicate, "appendix reached again from main.tex is a diamond, not a cycle")
         XCTAssertEqual(closure.nodes[5].state, .available)
         XCTAssertFalse(closure.truncated)
@@ -585,7 +585,7 @@ final class ProjectDocumentsTests: XCTestCase {
         XCTAssertEqual(report.opened, ["chapter.tex", "ch/section.tex", "appendix.tex"])
         XCTAssertEqual(report.unresolvable, [
             "\\input{main} in ch/section.tex: \\input{main} closes an include cycle: main.tex → chapter.tex → ch/section.tex → main.tex",
-            "\\input{missing} in chapter.tex: no such file under the project root",
+            "\\input{missing} in chapter.tex: no such file under the project folder",
         ])
         XCTAssertTrue(p.status.hasPrefix("open all includes: opened 3"), p.status)
         // A second Open All opens nothing new and keeps reporting.
@@ -778,7 +778,7 @@ final class ProjectDocumentsTests: XCTestCase {
         let found = p.discoverIncludes()
         XCTAssertEqual(found.map(\.reference.argument), ["chapter", "missing"])
         guard found.count > 1 else { return XCTFail("expected more than one discovered include, got \(found.count)") }
-        XCTAssertEqual(found[1].state, .unresolvable("no such file under the project root"), "unchanged diagnostic path")
+        XCTAssertEqual(found[1].state, .unresolvable("no such file under the project folder"), "unchanged diagnostic path")
         XCTAssertEqual(p.implicitClosureDocuments().map(\.path), ["chapter.tex"])
     }
 

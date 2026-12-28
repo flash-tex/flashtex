@@ -117,13 +117,13 @@ final class ProjectFileTreeTests: XCTestCase {
         let tree = ProjectFileTree.build([
             row("ch/missing.tex", id: "missing:ch/missing:main.tex", title: "ch/missing.tex — missing, create", dimmed: true,
                 tooltip: "\\input{ch/missing} from main.tex has no file"),
-            row("ch/closed.tex", id: "closed:ch/closed.tex", dimmed: true, tooltip: "ch/closed.tex · entry document"),
+            row("ch/closed.tex", id: "closed:ch/closed.tex", dimmed: true, tooltip: "ch/closed.tex · main file"),
             row("open/a.tex"),
         ])
         let missing = try! XCTUnwrap(find("missing:ch/missing:main.tex", in: tree))
         XCTAssertEqual(missing.title, "missing.tex — missing, create")
         XCTAssertEqual(missing.tooltip, "ch/missing.tex\n\\input{ch/missing} from main.tex has no file", "the full path leads the tooltip")
-        XCTAssertEqual(find("closed:ch/closed.tex", in: tree)?.tooltip, "ch/closed.tex · entry document", "already led by the path")
+        XCTAssertEqual(find("closed:ch/closed.tex", in: tree)?.tooltip, "ch/closed.tex · main file", "already led by the path")
         XCTAssertEqual(find("folder:ch", in: tree)?.dimmed, false, "folders never dim, even when every file under them does")
         XCTAssertEqual(find("folder:open", in: tree)?.dimmed, false)
     }
@@ -253,7 +253,7 @@ final class ProjectFileTreeTests: XCTestCase {
             XCTAssertEqual(t.dimmed, f.dimmed, f.id)
             XCTAssertEqual(t.accessibilityLabel, f.accessibilityLabel, f.id)
         }
-        XCTAssertEqual(find("main.tex", in: tree)?.icon, "doc.text.fill", "the root document keeps its badge")
+        XCTAssertEqual(find("main.tex", in: tree)?.icon, "doc.text.fill", "the main file keeps its badge")
         XCTAssertEqual(find("closed:book/chapters/ch2.tex", in: tree)?.dimmed, false, "the document uses it, open or not")
         XCTAssertEqual(find("folder:book/chapters", in: tree)?.dimmed, false, "a folder of closed includes reads like every folder")
         XCTAssertEqual(find("folder:book/front-matter", in: tree)?.dimmed, false)

@@ -310,7 +310,7 @@ enum NewFilePath {
         var text: String {
             switch self {
             case .invalid(let why): why
-            case .isEntry: "main.tex is the entry document"
+            case .isEntry: "main.tex is the main file"
             case .exists(let p): "\(p) already exists"
             }
         }
@@ -644,7 +644,7 @@ extension ProjectDocuments {
 
     /// Also the destination check of a move (ProjectMove.swift).
     func newFileURL(_ path: String) -> Result<URL, Refusal> {
-        guard let root = projectRoot else { return .failure(Refusal(why: "the entry document is not saved, so there is no project root; save it first (⌘S)")) }
+        guard let root = projectRoot else { return .failure(Refusal(why: "the main file is not saved yet, so there is no project folder; save it first (⌘S)")) }
         // Every existing ancestor must be a real directory under the root; the
         // leaf may not exist yet, so check the deepest existing prefix.
         var probe = root
@@ -798,7 +798,7 @@ extension ProjectDocuments {
     /// Whether `path` can be renamed or deleted now: not the entry, and not
     /// carrying unsaved edits (they would be lost or land in the wrong file).
     func changeRefusal(for path: String, unsavedIsFine: Bool = false) -> String? {
-        if path == entryPath { return "\(path) is the entry document" }
+        if path == entryPath { return "\(path) is the main file" }
         if let why = readOnlyNote(for: path) { return why }
         if let why = model.liveShareChangeRefusal(for: path) { return why }
         if !unsavedIsFine, isDirty(path) { return "\(path) has unsaved edits; save them first (⌘S)" }
@@ -837,13 +837,13 @@ extension ProjectDocuments {
     /// its file to the Trash (`FileManager.trashItem`, recoverable in Finder).
     func deleteDocument(_ path: String) async -> DeleteOutcome {
         if let why = changeRefusal(for: path) { return noteDelete(.refused("cannot delete \(path): \(why)")) }
-        guard let root = projectRoot else { return noteDelete(.refused("cannot delete \(path): no project root")) }
+        guard let root = projectRoot else { return noteDelete(.refused("cannot delete \(path): no project folder")) }
         let url: URL
         switch Self.rootedFile(path, under: root) {
         case .file(let u): url = u
         case .refused(let why): return noteDelete(.refused("cannot delete \(path): \(why)"))
         }
-        guard FileManager.default.fileExists(atPath: url.path) else { return noteDelete(.refused("cannot delete \(path): no such file under the project root")) }
+        guard FileManager.default.fileExists(atPath: url.path) else { return noteDelete(.refused("cannot delete \(path): no such file under the project folder")) }
         if isOpen(path), case .refused(let why) = await detachDocument(path) { return noteDelete(.refused("cannot delete \(path): \(why)")) }
         do { try FileManager.default.trashItem(at: url, resultingItemURL: nil) }
         catch { return noteDelete(.refused("cannot delete \(path): \(error.localizedDescription)")) }

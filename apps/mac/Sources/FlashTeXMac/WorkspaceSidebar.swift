@@ -426,7 +426,7 @@ struct ProjectSection: View {
                 return
             }
             if let row = model.manifest.rows.first(where: { $0.path == path }), let origin = row.origin {
-                model.captureNote = "\(path) is \(origin), outside the project root; it is compiled from there but cannot be opened as a project member"
+                model.captureNote = "\(path) is \(origin), outside the project folder. It is compiled from there, but cannot be opened here"
                 return
             }
             Task { await model.openAndSwitch(path, role: .opened, keepsKeyboard: keepsKeyboard) { model.captureNote = $0 } }
@@ -526,7 +526,7 @@ struct ProjectSection: View {
     static func tooltip(for doc: ProjectDocument, kind: DocumentKind?) -> String {
         var parts = [doc.path]
         switch doc.role {
-        case .entry: parts.append("entry document")
+        case .entry: parts.append("main file")
         case .included(let from): parts.append("included from \(from)")
         case .opened: parts.append("opened by path")
         }
@@ -542,7 +542,7 @@ struct ProjectSection: View {
 
     static func spoken(for doc: ProjectDocument, kind: DocumentKind?, active: Bool) -> String {
         var s = doc.path
-        if doc.role == .entry { s += ", entry" }
+        if doc.role == .entry { s += ", main file" }
         if kind == .bibliography { s += ", bibliography" }
         if doc.isDirty { s += ", edited" }
         if active { s += ", active" }
