@@ -8681,6 +8681,17 @@ impl Globals {
             self.bm_verified(rec, i, last_badness, &frag, trailer, &span);
             return self.bm_verify_full(cs, i, scanner, by);
         }
+        // (`Entry::prev_tail`: a place among the call's nodes must be one of
+        // those a replay puts back, or the entry is not kept)
+        let vertical = span
+            .as_ref()
+            .is_some_and(|s| s.graf.is_some() || s.block.is_some());
+        if let Some(n) = self.bm_prev_tail_at(rec.start.tail, rec.start.prev_tail) {
+            let most = frag.as_ref().map_or(0, |f| f.nodes.len());
+            if !vertical && n > most as i32 {
+                return self.bm_abort_taken(rec, "PrevTail");
+            }
+        }
         self.bm_commit(rec, last_badness, frag, aux, trailer, span);
     }
 
@@ -9114,7 +9125,21 @@ impl Globals {
                 aux,
                 // (`bm_finish` let it through: null, or as it was)
                 clear_save_tail: self.save_tail == 0 && rec.start.save_tail != 0,
-                prev_tail: self.bm_prev_tail_at(rec.start.tail, rec.start.prev_tail),
+                // (a block's nodes go to the page, and a picture that
+                // begins a paragraph ends in another list than it began in:
+                // no place is counted there, and in vertical mode none is
+                // read)
+                prev_tail: match self.bm_prev_tail_at(rec.start.tail, rec.start.prev_tail) {
+                    Some(n)
+                        if n > 0
+                            && span
+                                .as_ref()
+                                .is_some_and(|s| s.graf.is_some() || s.block.is_some()) =>
+                    {
+                        Some(-1)
+                    }
+                    p => p,
+                },
                 trailer,
                 commanded: rec.commanded,
                 voids: rec.voids,
@@ -11754,8 +11779,13 @@ impl Globals {
             // tail is ever the node after it)
             Some(-1) => self.prev_tail = k::omit_template,
             Some(n) => {
+                // (never past the list's end: the entry was kept only
+                // with its place among the nodes just put back)
                 let mut p = tail0;
                 for _ in 0..n {
+                    if p == 0 {
+                        break;
+                    }
                     p = self.bm_link(p);
                 }
                 self.prev_tail = if p != 0 { p } else { k::omit_template };
