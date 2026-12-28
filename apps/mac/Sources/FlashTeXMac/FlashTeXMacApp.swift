@@ -105,6 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// unsaved, and Don't Save never answers it while a save it doesn't know
     /// about is still writing them.
     @MainActor static func quitNeedsAsking(_ model: ShellModel) -> Bool {
+        model.commitComposition()
         model.files.settleBackgroundSaves()
         return model.project.anyDirty && (model.documentURL != nil || !model.activeText.isEmpty)
     }
