@@ -2541,16 +2541,10 @@ pub fn find_input(name: &str) -> Option<String> {
     // a name that is not absolute (so `\pdffilesize{\jobname.aux}`, which
     // LaTeX's `\IfFileExists` asks, finds the `.aux` a previous run wrote
     // there).
-    if let Some(dir) = run().output_directory {
-        if !name.starts_with('/') {
-            let p = format!("{dir}/{name}");
-            if crate::os::name_path(&p).is_file() && confined_found_ok(name, &p, Format::Tex, false)
-            {
-                note_file(&p);
-                read_set_open(&p);
-                return Some(p);
-            }
-        }
+    if let Some(p) = in_output_directory(name, Format::Tex) {
+        note_file(&p);
+        read_set_open(&p);
+        return Some(p);
     }
     let p = resolve_ex(name, Format::Tex, true);
     if let Some(p) = &p {
@@ -3554,7 +3548,10 @@ pub fn runsystem(cmd: &[u8]) -> i32 {
             Some(status) => status,
             // (a kept `latexminted` run whose inputs repeat is replayed
             // from its record: `crate::shellmemo`)
-            None => crate::shellmemo::shell_status(&safecmd),
+            None => match written_eps_dir(&safecmd) {
+                Some(dir) => crate::shellmemo::status_in(&safecmd, &dir),
+                None => crate::shellmemo::shell_status(&safecmd),
+            },
         };
         if let Some(before) = before {
             note_command_changes(at, before);
@@ -3794,17 +3791,7 @@ impl Globals {
             "" | "TeXformats" => default,
             _ => return None, // web2c: no other device holds a format
         };
-        let mut found = None;
-        if let Some(dir) = run().output_directory {
-            if !base.starts_with('/') {
-                let p = format!("{dir}/{base}");
-                if crate::os::name_path(&p).is_file() && confined_found_ok(base, &p, format, false)
-                {
-                    found = Some(p);
-                }
-            }
-        }
-        let (found, searched) = match found {
+        let (found, searched) = match in_output_directory(base, format) {
             Some(p) => (p, false),
             None if format == Format::Fmt => (find_format(base)?, true),
             None => {
@@ -7711,6 +7698,33 @@ pub fn own_output_directory() -> Option<std::path::PathBuf> {
         .map(Into::into)
 }
 
+/// Where the host runs `cmd`, if that is not the project's directory: an
+/// epstopdf of a picture the run wrote (`\begin{filecontents*}{pic.eps}`, as
+/// Springer's journal template has it) runs in the host's own output
+/// directory, where the picture is ([`own_output_directory`]). epstopdf looks
+/// for its input in the working directory only, and pdflatex in the project's
+/// directory has written it there.
+fn written_eps_dir(cmd: &[u8]) -> Option<std::path::PathBuf> {
+    let name = epstopdf_input(std::str::from_utf8(cmd).ok()?)?;
+    let dir = own_output_directory()?;
+    (!name.starts_with('/') && dir.join(name).is_file()).then_some(dir)
+}
+
+/// The input file of an epstopdf command line: its last argument.
+fn epstopdf_input(cmd: &str) -> Option<&str> {
+    let cmd = cmd.trim();
+    let (program, args) = cmd.split_once([' ', '\t'])?;
+    if !matches!(program, "epstopdf" | "repstopdf") {
+        return None;
+    }
+    let args = args.trim();
+    let name = match args.chars().last()? {
+        q @ ('\'' | '"') => args[..args.len() - 1].rsplit_once(q)?.1,
+        _ => args.rsplit([' ', '\t']).next()?,
+    };
+    (!name.is_empty() && !name.starts_with('-')).then_some(name)
+}
+
 fn output_subdirs() -> bool {
     OUTPUT_SUBDIRS.load(Ordering::Relaxed)
         || std::env::var_os(OUTPUT_SUBDIRS_ENV).is_some_and(|v| v == "1")
@@ -7812,27 +7826,28 @@ pub fn lookup_again_deps(l: &Lookup) -> (Option<String>, Vec<(String, StatSig)>)
     // dependencies are not known, and every check after made all the
     // lookups again: lane speed-3, a first compile's `.aux`, `.toc`, `.out`
     // and `.nav`.)
-    if let (Some(f), Some(dir)) = (&found, output_dir_answer(l)) {
-        if *f == dir.1 {
-            // (no proof: `lookupproof::note` keeps none for it)
-            crate::lookupproof::note(
-                &l.name,
-                l.format,
-                l.must_exist,
-                Some(f),
-                &Err("found in the output directory"),
-                None,
-            );
-            let mut log = ReadLog::default();
-            note_dep(&mut log, &dir.0);
-            note_dep(&mut log, &format!("{DEP_READABLE}{f}"));
-            // (taken after the lookup: the file must still be there, else
-            // the signature stands for a state the lookup did not see)
-            if log.dirs.last().is_none_or(|(_, s)| s.len != 1) {
-                note_dep(&mut log, DEP_UNKNOWN);
-            }
-            return (found, log.dirs);
+    if let Some((f, dir)) = found
+        .as_deref()
+        .and_then(|f| Some((f, output_dir_answer(l, f)?)))
+    {
+        // (no proof: `lookupproof::note` keeps none for it)
+        crate::lookupproof::note(
+            &l.name,
+            l.format,
+            l.must_exist,
+            Some(f),
+            &Err("found in the output directory"),
+            None,
+        );
+        let mut log = ReadLog::default();
+        note_dep(&mut log, &dir);
+        note_dep(&mut log, &format!("{DEP_READABLE}{f}"));
+        // (taken after the lookup: the file must still be there, else
+        // the signature stands for a state the lookup did not see)
+        if log.dirs.last().is_none_or(|(_, s)| s.len != 1) {
+            note_dep(&mut log, DEP_UNKNOWN);
         }
+        return (found, log.dirs);
     }
     let deps = with_resolver(|r| {
         r.lookup_dirs(
@@ -7856,20 +7871,50 @@ pub fn lookup_again_deps(l: &Lookup) -> (Option<String>, Vec<(String, StatSig)>)
     (found, log.dirs)
 }
 
-/// Where `lookup_again` looks for `l` in `-output-directory` before the
-/// resolver: the directory holding the candidate, and the candidate.
-fn output_dir_answer(l: &Lookup) -> Option<(String, String)> {
+/// Where an input `name` may be in the output directory `dir`, in the order
+/// to try. pdfTeX with `-output-directory` tries the name as given only, so
+/// `\input{fig}` misses the `fig.tex` the run wrote there. Where the
+/// directory is the host's own ([`own_output_directory`]) the run stands for
+/// the one pdflatex makes in the project's directory, where kpathsea's rule
+/// for TeX input finds it: `fig.tex`, then `fig`.
+fn output_dir_candidates(dir: &str, name: &str, format: Format) -> Vec<String> {
+    let mut v = Vec::with_capacity(2);
+    if format == Format::Tex && !name.ends_with(".tex") && own_output_directory().is_some() {
+        v.push(format!("{dir}/{name}.tex"));
+    }
+    v.push(format!("{dir}/{name}"));
+    v
+}
+
+/// openclose.c's `open_input` before it asks kpathsea: the file a relative
+/// `name` has in `-output-directory`, if confinement lets the run read it.
+pub fn in_output_directory(name: &str, format: Format) -> Option<String> {
     let dir = output_directory()?;
-    if l.name.starts_with('/') {
+    if name.starts_with('/') {
         return None;
     }
-    let p = format!("{dir}/{}", l.name);
-    let parent = Path::new(&p)
+    output_dir_candidates(&dir, name, format)
+        .into_iter()
+        .find(|p| crate::os::name_path(p).is_file() && confined_found_ok(name, p, format, false))
+}
+
+/// The directory holding `found`, where that is `lookup_again`'s answer for
+/// `l` from `-output-directory` rather than the resolver's.
+fn output_dir_answer(l: &Lookup, found: &str) -> Option<String> {
+    let dir = output_directory()?;
+    if l.name.starts_with('/')
+        || !output_dir_candidates(&dir, &l.name, l.format)
+            .iter()
+            .any(|p| p == found)
+    {
+        return None;
+    }
+    let parent = Path::new(found)
         .parent()
         .map(|d| d.to_string_lossy().into_owned())
         .filter(|d| !d.is_empty())
         .unwrap_or_else(|| ".".into());
-    Some((parent, p))
+    Some(parent)
 }
 
 /// Look `name` up again, exactly as the run did: `open_input` tries a
@@ -7886,14 +7931,8 @@ pub fn lookup_again(l: &Lookup) -> Option<String> {
     if refused_name(&l.name, l.format) {
         return None;
     }
-    if let Some(dir) = run().output_directory {
-        if !l.name.starts_with('/') {
-            let p = format!("{dir}/{}", l.name);
-            if crate::os::name_path(&p).is_file() && confined_found_ok(&l.name, &p, l.format, false)
-            {
-                return Some(p);
-            }
-        }
+    if let Some(p) = in_output_directory(&l.name, l.format) {
+        return Some(p);
     }
     let found = with_resolver(|r| match l.must_exist {
         // (a script that made nothing is not run again: `find_again`;
@@ -8743,6 +8782,23 @@ mod statsig_tests {
 mod output_subdir_tests {
     use super::output_subdir;
     use std::path::PathBuf;
+
+    #[test]
+    fn the_picture_an_epstopdf_command_reads() {
+        for (cmd, want) in [
+            // (restricted: re-quoted by `shell_cmd_is_allowed`)
+            (
+                "repstopdf '--outfile=a-eps-converted-to.pdf' 'my a.eps'",
+                Some("my a.eps"),
+            ),
+            ("epstopdf --outfile=a.pdf a.eps", Some("a.eps")),
+            ("epstopdf --outfile=\"a.pdf\" \"f/a.eps\" ", Some("f/a.eps")),
+            ("epstopdf --version", None),
+            ("makeindex a.idx", None),
+        ] {
+            assert_eq!(super::epstopdf_input(cmd), want, "{cmd}");
+        }
+    }
 
     /// Only a directory part that stays below the output directory.
     #[test]

@@ -1411,6 +1411,60 @@ fn an_include_in_a_subdirectory_writes_its_aux_under_the_output_directory() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// `\input{\jobname-temp}` of the `\jobname-temp.tex` the run wrote, with
+/// the output directory elsewhere (TeX Live's curve2e manual shows its
+/// examples this way). pdfTeX with `-output-directory` doesn't find it; the
+/// host's run is pdflatex's in the project directory, which does. The
+/// second compile follows an edit of what is written.
+#[test]
+fn a_file_the_run_wrote_is_input_without_its_extension() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-input-written");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, here) = (base.join("proj"), base.join("out"), base.join("here"));
+    for d in [&proj, &out, &here] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let argv: Vec<String> = ["pdflatex", "-interaction=nonstopmode", "main.tex"]
+        .map(String::from)
+        .to_vec();
+    let host = start_host("iw");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    for title in ["First", "Second"] {
+        let doc = format!(
+            "\\documentclass{{article}}\n\\newwrite\\w\n\\begin{{document}}\nText.\n\
+             \\immediate\\openout\\w=\\jobname-temp.tex\n\
+             \\immediate\\write\\w{{\\string\\section{{{title}}}}}\n\
+             \\immediate\\closeout\\w\n\\input{{\\jobname-temp}}\n\
+             \\label{{size\\pdffilesize{{\\jobname-temp}}}}More.\n\\end{{document}}\n"
+        );
+        for d in [&proj, &here] {
+            std::fs::write(d.join("main.tex"), &doc).unwrap();
+        }
+        run_engine(&argv, &here);
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+        assert_eq!(
+            o.done.str_field("status"),
+            Some("ok"),
+            "{title}: {}",
+            o.done
+        );
+        let want = std::fs::read_to_string(here.join("main.aux")).unwrap();
+        assert!(want.contains(title), "{want}");
+        let got = std::fs::read_to_string(out.join("main.aux")).unwrap();
+        assert_eq!(got, want, "{title}");
+    }
+    let _ = c.bye();
+    drop(host);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Every parity fixture through the socket host (run with `--ignored`; it
 /// takes minutes): a word replaced at the middle of the document, a comment
 /// line inserted early and a word replaced late; after every compile every
