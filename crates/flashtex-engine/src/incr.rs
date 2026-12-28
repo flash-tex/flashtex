@@ -1005,9 +1005,6 @@ struct Obs {
     /// that way took, which is what the next key saves by it.
     aimed: std::time::Instant,
     settle_until: Option<std::time::Instant>,
-    /// The pages shipped by which it has to: `SETTLE_PAGES` on, one more
-    /// where a stored rung comes then.
-    settle_to: usize,
     /// Newer work that found the run settling is looked for again then
     /// (`ask_again`).
     asks_again: bool,
@@ -5522,6 +5519,11 @@ impl Observer for Obs {
         self.before_the_edit(g)
     }
 
+    fn newer_waits(&self) -> bool {
+        let p = self.preempt.as_ref();
+        p.is_some_and(|p| p(self.pass, self.new_pages.len()))
+    }
+
     /// (`REQ_PREEMPT`: the checkpoint it takes stops the run, as a held
     /// segment taken for newer work does; `preempt_now` consumed the news)
     fn stops_now(&mut self, g: &mut Globals) -> bool {
@@ -5940,10 +5942,10 @@ impl Obs {
                 .is_none_or(|t| std::time::Instant::now() < t)
     }
 
-    /// The run has had its pages after the page typed on (`settle_to`).
+    /// The run has had its `SETTLE_PAGES` after the page typed on.
     fn settled_in_vain(&self) -> bool {
         self.shown
-            .is_none_or(|_| self.new_pages.len() >= self.settle_to)
+            .is_none_or(|n| self.new_pages.len() >= n + SETTLE_PAGES)
     }
 
     /// Protect the run to the page typed on at `focus`. `old`: the old
@@ -6022,16 +6024,7 @@ impl Obs {
             self.reached = Some(self.new_pages.len() - 1);
         }
         if changed || painted > self.painted_before {
-            let n = self.new_pages.len();
-            self.shown = Some(n);
-            self.settle_to = n + SETTLE_PAGES;
-            // (after a reopen only the stored rungs can be converged with:
-            // one that comes right after these pages is tested as well)
-            if !self.keep_rungs.is_empty()
-                && (self.old_pages.get(n + SETTLE_PAGES - 1)).is_some_and(|p| p.ckpt.is_some())
-            {
-                self.settle_to += 1;
-            }
+            self.shown = Some(self.new_pages.len());
             self.settle_until =
                 Some(std::time::Instant::now() + self.aimed.elapsed().max(SETTLE_LEAST));
             self.awaiting.set(false);
@@ -6482,6 +6475,18 @@ pub struct Session {
     /// point for the change after the checkpoint it started from: it has
     /// typeset something before the change, which a settle keeps.
     paused_ahead: bool,
+    /// Whether the change is far from where the stopped run started, before
+    /// it or after it (`paused_vs_changes`).
+    paused_far: bool,
+    /// The page of the restart point the last run was given, before
+    /// revalidation moved it on (a change in the same file, read in one go
+    /// from there, is given the same one: not `paused_far`).
+    restart_page: Option<usize>,
+    /// The pass running, or stopped, follows one of its compile that was
+    /// given up (`Paused::dead`): stopped, it is no run to keep, whatever
+    /// it typeset (it would end there too, a page or two on), and the last
+    /// good run comes back.
+    after_dead: bool,
     /// ... and where it may go back to instead of being settled: its own
     /// nearer checkpoint, with what it read as the files are now and the
     /// signatures of its lookups' directories (`go_back`).
@@ -6560,6 +6565,13 @@ struct Baseline {
 struct Paused {
     report: Report,
     t0: Instant,
+    /// The run cannot be the document's: it ran on without end and was left
+    /// in the middle of a command (`checkpoint::Layer::given_up`), or it was
+    /// to be made again as newer work came (`gives_way`). It is over, and
+    /// never gone on with. It is kept beside the run it was replacing as a
+    /// stopped one is, so that the next compile goes on from that run: its
+    /// later pages, its checkpoints and its `.aux`.
+    dead: bool,
 }
 
 /// What a pass changes in the session before it completes (`changes`
@@ -6695,6 +6707,9 @@ impl Session {
             s1_fallback_used: false,
             s0_taken: 0,
             paused_ahead: false,
+            paused_far: false,
+            restart_page: None,
+            after_dead: false,
             back_to: None,
             kept_pages: None,
             s1_fills_skipped: false,
@@ -6878,6 +6893,8 @@ impl Session {
             // (the switches, the resolver, the environment: #2058; first,
             // the cheapest, and it names what changed)
             key.check_config()?;
+            // (what a host that ended while it rewrote them left)
+            host::outs::mend(std::path::Path::new(path), key);
             crate::system::file_trace(|| "S0 key: check".into());
             key.check(key.clock, &first_line)?;
             crate::system::file_trace(|| "S0 key: checked".into());
@@ -6953,6 +6970,10 @@ impl Session {
                                 match ok {
                                     Ok(()) => kept.push(f),
                                     Err(e) => {
+                                        if std::env::var_os("FLASHTEX_S1_LADDER_TRACE").is_some() {
+                                            let k = f.head.pages;
+                                            eprintln!("flashtex-host: rung at page {k} not loaded: {e}");
+                                        }
                                         first_why.get_or_insert(e);
                                     }
                                 }
@@ -8491,12 +8512,15 @@ impl Session {
         // is given up for one that starts at the edit, `set_on_provisional`)
         let keyed = self.pass_user;
         let (mut long, mut ahead) = (false, false);
+        let (mut taken, mut base) = (vec![], 0);
+        self.paused_far = false;
         let started = self.g.as_mut().and_then(|g| {
             let o = g.layer().observer.take()?;
             let o = o.into_any().downcast::<Obs>().ok()?;
             let k = o.keep_r;
             long = keyed && o.long_way();
             ahead = keyed && o.new_pages.len() >= PROTECT_PAGES;
+            (taken, base) = (o.taken.clone(), o.base);
             g.layer().observer = Some(o);
             k
         });
@@ -8511,6 +8535,14 @@ impl Session {
                     Some(false)
                 } else {
                     let rp = self.restart_point(&edits, &changed, bad);
+                    self.paused_far = rp
+                        .and_then(|r| {
+                            let n = taken.iter().find(|t| t.0 == r).map(|t| t.1);
+                            n.or_else(|| self.ck_pages.get(&r).copied())
+                        })
+                        .is_some_and(|n| {
+                            n.abs_diff(base) > FAR_PAGES && Some(n) != self.restart_page
+                        });
                     self.paused_ahead = rp.zip(started).is_some_and(|(rp, k)| pos(rp) > pos(k))
                         && self.change_before_next_rung(&edits, &changed, bad);
                     match (rp, newest, started) {
@@ -8740,9 +8772,14 @@ impl Session {
     /// Whether `abandon_paused` can bring the complete run back (else it
     /// settles the paused run).
     fn can_abandon(&mut self) -> bool {
+        let dead = self.is_dead();
         let Some(g) = self.g.as_mut() else {
             return false;
         };
+        if dead {
+            // (its unfinished PDF, set aside as it died)
+            g.revive_pending_outputs();
+        }
         !(g.pending_ids().is_empty()
             || self.before_pass.is_none()
             || g.reattach_blocked().is_some()
@@ -8772,6 +8809,13 @@ impl Session {
                 p.ckpt = None;
             }
         }
+    }
+
+    /// For the idle save, after a complete run: S₀'s key, and the files
+    /// the run read and rewrote (`host::outs::keep`).
+    pub fn rewritten(&self) -> Option<(&host::Key, Vec<String>)> {
+        let j = self.journal.as_ref().filter(|_| !self.is_paused())?;
+        Some((&self.s0.as_ref()?.key, own_outputs(j)))
     }
 
     pub fn is_paused(&self) -> bool {
@@ -8853,6 +8897,7 @@ impl Session {
         // settling: see `complete_run`)
         let mut abandoning = false;
         let user = std::mem::take(&mut self.user_edit);
+        let after_dead = std::mem::take(&mut self.after_dead);
         let mut settled_provisional = false;
         // A run stopped for this compile (preempted, or at a viewport).
         let ahead = self.paused.as_ref().and_then(|_| system::take_ahead_read());
@@ -8866,6 +8911,38 @@ impl Session {
             paused_how = self.abandon_paused(false)?;
             abandoning = true;
             self.force_cold = Some(format!("{p} was read while a checkpoint had it ahead"));
+        } else if self.is_dead() {
+            let _busy = crate::busy::enter(crate::busy::Part::Paused);
+            let vs = self.paused_vs_changes();
+            if self.opts.debug {
+                eprintln!(
+                    "[incr] a run given up, against the changes: {vs:?}, far {}",
+                    self.paused_far
+                );
+            }
+            // (a file it wrote changed or deleted since: the app deletes a
+            // `.toc` that a run stopped in, #2793)
+            let touched = system::closed_output_changed(usize::MAX, &[]);
+            if let Some(why) = touched {
+                if self.opts.debug {
+                    eprintln!("[incr] the directory as it is now: {why}");
+                }
+                self.settle_paused()?;
+                self.fixed_inputs.clear();
+                self.fixed_created.clear();
+                self.baseline.clear();
+                self.compile_base = None;
+                paused_how = "settled";
+            } else if self.paused_far {
+                // The document stays broken there while the user types
+                // elsewhere (an `\input` file missing): from the run before
+                // it, every key would typeset all the pages between.
+                self.settle_paused()?;
+                paused_how = "settled";
+            } else {
+                paused_how = self.abandon_paused(true)?;
+                abandoning = true;
+            }
         } else if self.paused.is_some() {
             let _busy = crate::busy::enter(crate::busy::Part::Paused);
             let vs = self.paused_vs_changes();
@@ -8914,7 +8991,7 @@ impl Session {
                     if user
                         && self.on_provisional.is_some()
                         && self.can_abandon()
-                        && (!read && !self.pass_user || self.far_before_focus()) =>
+                        && (after_dead || !read && !self.pass_user || self.far_before_focus()) =>
                 {
                     paused_how = self.abandon_paused(true)?;
                     abandoning = true;
@@ -9215,6 +9292,11 @@ impl Session {
         if rep.paused || !crate::capacity::take_rerun(self.mem_rerunning) {
             return None;
         }
+        if self.is_dead() {
+            if let Err(e) = self.settle_paused() {
+                return Some(Err(e));
+            }
+        }
         let why = crate::capacity::rerun_why();
         if self.opts.debug {
             eprintln!("[incr] {why}: again without replays");
@@ -9268,7 +9350,8 @@ impl Session {
     fn compare_owed(&mut self, t0: Instant, rep: &mut Report) -> Result<(), String> {
         // (a pass that left changes to the next one, `hold_back`: after
         // that one, `more_passes`)
-        if rep.paused || self.held_back {
+        // (a run given up: the next compile's, if it is abandoned)
+        if rep.paused || self.held_back || self.is_dead() {
             return Ok(());
         }
         self.drop_owed_if_rerun();
@@ -9423,6 +9506,10 @@ impl Session {
                             .defer
                             .as_ref()
                             .is_some_and(|d| d(self.journal.as_ref())));
+            if self.is_dead() && (ends || self.held_back) {
+                // (the pass after it goes on from the run before it)
+                self.after_dead = self.abandon_paused(true)? == "abandoned";
+            }
             if ends {
                 // (every one of them: the pass before rewrote them all;
                 // and what that compile made after finding none is not
@@ -9587,9 +9674,12 @@ impl Session {
         if !self.s1_fill(t0, rep)? {
             return Ok(());
         }
-        // (the compile is complete: the next one starts from what it left)
-        self.compile_base = None;
-        self.base_redo.clear();
+        // (the compile is complete: the next one starts from what it left,
+        // or, the run given up, from what the last complete one left)
+        if !self.is_dead() {
+            self.compile_base = None;
+            self.base_redo.clear();
+        }
         rep.total_s = t0.elapsed().as_secs_f64();
         if let Some(g) = self.g.as_mut() {
             rep.ck_stats = g.layer().stats.json();
@@ -9902,6 +9992,9 @@ impl Session {
             eprintln!("[incr] a destination's unset words were read in memory not a scratch run's: from the format");
         }
         crate::boxmemo::disable();
+        if self.is_dead() {
+            self.settle_paused()?;
+        }
         let r = self.cold(t0, stop_at, Some(GARBAGE_REDO.into()));
         crate::pdftex::take_garbage_read();
         r
@@ -10205,6 +10298,7 @@ impl Session {
                 r = e;
             }
         }
+        self.restart_page = self.ck_pages.get(&r).copied();
         // A run from before a fixed input's read reads it: as the run it
         // stands for read it (not the unfinished run's rewrite)
         if self.opts.debug {
@@ -10312,6 +10406,7 @@ impl Session {
         // (`s1_fill`). A restart after S₀ is at a stored rung or at a
         // checkpoint this process took, and runs as usual.
         let s1_open = self.s1_open.is_some();
+        let mut from_stored = false;
         if s1_open && r == s0_id {
             let fill = self.s1_filling
                 && edits.is_empty()
@@ -10320,6 +10415,7 @@ impl Session {
                 && patch.is_none();
             if !fill {
                 self.no_tests = true;
+                from_stored = true;
             }
         }
         let find_s = t0.elapsed().as_secs_f64();
@@ -10348,8 +10444,11 @@ impl Session {
         // of S₀'s key (`host::whole_after_arm`), whose file changed: the run
         // restarts where `\document` starts, and keeps the restart above
         // only if it reaches the anchor in the old run's state
-        // (`arm_window`).
-        let arm = if pre_r.is_none() && !self.no_tests {
+        // (`arm_window`). From an S₀ opened from disk there is nothing to
+        // compare with: the run is from the format, and takes S₀ again. (It
+        // went on from S₀, whose key kept the `.aux`'s old length: the next
+        // open refused it and every point stored over it.)
+        let arm = if pre_r.is_none() && (!self.no_tests || from_stored) {
             match self.arm_window(&edits, &changed, bad_lookup) {
                 Ok(a) => a,
                 Err(why) => return self.cold(t0, stop_at, Some(why)),
@@ -12124,7 +12223,6 @@ impl Session {
             focus_from: 0,
             aimed: Instant::now(),
             settle_until: None,
-            settle_to: 0,
             asks_again: false,
             reached: None,
             painted_before: 0,
@@ -12873,7 +12971,7 @@ impl Session {
                 .and_then(|o| o.into_any().downcast::<Obs>().ok())
             {
                 let outcome = o.probe_result.take();
-                let preempted = o.preempted && outcome.is_none();
+                let preempted = (o.preempted || g.layer().given_up) && outcome.is_none();
                 // (a run stopped before its page: no revalidation later)
                 o.probe = None;
                 if alone {
@@ -13296,6 +13394,9 @@ impl Session {
         let _m = crate::memstat::scope(crate::memstat::tag::ENGINE);
         // (the hosts change the working directory only between compiles)
         let _cwd = crate::os::cwd_scope();
+        if self.is_dead() {
+            return Err("the run is over".into());
+        }
         let Some(p) = self.paused.take() else {
             return Err("no run is paused".into());
         };
@@ -13539,37 +13640,13 @@ impl Session {
             rep.page_s = obs.page_s;
             rep.rerun_pages += obs.pages_from_here();
             rep.pages = obs.pages_so_far().max(self.pages.len());
-            rep.total_s = t0.elapsed().as_secs_f64();
-            if self.s0.is_none() {
-                // A run from the format, past S₀ (it stops there no
-                // earlier): the next compile restarts from S₀ or later.
-                let past_s0 = self.g.as_mut().unwrap().layer().s0.is_some();
-                if let Some(j) = system::reads_so_far().filter(|_| past_s0) {
-                    self.take_s0(&j)?;
-                    // (and the pages shipped before it: a page of the preamble)
-                    if let Some(id) = self.s0.as_ref().map(|s| s.id) {
-                        if let Some(&(_, n)) = obs.taken.iter().find(|(i, _)| *i == id) {
-                            self.ck_pages.insert(id, n);
-                        }
-                    }
-                }
-            }
-            let g = self.g.as_mut().unwrap();
-            let mut obs = obs;
+            self.take_s0_of_stopped(&obs)?;
             obs.stop_at = None;
-            obs.preempted = false;
-            // What the report has counted already.
-            obs.tests = 0;
-            obs.test_s = 0.0;
-            obs.diffs.clear();
-            obs.page_times.clear();
+            let given_up = self.g.as_mut().is_some_and(|g| g.layer().given_up);
+            rep.preempted |= given_up;
             // The pages so far are part of the document already (the
             // later ones are stale until the run goes on).
-            g.layer().observer = Some(obs);
-            self.paused = Some(Paused {
-                report: rep.clone(),
-                t0,
-            });
+            self.keep_stopped(obs, t0, rep, given_up);
             return Ok(());
         }
         // #1550: the run read a file open for output whose bytes on disk a
@@ -13590,6 +13667,28 @@ impl Session {
                 None,
                 Some(format!("{p} was read while a checkpoint had it ahead")),
             )?;
+            return Ok(());
+        }
+        // A run that would be made again without replays (`mem_rerun`) while
+        // newer work waits is no document to go on from (`Paused::dead`): an
+        // environment without its `\end` in a long document
+        // (`\begin{theorem}`, typed) takes the rest of it into memory, and
+        // the last good run was gone at every such key.
+        // (Where it took no S₀, in the preamble, there is nothing of it to
+        // restart from: the next compile runs from the format, as after any
+        // run without one. A reopen's own run, from S₁, is what its fills
+        // converge with, `s1_fill`.)
+        if obs.converged.is_none() && self.gives_way(&obs) && self.may_keep_dead() {
+            crate::capacity::forget_rerun();
+            rep.paused = true;
+            rep.preempted = true;
+            rep.status = status;
+            rep.rerun_pages += obs.pages_from_here();
+            // (the later pages are stale until the next compile, as a stopped
+            // run's are)
+            rep.pages = obs.pages_so_far().max(self.pages.len());
+            self.take_s0_of_stopped(&obs)?;
+            self.keep_stopped(obs, t0, rep, true);
             return Ok(());
         }
         // a complete run: its output files are the baseline now
@@ -14057,7 +14156,7 @@ impl Session {
             let st = g.resume_to_end().inspect_err(|_| {
                 system::record_reads_into(None);
             })?;
-            let mut o2: Box<Obs> = g
+            let o2: Box<Obs> = g
                 .layer()
                 .observer
                 .take()
@@ -14074,17 +14173,8 @@ impl Session {
                 rep.preempted = true;
                 rep.rerun_pages += o2.new_pages.len();
                 rep.pages = o2.pages_so_far();
-                rep.total_s = t0.elapsed().as_secs_f64();
-                o2.preempted = false;
-                o2.tests = 0;
-                o2.test_s = 0.0;
-                o2.diffs.clear();
-                o2.page_times.clear();
-                g.layer().observer = Some(o2);
-                self.paused = Some(Paused {
-                    report: rep.clone(),
-                    t0,
-                });
+                let given_up = self.g.as_mut().is_some_and(|g| g.layer().given_up);
+                self.keep_stopped(o2, t0, rep, given_up);
                 return Ok(());
             }
             rep.tail_pages += o2.new_pages.len();
@@ -14155,6 +14245,69 @@ impl Session {
         rep.total_s = t0.elapsed().as_secs_f64();
         if rep.page_s == 0.0 {
             rep.page_s = rep.total_s;
+        }
+        Ok(())
+    }
+
+    /// Whether the run that just ended is to be made again (`mem_rerun`) and
+    /// newer work waits, which makes its own.
+    fn gives_way(&self, obs: &Obs) -> bool {
+        crate::capacity::rerun_due(self.mem_rerunning) && obs.newer_waits()
+    }
+
+    /// Whether the run that just ended can be kept as a stopped one
+    /// (`Paused::dead`), beside the last good one.
+    fn may_keep_dead(&mut self) -> bool {
+        let Some(g) = self.g.as_mut() else {
+            return false;
+        };
+        !self.s1_filling
+            && (self.s0.is_some() || g.layer().s0.is_some())
+            && (self.s1_open.is_none() || !g.pending_ids().is_empty())
+    }
+
+    /// The run kept is one TeX gave up on (`Paused::dead`).
+    fn is_dead(&self) -> bool {
+        self.paused.as_ref().is_some_and(|p| p.dead)
+    }
+
+    /// A run stopped (`rep` says how) is kept, with its observer, for the
+    /// next compile to go on with, go back to, settle or abandon; a `dead`
+    /// one to settle or abandon.
+    fn keep_stopped(&mut self, mut obs: Box<Obs>, t0: Instant, rep: &mut Report, dead: bool) {
+        rep.total_s = t0.elapsed().as_secs_f64();
+        obs.preempted = false;
+        // What the report has counted already.
+        obs.tests = 0;
+        obs.test_s = 0.0;
+        obs.diffs.clear();
+        obs.page_times.clear();
+        if let Some(g) = self.g.as_mut() {
+            g.layer().observer = Some(obs);
+        }
+        self.paused = Some(Paused {
+            report: rep.clone(),
+            t0,
+            dead,
+        });
+    }
+
+    /// A run from the format stopped past S₀ (it stops there no earlier):
+    /// the next compile restarts from S₀ or later.
+    fn take_s0_of_stopped(&mut self, obs: &Obs) -> Result<(), String> {
+        if self.s0.is_some() {
+            return Ok(());
+        }
+        let past_s0 = self.g.as_mut().is_some_and(|g| g.layer().s0.is_some());
+        let Some(j) = system::reads_so_far().filter(|_| past_s0) else {
+            return Ok(());
+        };
+        self.take_s0(&j)?;
+        // (and the pages shipped before it: a page of the preamble)
+        if let Some(id) = self.s0.as_ref().map(|s| s.id) {
+            if let Some(&(_, n)) = obs.taken.iter().find(|(i, _)| *i == id) {
+                self.ck_pages.insert(id, n);
+            }
         }
         Ok(())
     }

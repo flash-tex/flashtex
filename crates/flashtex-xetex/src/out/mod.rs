@@ -50,6 +50,7 @@ pub mod psinline;
 pub mod pst;
 pub mod special;
 pub mod t1char;
+pub mod t1native;
 pub mod tounicode;
 pub mod tpic;
 pub mod ttsimple;
@@ -59,7 +60,7 @@ pub mod vf;
 pub mod viewer;
 pub mod vmetrics;
 
-use crate::generated::consts::{dvi_buf_size, font_base, int_base, mag_code};
+use crate::generated::consts::{dvi_buf_size, font_base};
 use crate::generated::Globals;
 use crate::system::ByteFile;
 use doc::{Built, Doc};
@@ -343,7 +344,8 @@ pub fn page_done(g: &mut Globals, f: &mut ByteFile) {
         vec![]
     };
     out.doc.pictures.append(&mut g.host.pictures);
-    let mag = g.eqtb[(int_base + mag_code - 1) as usize].int();
+    // (the first page's, which the XDV file has: a later `\mag` is an error)
+    let mag = g.mag_set;
     let page_no = g.total_pages as u32; // already counted
                                         // The source map's markers of this page, as offsets into its bytes
                                         // (`crate::dlsource`); each page starts unmarked.

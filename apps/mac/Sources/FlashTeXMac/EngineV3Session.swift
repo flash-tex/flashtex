@@ -422,6 +422,10 @@ final class EngineV3Session {
     @ObservationIgnored private var hostStep = EngineV3HostStep()
     /// The compile that last sent every document whole after a refusal (`resendRefused`).
     @ObservationIgnored private var resentID = 0
+    /// Compares the host's files with the texts sent, while nothing happens (`scheduleSameTextCheck`).
+    @ObservationIgnored private var sameTextCheck = EngineV3SameTextCheck()
+    /// Open documents renamed since the last compile: nothing has their old names (`compile`).
+    @ObservationIgnored private var renamedAway: Set<String> = []
     @ObservationIgnored private var project: EngineV3Mirror?
     /// The project copy the host compiles in (tests).
     var projectCopyRoot: URL? { project?.root }
@@ -463,6 +467,9 @@ final class EngineV3Session {
     /// slowly (a malformed font that crashes it after a long compile) never
     /// fits three restarts in the minute, and must stop all the same.
     @ObservationIgnored private var restartsWithoutDone = 0
+    /// `restart` gave up (`phase` `.failed`): the text at hand ends the
+    /// engine, so the next edit tries once more (`textChanged`).
+    @ObservationIgnored private var gaveUpOnText = false
     @ObservationIgnored private var stopping = false
     /// Bumped by every host launch and by `stop()`: an event or a HELLO
     /// exchange started for an earlier host (replaced, or stopped) carries
@@ -816,6 +823,7 @@ final class EngineV3Session {
         phase = .idle
         EngineV3MemoryPressure.shared.unregister(self)
         sentTexts = [:]; hostBytes = [:]; fastPending = []; fastAnchors = [:]; fastCheck = [:]; compiledTexts = [:]; fastSentID = [:]; caretWindows = [:]; caretWindow = nil
+        renamedAway = []; sameTextCheck.checked([])
         dropPages()
         layoutRevision &+= 1
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
@@ -929,6 +937,13 @@ final class EngineV3Session {
             : "no output for \(EngineV3StallBound.describe(EngineV3StallBound.silentLimit(explicit: explicit)))"
         let next = EngineV3StallBound.describe(EngineV3StallBound.seconds(explicit: true))
         log("stopping the host while typesetting: \(why); \(Int(worked)) s of processor time, silent for \(Int(silent)) s")
+        // The text was edited while it ran: what looped is the text before
+        // that edit, so the text at hand compiles on the fresh host.
+        if let t = typesettingID, lastSentID > t {
+            stopRunningCompile(statusNote: "starting again: \(why) on the text before your last edit", firstError: nil)
+            stalledTexts = [:] // (no text is held; a ⌘B while the host starts still gets its long limit, `compileNow`)
+            return
+        }
         stopRunningCompile(statusNote: "stopped · \(why) · ⌘B compiles with a \(next) limit",
                            firstError: "TeX did not finish: \(why). The compile was stopped. Compile Again allows up to \(next).")
     }
@@ -1030,7 +1045,9 @@ final class EngineV3Session {
         restarts = restarts.filter { $0.timeIntervalSinceNow > -Self.restartWindowSeconds } + [Date()]
         restartsWithoutDone += 1
         guard restarts.count <= 3, restartsWithoutDone <= 3 else {
-            phase = .failed("The preview stopped repeatedly (\(why)). Press ⌘B to start it again.")
+            log("not restarting the host: \(why)")
+            gaveUpOnText = true
+            phase = .failed("The preview stopped repeatedly on this text. Your next edit, or ⌘B, starts it again.")
             return
         }
         log("restarting the host: \(why)")
@@ -1227,7 +1244,9 @@ final class EngineV3Session {
         defer {
             if !sent {
                 fastAnchors = [:]
-                hostStep.missed(r, delta: delta, marked: tv.hasMarkedText(), whole: r.location == 0 && r.length == storage.length)
+                let whole = r.location == 0 && r.length == storage.length
+                hostStep.missed(r, delta: delta, marked: tv.hasMarkedText(), whole: whole && hostHasText(of: storage, in: tv))
+                if tv.hasMarkedText() { scheduleSameTextCheck() } // given up, it ends in no edit and no compile
             }
         }
         guard hostStep.allows(r, delta: delta) else { return }
@@ -1272,6 +1291,23 @@ final class EngineV3Session {
         attend.typed(.init(path: path, utf16: NSMaxRange(r)))
         fastSentID[path] = req.id
         fastEditsSent &+= 1
+    }
+
+    /// Whether the host was sent, for the document the editor shows, the text
+    /// it now shows whole (a tab switch, a reload). Not when that document
+    /// was changed while hidden (a rename, Replace All) and no compile has
+    /// taken it yet: the first key would be spliced into the old text, and
+    /// with a change of the same length nothing told the two apart until the
+    /// host's files were next compared. One comparison at each replaced text,
+    /// none at a key.
+    private func hostHasText(of storage: NSTextStorage, in tv: NSTextView) -> Bool {
+        guard let model else { return false }
+        if let shown = (tv.delegate as? SourceEditorView.Coordinator)?.lastDocumentID, shown != model.editorDocumentIdentity { return false }
+        let path = model.activePath
+        // (by the model's text, which a text replaced whole comes from, and
+        // the storage's length: its string is not copied out)
+        guard !fastPending.contains(path), let held = sentTexts[path] else { return false }
+        return held.sameBytes(as: model.activeText) && held.utf16.count == storage.length
     }
 
     /// The roots a host compiling `model`'s project must be confined to, or
@@ -1490,6 +1526,12 @@ final class EngineV3Session {
             hostStep.modelChanged(outside: caretEditorOutOfStep)
             problemHold.lastEditNs = MonotonicClock.nowNs()
         }
+        if gaveUpOnText, case .failed = phase, model.autoCompile {
+            // (once: the counts stay, so another stop gives up at once)
+            gaveUpOnText = false
+            restarts = []
+            start(model: model)
+        }
         guard phase == .ready, connection != nil else { return }
         let now = MonotonicClock.nowNs()
         let path = model.activePath
@@ -1547,6 +1589,7 @@ final class EngineV3Session {
         case .idle, .failed:
             restarts = []
             restartsWithoutDone = 0
+            gaveUpOnText = false
             start(model: model)
         }
     }
@@ -1891,8 +1934,11 @@ final class EngineV3Session {
                 w.invalid = caretEditorOutOfStep
                 caretWindows[req.id] = w
             }
-            lastHostActivityNs = MonotonicClock.nowNs()
-            unanswered[req.id] = lastHostActivityNs
+            // (an edit sent while a compile runs is no sign of life of the
+            // host: typing on would put the stall bound off for ever)
+            let now = MonotonicClock.nowNs()
+            if unanswered.isEmpty { lastHostActivityNs = now }
+            unanswered[req.id] = now
             if explicit { explicitID = req.id }
             armStallBound()
             lastSentID = req.id
@@ -2077,8 +2123,10 @@ final class EngineV3Session {
                 sentTexts[path] = nil; hostBytes[path] = nil; fastAnchors[path] = nil; fastCheck[path] = nil
                 fastPending.remove(path)
             }
-            Self.sendQueue.async { for path in closed { project.relink(path) } }
+            let gone = renamedAway
+            Self.sendQueue.async { for path in closed { project.relink(path, renamed: gone.contains(path)) } }
         }
+        if !renamedAway.isEmpty { renamedAway = [] }
         var req = request(model: model)
         hostStep.sent(shown: activeText != nil && !caretEditorOutOfStep)
         for doc in docs {
@@ -2497,7 +2545,10 @@ final class EngineV3Session {
             let status = j["status"]?.string ?? "?"
             switch status {
             case "ok", "warnings": toolNote = nil
-            default: toolNote = "\(name)\(file): \(status)\(j["message"]?.string.map { " (" + $0 + ")" } ?? "")"
+            default:
+                let what = status == "timeout" ? "did not finish" : status == "errors" ? "found errors" : "failed"
+                let why = j["message"]?.string.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+                toolNote = "\(name)\(file) \(what)\(why.isEmpty ? "" : ": " + why)"
             }
             problemsOwed = true // published once per drain (`flushEvents`)
         case "skip":
@@ -2839,6 +2890,7 @@ final class EngineV3Session {
             for k in caretWindows.keys where k <= compileID { caretWindows[k] = nil }
             latency.done(compile: compileID, cancelled: status == "cancelled", hostFirstPageMs: j["first_page_ms"]?.double)
             if compileID >= lastSentID, compiling { compiling = false; compileRunningLong = false }
+            if !compiling { scheduleSameTextCheck() }
             if let t = typesettingID, compileID >= t { typesettingID = nil }
             for k in unanswered.keys where k <= compileID { unanswered[k] = nil }
             if status != "cancelled" { settledGeneration = hostGeneration; setHostPriority(); lastDoneID = max(lastDoneID, compileID); contentStamp &+= 1; scheduleCaretMark() }
@@ -2864,6 +2916,10 @@ final class EngineV3Session {
             }
             statusNote = "error: \(j["code"]?.string ?? "?") \(j["message"]?.string ?? "")"
             log(statusNote)
+            // A COMPILE refused before it started (the main file is gone):
+            // no DONE follows, so it is over now.
+            if let id = j["id"]?.int.map(Int.init), typesettingID != id, unanswered.removeValue(forKey: id) != nil,
+               id >= lastSentID, compiling { compiling = false; compileRunningLong = false }
             if let project, !project.exists, let model { compile(model: model, reason: "recover") } else { resendRefused(j) }
         }
     }
@@ -2876,6 +2932,73 @@ final class EngineV3Session {
         sentTexts = [:]; hostBytes = [:]; fastPending = []; fastAnchors = [:]; fastCheck = [:]
         resentID = nextID
         compile(model: model, reason: "recover")
+    }
+
+    /// An open document has another name now.
+    func documentRenamed(from path: String) { renamedAway.insert(path) }
+
+    // MARK: the host's texts
+
+    /// Seconds without a key or a compile before the host's files are compared (tests shorten it).
+    @ObservationIgnored var sameTextCheckAfter: TimeInterval = 2
+    /// Documents sent whole again because the host's file was another text (tests).
+    @ObservationIgnored private(set) var driftsMended = 0
+
+    /// Once after each run of keys, when nothing has been typed or compiled
+    /// for a moment: does the model have the text the editor shows, and is
+    /// each open document's file in the copy, which the host reads and
+    /// writes, the text sent? For a key this is one timer at most (its
+    /// compile's end sets it), and texts and files are compared off the main thread.
+    private func scheduleSameTextCheck() {
+        guard !sameTextCheck.waiting else { return }
+        sameTextCheck.waiting = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + sameTextCheckAfter) { [weak self] in
+            guard let self else { return }
+            self.sameTextCheck.waiting = false
+            // (a compile, a key held back or an export under way ends in a compile's end, which asks again)
+            guard self.phase == .ready, !self.compiling, !self.exportRunning, !self.editsWaiting, self.fastPending.isEmpty,
+                  self.problemHold.editor?.hasMarkedText() != true,
+                  let project = self.project, project.exists, self.recreatingCopy !== project else { return }
+            let quiet = Double(MonotonicClock.nowNs() &- self.problemHold.lastEditNs) / 1e9
+            guard quiet >= self.sameTextCheckAfter else { return self.scheduleSameTextCheck() }
+            self.compareHostTexts(project)
+        }
+    }
+
+    private func compareHostTexts(_ project: EngineV3Mirror) {
+        let texts = sentTexts, root = project.root, id = lastSentID, generation = hostGeneration
+        let ref = EngineV3WeakRef(self)
+        let edited = problemHold.lastEditNs
+        let editor = problemHold.editor?.delegate as? SourceEditorView.Coordinator
+        let known = editor?.lastKnownText, shown = problemHold.editor.flatMap { editor?.textAtHand(of: $0) }
+        DispatchQueue.global(qos: .utility).async {
+            let unreported = known.flatMap { known in shown.map { !$0.sameBytes(as: known) } } ?? false
+            let drifts = texts.compactMap { path, text in
+                EngineV3SameTextCheck.drift(of: root.appendingPathComponent(path), from: text).map { (path, $0) }
+            }
+            EngineV3Session.onMain {
+                // Sent since: the files were read while the host may have been writing them.
+                guard let s = ref.value, s.lastSentID == id, s.hostGeneration == generation, s.phase == .ready, let model = s.model,
+                      s.problemHold.editor?.hasMarkedText() != true else { return }
+                // (the model's text is the one the editor last gave or took: no newer one is on its way to it)
+                if unreported, let known, s.problemHold.lastEditNs == edited, let tv = s.problemHold.editor,
+                   let editor = tv.delegate as? SourceEditorView.Coordinator, editor.lastDocumentID == model.editorDocumentIdentity,
+                   model.activeText.sameBytes(as: known) {
+                    s.caretEditorEdited = true
+                    return editor.takeUnreportedChange(in: tv) // (its compile's end asks again)
+                }
+                let mend = drifts.filter { s.sameTextCheck.mends($0.0) }
+                s.sameTextCheck.checked(Set(drifts.map(\.0)))
+                guard !mend.isEmpty else { return }
+                for (path, d) in mend {
+                    s.log("the engine's copy of a document was not the editor's text (\(d.held) bytes, not \(d.sent); different from byte \(d.at)): sent again whole")
+                    s.sentTexts[path] = nil; s.hostBytes[path] = nil; s.fastAnchors[path] = nil; s.fastCheck[path] = nil
+                    s.fastPending.remove(path)
+                    s.driftsMended += 1
+                }
+                if model.autoCompile { s.compile(model: model, reason: "recover") } // else the next compile sends them
+            }
+        }
     }
 
     // MARK: instant reopen
@@ -4565,12 +4688,17 @@ final class EngineV3Mirror: @unchecked Sendable { // only `let`s; its walks touc
     /// project's file again, so the engine reads the disk (#2738: the copy
     /// kept the old text and outside edits, even ⌘B, never reached the
     /// preview). Only a regular file is replaced; nothing when the project
-    /// has no such file (a new, unsaved one).
-    func relink(_ relativePath: String) {
+    /// has no such file (a new, unsaved one), unless the document has another
+    /// name now (`renamed`): then the old name is no file in the copy either.
+    func relink(_ relativePath: String, renamed: Bool = false) {
         guard let source else { return }
         let fm = FileManager.default
         let src = source.appendingPathComponent(relativePath).standardizedFileURL
-        guard src.path.hasPrefix(source.standardizedFileURL.path + "/"), fm.fileExists(atPath: src.path) else { return }
+        guard src.path.hasPrefix(source.standardizedFileURL.path + "/") else { return }
+        guard fm.fileExists(atPath: src.path) else {
+            if renamed { try? fm.removeItem(at: place(relativePath)) }
+            return
+        }
         let dst = place(relativePath)
         if (try? fm.destinationOfSymbolicLink(atPath: dst.path)) != nil { return }
         try? fm.removeItem(at: dst)

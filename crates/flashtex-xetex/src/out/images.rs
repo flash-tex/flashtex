@@ -2,6 +2,7 @@
 //! `\XeTeXpdffile` pictures, which XeTeX writes as `pdf:image`): one
 //! display-list `IMAGE` resource per file, page and box (spec §5.2).
 
+use super::pdfobj::Dict;
 use crate::pic;
 use flashtex_display_list::json::Json;
 use flashtex_display_list::sha256::{hex, Sha256};
@@ -49,15 +50,21 @@ pub struct Image {
     /// the identity and `bbox`.
     pub matrix: [f64; 6],
     pub attr_bbox: [f64; 4],
+    /// The entries the special adds to the image's dictionary in the PDF
+    /// (`I->attr.dict`), in place of its own of the same keys.
+    pub dict: Option<Dict>,
     pub info: Json,
 }
+
+/// What [`Images::load`]'s error says of a page the PDF file does not have.
+pub const NO_PAGE: &str = "cannot read page";
 
 #[derive(Clone, Default)]
 pub struct Images {
     /// By id - 1.
     pub res: Vec<Image>,
-    /// By the special's name, page and box ([`Images::load`]).
-    by: HashMap<(String, i32, i32), u32>,
+    /// By the special's name, page, box and dictionary ([`Images::load`]).
+    by: HashMap<(String, i32, i32, Option<Dict>), u32>,
 }
 
 /// dvipdfmx's page box keywords, as XeTeX's `pdfbox_*` numbers.
@@ -98,18 +105,19 @@ impl Images {
     /// file changed since (the same XDV, a picture replaced in place by one
     /// of the same size) is not this run's (#2444).
     pub fn fresh(&self) -> bool {
-        self.by.iter().all(|((_, page, pagebox), &id)| {
-            self.get(id)
-                .is_some_and(|i| i.key == image_key(&i.path, first_if_0(*page), *pagebox))
+        self.by.iter().all(|((_, page, pagebox, dict), &id)| {
+            self.get(id).is_some_and(|i| {
+                i.key == image_key(&i.path, first_if_0(*page), *pagebox, dict.as_ref())
+            })
         })
     }
 
     /// The image of file `path` (found already), PDF page `page` (0: the
     /// first) and box `pagebox` (0: none given), named `ident` in the
-    /// special.
+    /// special, with the entries `dict` for its dictionary.
     ///
     /// An image is loaded once for each name as the special wrote it, page
-    /// as given and box, as `pdf_ximage_findresource` compares them: `img.png`
+    /// as given, box and dictionary, as `pdf_ximage_findresource` compares them: `img.png`
     /// and `./img.png` are two images though they are one file, and so are
     /// `page 0` and `page 1` (a `pdf:image` without `page` is page 1;
     /// XeTeX's pictures say `page 0`).
@@ -119,8 +127,9 @@ impl Images {
         path: &str,
         page: i32,
         pagebox: i32,
+        dict: Option<Dict>,
     ) -> Result<u32, String> {
-        let k = (ident.to_string(), page, pagebox);
+        let k = (ident.to_string(), page, pagebox, dict.clone());
         let page = first_if_0(page);
         // A document carried over from another run (a page checkpoint's,
         // a converged run's, `crate::conv`) holds the images that run
@@ -131,7 +140,7 @@ impl Images {
         // (the key from the file's identity before its bytes are read: a
         // file written in between is then seen as changed at the next
         // check, not kept under the new identity with the old bytes)
-        let key = image_key(path, page, pagebox);
+        let key = image_key(path, page, pagebox, dict.as_ref());
         if let Some(&id) = self.by.get(&k) {
             match self.get(id) {
                 Some(i) if i.key == key => return Ok(id),
@@ -158,7 +167,7 @@ impl Images {
             // xdvipdfmx's page, box and /Rotate (pdf_doc_get_page), not
             // XeTeX's own (pic::pdf_page sizes the box TeX sees)
             let p = pic::dvipdfmx_page(path, page, pagebox)
-                .ok_or_else(|| format!("{path}: cannot read page {page} of the PDF file"))?;
+                .ok_or_else(|| format!("{path}: {NO_PAGE} {page} of the PDF file"))?;
             let [lx, ly, rx, ry] = p.bbox;
             let [a, b, ..] = p.matrix;
             let rotate = if b == -1.0 {
@@ -200,6 +209,7 @@ impl Images {
                 rotate,
                 matrix: p.matrix,
                 attr_bbox: p.attr_bbox,
+                dict,
                 info: Json::Obj(info),
             }
         } else {
@@ -236,6 +246,7 @@ impl Images {
                 rotate: 0,
                 matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
                 attr_bbox: [0.0, 0.0, w, h],
+                dict,
                 info,
             }
         };
@@ -258,7 +269,8 @@ fn first_if_0(page: i32) -> i32 {
 }
 
 /// The display list's key of an image (spec §5.2): it changes when the
-/// file's path or identity, or the selection, changes. The identity is the
+/// file's path or identity, the selection, or the special's dictionary
+/// changes. The identity is the
 /// file's size, modification and status-change times, inode and device: a
 /// file rewritten in place with bytes of the same size and its old
 /// modification time put back (`cp -p`, an archive unpacked over it) has a
@@ -269,7 +281,7 @@ fn first_if_0(page: i32) -> i32 {
 /// status-change time's clock (coarse on Linux), with a load between them,
 /// give the same key. The read journal treats such a racy signature as
 /// proving nothing (`StatSig::racy`); this key has no such rule.
-fn image_key(path: &str, page: i32, pagebox: i32) -> [u8; 32] {
+fn image_key(path: &str, page: i32, pagebox: i32, dict: Option<&Dict>) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(b"display-list-v3 image\0");
     h.update(path.as_bytes());
@@ -288,6 +300,9 @@ fn image_key(path: &str, page: i32, pagebox: i32) -> [u8; 32] {
     }
     h.update(&page.to_le_bytes());
     h.update(&pagebox.to_le_bytes());
+    if let Some(d) = dict {
+        h.update(format!("{d:?}").as_bytes());
+    }
     h.finish()
 }
 
@@ -369,7 +384,7 @@ mod tests {
         };
         write(1);
         let mut imgs = Images::default();
-        let id = imgs.load(path, path, 0, 0).unwrap();
+        let id = imgs.load(path, path, 0, 0, None).unwrap();
         assert_eq!(width(&imgs, id), Some(1));
         let key = imgs.get(id).unwrap().key;
         let before = flashtex_engine::os::file_stat(&std::fs::metadata(&f).unwrap());
@@ -387,7 +402,7 @@ mod tests {
         assert_ne!(before.ctime_ns, after.ctime_ns);
         assert!(!imgs.fresh(), "the rewritten picture's entry is not fresh");
         assert_eq!(
-            imgs.load(path, path, 0, 0).unwrap(),
+            imgs.load(path, path, 0, 0, None).unwrap(),
             id,
             "loaded again under its id"
         );

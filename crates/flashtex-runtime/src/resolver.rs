@@ -60,6 +60,9 @@ pub enum Format {
     /// `header=` files, for xdvipdfmx's PSTricks support
     /// (crates/flashtex-xetex).
     PsHeader,
+    /// `afm` (`AFMFONTS`): the metrics of a Type 1 font XeTeX sets as a
+    /// native font, for its kerns (crates/flashtex-xetex).
+    Afm,
 }
 
 impl Format {
@@ -85,6 +88,7 @@ impl Format {
             Format::Pict => "graphic/figure",
             Format::Cmap => "cmap files",
             Format::PsHeader => "PostScript header",
+            Format::Afm => "afm",
         }
     }
 
@@ -110,6 +114,7 @@ impl Format {
             Format::Pict,
             Format::Cmap,
             Format::PsHeader,
+            Format::Afm,
         ]
     }
 
