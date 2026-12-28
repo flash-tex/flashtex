@@ -119,7 +119,7 @@ final class RenameSymbolTests: XCTestCase {
         XCTAssertEqual(m.documents[1].text, "\\Reals and \\Rn")
         XCTAssertFalse(m.editorNavigation.renameShown)
         XCTAssertEqual(m.editorNavigation.renamesApplied, ["Rename \\R to Reals: 3"])
-        XCTAssertEqual(m.navigationNote, "Rename \\R to Reals: 2 of 2 buffers applied (⌘Z undoes it in each document).")
+        XCTAssertEqual(m.navigationNote, "Rename \\R to Reals: 2 of 2 files changed (⌘Z undoes it in each one).")
     }
 
     func testRenameLabelAcrossDocumentsAndRefusals() async {
@@ -180,7 +180,7 @@ final class RenameSymbolTests: XCTestCase {
         XCTAssertEqual(text("ch3.tex"), "\\chapter{End}\nSee Chapter~\\ref{ch:paging} and \\ref{ch:other}.\n")
         XCTAssertEqual(m.activePath, "ch2.tex", "the edited document stays active")
         XCTAssertTrue(m.activeText.contains("{ch:paging}") && !m.activeText.contains("{ch:pages}"), m.activeText)
-        XCTAssertEqual(m.navigationNote, "Rename ch:pages to ch:paging: 3 of 3 buffers applied (⌘Z undoes it in each document).")
+        XCTAssertEqual(m.navigationNote, "Rename ch:pages to ch:paging: 3 of 3 files changed (⌘Z undoes it in each one).")
     }
 
     /// Plan, change the name, Apply: the earlier name was written. A plan is

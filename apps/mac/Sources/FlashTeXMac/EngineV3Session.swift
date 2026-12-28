@@ -988,7 +988,7 @@ final class EngineV3Session {
         restarts = restarts.filter { $0.timeIntervalSinceNow > -Self.restartWindowSeconds } + [Date()]
         restartsWithoutDone += 1
         guard restarts.count <= 3, restartsWithoutDone <= 3 else {
-            phase = .failed("The preview stopped several times (\(why)). Press ⌘B to start it again.")
+            phase = .failed("The preview stopped repeatedly (\(why)). Press ⌘B to start it again.")
             return
         }
         log("restarting the host: \(why)")

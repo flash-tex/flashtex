@@ -559,7 +559,7 @@ final class AutosaveTests: XCTestCase {
         XCTAssertNotNil(model.files.conflict)
         let review = try XCTUnwrap(model.prepareReload())
         XCTAssertTrue(review.bufferDirty)
-        XCTAssertTrue(review.summary.contains("Unsaved edits to chapter.tex are discarded too (recoverable via File › Restore Unsaved Snapshot… once they are open again)"), review.summary)
+        XCTAssertTrue(review.summary.contains("Unsaved edits to chapter.tex are discarded too; File › Restore Unsaved Snapshot… brings them back once those files are open again"), review.summary)
         XCTAssertTrue(review.summary.contains("Edit › Restore Discarded Text"), review.summary)
         let outcome = await model.confirmReload(review, dirty: .discard)
         XCTAssertEqual(outcome, .opened)

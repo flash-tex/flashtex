@@ -181,7 +181,7 @@ final class NavigationTests: XCTestCase {
         let before = model.selection
         model.goToDiagnostic(forward: true)
         XCTAssertEqual(model.selection, before)
-        XCTAssertEqual(model.navigationNote, "No diagnostic can be selected: 1 error and 1 warning under edited text not underlined until the next compile.")
+        XCTAssertEqual(model.navigationNote, "No problem can be selected: 1 error and 1 warning under edited text not underlined until the next compile.")
     }
 
     @MainActor
@@ -593,7 +593,7 @@ final class NavigationExactnessTests: XCTestCase {
         model.goToDiagnostic(forward: true)
         XCTAssertEqual(model.selection, before2)
         XCTAssertEqual(model.activePath, "main.tex")
-        XCTAssertEqual(model.navigationNote, "No diagnostic can be selected: 1 warning under edited text not underlined until the next compile.")
+        XCTAssertEqual(model.navigationNote, "No problem can be selected: 1 warning under edited text not underlined until the next compile.")
     }
 }
 
