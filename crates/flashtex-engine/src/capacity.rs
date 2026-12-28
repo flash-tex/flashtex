@@ -105,6 +105,13 @@
 //! never settle can converge with a debt in the second compile too, and
 //! its result is shipped.
 //!
+//! **Words pdfTeX leaves unset.** A replay also leaves other words in the
+//! nodes it did not make, and pdfTeX reads some it never set: a line's glue
+//! setting (changes/unsetglue.ch) and a destination's size under a
+//! `\pdfsetmatrix`. A command-line run that reads one after a replay starts
+//! over at its end, the same way ([`note_unset`]). (A host has its own
+//! rules for both: REVALIDATE.md §8.)
+//!
 //! Not covered (the residual the ruling accepts, BOX-MEMO.md K8 and §21): a
 //! document pdfTeX stops on only because the normal path's drift took more
 //! than an eighth of main memory, while the replaying run stays below 7/8.
@@ -186,6 +193,8 @@ thread_local! {
     /// opened from disk counts as one ([`unknown_history`]), which only
     /// errs towards running again.
     static REPLAYS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The run read words pdfTeX leaves unset, after a replay ([`note_unset`]).
+    static UNSET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Replays and recordings are switched off (`set_replays_off`).
     static OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// How many words less room than `hi_mem_min - lo_mem_max` the run's
@@ -215,6 +224,14 @@ pub fn set_mem_debt(d: i32) {
 /// A call was replayed.
 pub(crate) fn note_replay() {
     REPLAYS.with(|r| r.set(r.get() + 1));
+}
+
+/// A command-line run reads words pdfTeX leaves unset: after a replay they
+/// may not be pdfTeX's, so it starts over at its end (module documentation).
+pub(crate) fn note_unset() {
+    if REPLAYS.with(|r| r.get()) > 0 {
+        UNSET.with(|u| u.set(true));
+    }
 }
 
 impl Need {
@@ -250,6 +267,9 @@ pub const NEARLY_RAN_OUT: &str =
 /// within an eighth, counting its history's debt (#2566).
 pub const NEARLY_RAN_OUT_CONVERGED: &str =
     "main memory nearly ran out (less than an eighth left) in a converged compile";
+
+/// Why a command-line run is made again without replays ([`note_unset`]).
+pub const READ_UNSET: &str = "words pdfTeX leaves unset were read after replayed calls";
 
 /// A host's report mode for the rerun: `cold-after-memory` (second
 /// piece) or `cold-after-memory-near` (third).
@@ -410,6 +430,9 @@ impl Globals {
     /// converged ends in the old run's allocator, less what the new run
     /// had taken more by the convergence point.
     pub fn flashtex_cap_run_end(&mut self) {
+        if UNSET.with(|u| u.get()) && !crate::system::is_resident() && rerun_enabled() {
+            rerun_process(READ_UNSET);
+        }
         let room = self.cap_room();
         if i64::from(room) - i64::from(mem_debt()) < i64::from(mem_max / 8) {
             self.cap_mem_full(room > FULL_ROOM);

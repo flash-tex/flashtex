@@ -299,14 +299,18 @@ on packing the line again; when that ratio rounds to 0 it does not, and the line
 Here there is no redo: such lines are too common for a run from the format each time (126 in a
 document made of nearly full lines). The preview sets them without stretch or shrink instead
 (changes/unsetglue.ch, `flashtex_glue_unset`), so they do not depend on the edits before. An export
-and the command line keep pdfTeX's words. **So the preview can differ from the PDF on such a line,
-where pdfTeX itself outputs a leftover.** Counted in from-scratch exports on 12-27 (each equal to
-TeX Live's PDF): one such line in 39 pages of ordinary generated text and one in 2406.11852v2,
-neither visibly different; none in HW1, the 21-242 practice sheet, the circuits exam, 2402.16428v3
-and Infinite Descent; 126 in a document made to provoke them, 7 with a leftover that is not zero,
-1 visibly different.
+and the command line keep pdfTeX's words. A run there that replayed a call before it read any (D9,
+or BOX-MEMO switched on) starts over at its end without replays (`capacity::note_unset`), and so
+does one that read a destination's unset words.
 
-Test: `a_line_whose_glue_pdftex_leaves_unset_does_not_show_a_replay` (tests/boxmemo.rs).
+**So the preview can differ from the PDF on such a line, where pdfTeX itself outputs a leftover.**
+Counted in from-scratch exports on 12-27 (each equal to TeX Live's PDF): one such line in 39 pages
+of ordinary generated text and one in 2406.11852v2, neither visibly different; none in HW1, the
+21-242 practice sheet, the circuits exam, 2402.16428v3 and Infinite Descent; 126 in a document made
+to provoke them, 7 with a leftover that is not zero, 1 visibly different.
+
+Tests (tests/boxmemo.rs): `a_line_whose_glue_pdftex_leaves_unset_does_not_show_a_replay`,
+`a_command_line_run_that_reads_unset_glue_after_a_replay_starts_over`.
 
 ### 8.5 Tests
 

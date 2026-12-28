@@ -2356,18 +2356,11 @@ fn protrusion_around_a_replayed_call_is_the_normal_paths() {
     assert!(stat(&s, "hits") >= 2, "{s}");
 }
 
-/// pdfTeX's `hpack` leaves a line's glue setting unset when font expansion
-/// is on and the line is too wide by so little that the expansion rounds to
-/// 0 (`\tight`): it shows what its node held before, which a replay changes.
-/// The preview sets such a line without stretch or shrink
-/// (changes/unsetglue.ch).
-#[test]
-fn a_line_whose_glue_pdftex_leaves_unset_does_not_show_a_replay() {
-    let Some(tfm) = cmr10() else {
-        common::no_texlive();
-        return;
-    };
-    ENV.with(|e| e.borrow_mut().push(("FLASHTEX_PREVIEW", "1")));
+/// Lines whose glue setting pdfTeX's `hpack` leaves unset (`\tight`: font
+/// expansion is on, and the line is too wide by so little that the expansion
+/// rounds to 0), after calls that can be replayed. Such a line shows what its
+/// node held before, which a replay changes.
+fn lines_with_unset_glue() -> String {
     let mut src = String::from(
         "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
          \\showboxdepth=100 \\showboxbreadth=1000 \\parindent=0pt \\vsize=16000pt\n\
@@ -2386,8 +2379,50 @@ fn a_line_whose_glue_pdftex_leaves_unset_does_not_show_a_replay() {
             100 + 7 * i
         ));
     }
-    let s = check_with("unset-glue", &(src + "\\end\n"), &[("cmr10.tfm", tfm)]);
+    src + "\\end\n"
+}
+
+/// The preview sets such a line without stretch or shrink
+/// (changes/unsetglue.ch).
+#[test]
+fn a_line_whose_glue_pdftex_leaves_unset_does_not_show_a_replay() {
+    let Some(tfm) = cmr10() else {
+        common::no_texlive();
+        return;
+    };
+    ENV.with(|e| e.borrow_mut().push(("FLASHTEX_PREVIEW", "1")));
+    let s = check_with(
+        "unset-glue",
+        &lines_with_unset_glue(),
+        &[("cmr10.tfm", tfm)],
+    );
     assert!(stat(&s, "hits") >= 30, "{s}");
+}
+
+/// The command line leaves it as pdfTeX does, so a run that replayed a call
+/// before one starts over without replays (`capacity::note_unset`).
+#[test]
+fn a_command_line_run_that_reads_unset_glue_after_a_replay_starts_over() {
+    let Some(tfm) = cmr10() else {
+        common::no_texlive();
+        return;
+    };
+    let d = scratch("unset-glue-export");
+    std::fs::write(d.join("cmr10.tfm"), tfm).unwrap();
+    std::fs::write(d.join("t.tex"), lines_with_unset_glue()).unwrap();
+    let run = |mode| run_spans(&d, mode, "measure", "");
+    let off = run("off");
+    let on = run("on");
+    assert!(!off.err.contains("running again"), "{}", off.err);
+    assert!(
+        on.err.contains(flashtex_engine::capacity::READ_UNSET),
+        "{}",
+        on.err
+    );
+    assert!(off.log == on.log, "the run made again is not pdfTeX's");
+    // (the rule is needed: the first run alone shows the replay)
+    ENV.with(|e| e.borrow_mut().push(("FLASHTEX_MEM_RERUN", "0")));
+    assert!(off.log != run("on").log);
 }
 
 /// (lane TESTGAPS2, #1977's loops [5]-[7]) `\measure`'s body reads `\foo`
