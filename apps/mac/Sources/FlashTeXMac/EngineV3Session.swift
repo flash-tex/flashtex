@@ -899,7 +899,7 @@ final class EngineV3Session {
         let s = EngineV3StallBound.describe(EngineV3StallBound.seconds(explicit: explicit))
         log("no output from the host for \(s) while typesetting: stopping it (an endless loop?)")
         stopRunningCompile(statusNote: "stopped · no output for \(s) (an endless loop?) · ⌘B compiles with a \(EngineV3StallBound.describe(EngineV3StallBound.seconds(explicit: true))) limit",
-                           firstError: "TeX did not finish: no output for \(s) (an endless loop?). The compile was stopped; ⌘B compiles again with a \(EngineV3StallBound.describe(EngineV3StallBound.seconds(explicit: true))) limit.")
+                           firstError: "TeX did not finish: no output for \(s) (an endless loop?). The compile was stopped. Compile Again waits up to \(EngineV3StallBound.describe(EngineV3StallBound.seconds(explicit: true))).")
     }
 
     static let userStoppedNote = "stopped · ⌘B to compile again"
