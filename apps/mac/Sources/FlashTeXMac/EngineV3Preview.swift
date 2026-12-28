@@ -80,12 +80,40 @@ struct PreviewBlankState: View {
 
     var body: some View {
         // Pages on screen: nothing else is read, so nothing else redraws this.
-        if !model.chrome.hasResult, let reason = Self.reason(phase: model.engineV3.phase, summary: model.compileSummary) {
+        if DesignMock.on {
+            if model.engineV3.pageCount == 0 {
+                let reason = Self.reason(phase: model.engineV3.phase, summary: model.compileSummary)
+                PreviewSheet(dark: model.darkPreview) { if let reason { sheetMessage(reason) } }
+                    .background(PreviewV3Pane.ground(dark: model.darkPreview))
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("preview.blank")
+            }
+        } else if !model.chrome.hasResult, let reason = Self.reason(phase: model.engineV3.phase, summary: model.compileSummary) {
             message(reason)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .environment(\.colorScheme, model.darkPreview ? .dark : colorScheme) // readable on the dark preview's ground
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("preview.blank")
+        }
+    }
+
+    /// MOCK-UP (DesignMock.swift): the same three messages, written on the sheet.
+    @ViewBuilder private func sheetMessage(_ reason: Reason) -> some View {
+        switch reason {
+        case .engineMissing:
+            PreviewSheetMessage(title: "FlashTeX can\u{2019}t typeset here", detail: EngineV3Session.missingHostMessage) {
+                Button("Download FlashTeX") { openURL(UpdateFeed.latestReleasePage) }.ideDefault()
+            }
+        case .engineStopped(let why):
+            PreviewSheetMessage(title: "The typesetting engine stopped", detail: why) {
+                Button("Try Again") { model.compileCommand() }.ideDefault()
+            }
+        case .failed(let file, let error, let place):
+            PreviewSheetMessage(title: "\(file) has no pages yet",
+                                detail: error ?? "TeX stopped without naming a problem. Its log may say why.") {
+                if let place { Button("Go to \(place)") { model.goToMainError() }.ideDefault() }
+                Button("Open TeX Log") { model.engineV3.showTeXLog() }.ideSecondary()
+            }
         }
     }
 
@@ -165,10 +193,37 @@ private struct PreviewV3Notice: View {
             + (others > 0 ? " Trusting it also covers \(others) other downloaded file\(others == 1 ? "" : "s") in that folder." : "")
     }
 
+    /// MOCK-UP (DesignMock.swift): the same states as one line on the top edge,
+    /// plus the one the box never showed: pages older than the text.
+    @ViewBuilder private func strip(_ session: EngineV3Session, _ wait: Wait?) -> some View {
+        let summary = model.compileSummary
+        switch wait {
+        case .starting(let since):
+            TimelineView(.periodic(from: since, by: 1)) { ctx in
+                let seconds = Int(ctx.date.timeIntervalSince(since))
+                PreviewStateStrip(tone: .waiting, text: "Starting the engine", detail: (session.bundleProgressNote ?? session.environmentNote) + (seconds < 5 ? "" : " \u{00B7} \(seconds) s"))
+            }
+        case .long:
+            PreviewStateStrip(tone: .waiting, text: "Typesetting\u{2026}", detail: nil, action: ("Stop", { session.stopCompile() }))
+        case .stopped(let why):
+            PreviewStateStrip(tone: .stopped, text: "The engine stopped. These pages are the last it made.", detail: why, action: ("Try Again", { model.compileCommand() }))
+        case .ended(let note):
+            PreviewStateStrip(tone: .behind, text: note, detail: nil, action: ("Compile", { model.compileCommand() }))
+        case nil:
+            if summary.state == .failed, summary.hasPages {
+                let place = summary.mainError.flatMap { e in e.line.map { "line \($0)" } }
+                PreviewStateStrip(tone: .behind, text: "These pages are from before an error" + (place.map { " on \($0)" } ?? ""),
+                                  detail: summary.mainError?.message, action: ("Go to Error", { model.goToMainError() }))
+            }
+        }
+    }
+
     var body: some View {
         let session = model.engineV3
         let wait = wait(session)
-        if !session.projectTrusted || wait != nil || model.previewDebugStatus {
+        if DesignMock.on {
+            strip(session, wait)
+        } else if !session.projectTrusted || wait != nil || model.previewDebugStatus {
             VStack(alignment: .leading, spacing: DS.Space.xs) {
                 if !session.projectTrusted {
                     HStack(spacing: DS.Space.m) {

@@ -111,6 +111,11 @@ struct DocumentTab: View {
                         .font(DS.Fonts.secondary).foregroundStyle(style.color)
                     Text(title).font(DS.Fonts.base).lineLimit(1)
                         .foregroundStyle(active ? DS.Colors.textPrimary : DS.Colors.textSecondary)
+                        // MOCK-UP (DesignMock.swift): a file with an error says so on its tab,
+                        // with the editor's own underline.
+                        .underline(DesignMock.on && DesignMock.worst(in: doc.path, of: model.displayedDiagnostics) != nil, pattern: .dash,
+                                   color: DesignMock.worst(in: doc.path, of: model.displayedDiagnostics) == .error
+                                       ? Color(nsColor: DS.Palette.errorMark) : Color(nsColor: DS.Palette.warningMark))
                     if locked != nil {
                         Image(systemName: "lock.fill").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
                     }

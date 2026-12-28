@@ -844,11 +844,16 @@ final class EditorPreferences {
                 let insets = s.contentView.contentInsets
                 return s.contentView.bounds.width - insets.left - insets.right
             } ?? textView.bounds.width
-            container.widthTracksTextView = true
+            // MOCK-UP (DesignMock.swift): lines no longer than a readable
+            // measure, however wide the column; the rest stays empty.
+            let advance = ("0" as NSString).size(withAttributes: [.font: textView.font ?? .monospacedSystemFont(ofSize: 13, weight: .regular)]).width
+            let measure = (DesignMock.measureColumns * advance + 2 * container.lineFragmentPadding).rounded(.up)
+            let capped = DesignMock.on && width - 2 * textView.textContainerInset.width > measure
+            container.widthTracksTextView = !capped
             textView.isHorizontallyResizable = false
             textView.autoresizingMask = [.width]
             if width > 0 {
-                container.containerSize = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
+                container.containerSize = NSSize(width: capped ? measure : width, height: CGFloat.greatestFiniteMagnitude)
                 textView.frame.size.width = width
             }
             scroll?.hasHorizontalScroller = false
