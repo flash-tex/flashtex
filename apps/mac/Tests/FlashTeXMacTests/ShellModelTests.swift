@@ -51,7 +51,7 @@ final class ShellModelTests: XCTestCase {
         model.navigate(to: .init(path: "other.tex", startByte: 0, endByte: 1))
         XCTAssertTrue(model.navigationNote?.contains("No open document") == true)
         model.navigate(to: nil)
-        XCTAssertTrue(model.navigationNote?.contains("no source mapping") == true)
+        XCTAssertTrue(model.navigationNote?.contains("can't tell which source line") == true)
     }
 }
 

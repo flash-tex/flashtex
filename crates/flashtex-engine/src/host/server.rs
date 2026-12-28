@@ -487,7 +487,13 @@ pub fn main(args: Vec<String>) -> i32 {
         .stack_size(512 << 20)
         .spawn(move || {
             crate::sched::engine_thread();
-            super::resident::Engine::new(cfg2, tx2).run(rx)
+            // (a panic there ends the host, not only the thread: the client
+            // would wait for a DONE that never comes, where a host that
+            // ends is started again at once)
+            let run = || super::resident::Engine::new(cfg2, tx2).run(rx);
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err() {
+                std::process::exit(101);
+            }
         });
     if let Err(e) = engine_thread {
         eprintln!("flashtex-host: cannot start the engine thread: {e}");
@@ -1247,11 +1253,7 @@ impl Job {
         let jobname = req
             .str_field("jobname")
             .map(str::to_string)
-            .unwrap_or_else(|| {
-                mp.file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "texput".into())
-            });
+            .unwrap_or_else(|| flashtex_display_list::job::job_name(&root, &main));
         if let Some(p) = req.str_field("external_tools") {
             if super::external::Policy::parse(p).is_none() {
                 return Err(format!("external_tools {p}: off or auto"));

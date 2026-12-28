@@ -579,6 +579,9 @@ pub struct Manifest {
     pub key: String,
     /// The format file's name in the slot (`<key>.fmt`).
     pub fmt_file: String,
+    /// Its content (`persist::file_mark`): a format file that is not what
+    /// was built (cut short, a bad block) is made again, never loaded.
+    pub fmt_mark: String,
     pub engine: String,
     pub resolver: String,
     pub command: Vec<String>,
@@ -586,14 +589,14 @@ pub struct Manifest {
     pub lookups: Vec<Lookup>,
 }
 
-const MANIFEST_MAGIC: &str = "flashtex-format-cache 1";
+const MANIFEST_MAGIC: &str = "flashtex-format-cache 2";
 
 impl Manifest {
     pub fn encode(&self) -> String {
         let mut s = format!("{MANIFEST_MAGIC}\n");
         s += &format!(
-            "key\t{}\nfmt\t{}\nengine\t{}\n",
-            self.key, self.fmt_file, self.engine
+            "key\t{}\nfmt\t{}\nmark\t{}\nengine\t{}\n",
+            self.key, self.fmt_file, self.fmt_mark, self.engine
         );
         s += &format!("resolver\t{}\n", self.resolver);
         for a in &self.command {
@@ -624,6 +627,7 @@ impl Manifest {
         let mut m = Manifest {
             key: String::new(),
             fmt_file: String::new(),
+            fmt_mark: String::new(),
             engine: String::new(),
             resolver: String::new(),
             command: vec![],
@@ -635,6 +639,7 @@ impl Manifest {
             match tag {
                 "key" => m.key = rest.into(),
                 "fmt" => m.fmt_file = rest.into(),
+                "mark" => m.fmt_mark = rest.into(),
                 "engine" => m.engine = rest.into(),
                 "resolver" => m.resolver = rest.into(),
                 "arg" => m.command.push(rest.into()),
@@ -793,6 +798,9 @@ impl FormatCache {
         }
         if !slot.join(&m.fmt_file).is_file() {
             return (Validity::Stale("format file missing".into()), Some(m));
+        }
+        if !crate::persist::file_is(&slot.join(&m.fmt_file), &m.fmt_mark) {
+            return (Validity::Stale("format file damaged".into()), Some(m));
         }
         let mut refresh = false;
         for f in &m.files {
@@ -1080,10 +1088,13 @@ impl FormatCache {
             .open(&fmt_made)
             .and_then(|f| f.sync_all())
             .map_err(|e| io_err("sync", &fmt_made, e))?;
+        let fmt_mark =
+            crate::persist::file_mark(&fmt_made).map_err(|e| io_err("read", &fmt_made, e))?;
         fs::rename(&fmt_made, &dest).map_err(|e| io_err("rename to", &dest, e))?;
         let m = Manifest {
             key,
             fmt_file: fmt_file.clone(),
+            fmt_mark,
             engine: engine.into(),
             resolver: resolver.into(),
             command: command.to_vec(),
@@ -1363,6 +1374,7 @@ mod tests {
         let m = Manifest {
             key: "k".into(),
             fmt_file: "k.fmt".into(),
+            fmt_mark: "0".into(),
             engine: "e".into(),
             resolver: "kpathsea (/x)".into(),
             command: vec!["-ini".into(), "*pdflatex.ini".into()],

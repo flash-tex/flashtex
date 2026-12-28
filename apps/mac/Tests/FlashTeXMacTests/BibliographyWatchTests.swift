@@ -20,7 +20,7 @@ final class BibliographyWatchTests: XCTestCase {
         _ = m.project.implicitClosureDocuments() // what a compile request does
         XCTAssertEqual(m.project.implicitWatchedPaths, ["bib/more.bib", "body.tex", "extra.bib", "refs.bib"],
                        "the open document's and the unopened include's bibliographies, and the include")
-        m.project.armImplicitWatchers()
+        try await armWatchers(m)
         XCTAssertEqual(m.project.implicitWatchedPaths, ["bib/more.bib", "body.tex", "refs.bib"], "(without reading the include: the open documents' declarations)")
     }
 
@@ -43,7 +43,7 @@ final class BibliographyWatchTests: XCTestCase {
         XCTAssertEqual(m.openTex(at: root.appendingPathComponent("main.tex")), .opened)
         m.engineV3Enabled = true // only then a change on disk compiles
         defer { m.engineV3.stop() }
-        m.project.armImplicitWatchers()
+        try await armWatchers(m)
         XCTAssertEqual(m.project.implicitWatchedPaths, ["one.tex", "two.tex"])
         let opened = await m.openAndSwitch("one.tex", role: .opened) { XCTFail($0) }
         XCTAssertTrue(opened)
@@ -54,5 +54,83 @@ final class BibliographyWatchTests: XCTestCase {
         try write("Two more.\n", "two.tex")
         for _ in 0 ..< 100 where m.fileChanges == before { try await Task.sleep(for: .milliseconds(100)) }
         XCTAssertEqual(m.fileChanges, before + 1, "two.tex is not")
+    }
+
+    /// Asks for the watchers and waits until they are set.
+    private func armWatchers(_ m: ShellModel) async throws {
+        m.project.armImplicitWatchers()
+        for _ in 0 ..< 1000 where m.project.findingImplicitFiles { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(m.project.findingImplicitFiles)
+    }
+
+    /// A book of `chapters` unopened files; `compiles`: a change on disk asks for a compile (no engine runs).
+    private func book(chapters: Int, compiles: Bool = false) throws -> (root: URL, model: ShellModel) {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("book-watch-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        for i in 0 ..< chapters { try "Chapter \(i).\n".write(to: root.appendingPathComponent("c\(i).tex"), atomically: true, encoding: .utf8) }
+        let main = root.appendingPathComponent("main.tex")
+        try ("\\documentclass{book}\n\\begin{document}\n" + (0 ..< chapters).map { "\\input{c\($0)}\n" }.joined() + "\\end{document}\n")
+            .write(to: main, atomically: true, encoding: .utf8)
+        let m = ShellModel()
+        XCTAssertEqual(m.openTex(at: main), .opened)
+        guard compiles else { return (root, m) }
+        var env = EnvironmentOverride()
+        env.set("FLASHTEX_V3_CACHE", root.appendingPathComponent("cache").path)
+        env.set("FLASHTEX_HOST", "none")
+        let set = env
+        addTeardownBlock { var env = set; env.restore() }
+        m.engineV3Enabled = true
+        return (root, m)
+    }
+
+    /// Every open, ⌘B and closed tab read and scanned each unopened chapter
+    /// on the main thread. With that reading held up (a slow disk), asking
+    /// for the watchers returns, and a window closed meanwhile watches nothing.
+    func testTheChaptersAreFoundOffTheMainThread() async throws {
+        let (root, m) = try book(chapters: 60)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let disk = DispatchSemaphore(value: 0)
+        ShellChrome.closureQueue.async { disk.wait() }
+        m.project.armImplicitWatchers()
+        XCTAssertEqual(m.project.implicitWatcherCount, 0, "the chapters were read before this returned")
+        disk.signal()
+        for _ in 0 ..< 1000 where m.project.implicitWatcherCount < 60 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(m.project.implicitWatcherCount, 60)
+
+        ShellChrome.closureQueue.async { disk.wait() }
+        m.project.armImplicitWatchers()
+        m.windowClosed()
+        disk.signal()
+        for _ in 0 ..< 1000 where m.project.findingImplicitFiles { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(m.project.implicitWatcherCount, 0, "a closed window watches nothing")
+    }
+
+    /// A chapter written while its watcher was being set is not missed.
+    func testAChapterWrittenBeforeItIsWatchedRecompiles() async throws {
+        let (root, m) = try book(chapters: 2, compiles: true)
+        defer { try? FileManager.default.removeItem(at: root); m.windowClosed() }
+        let disk = DispatchSemaphore(value: 0)
+        ShellChrome.closureQueue.async { disk.wait() }
+        m.project.armImplicitWatchers()
+        try await Task.sleep(for: .milliseconds(20))
+        let before = m.fileChanges
+        try "New.\n".write(to: root.appendingPathComponent("c1.tex"), atomically: true, encoding: .utf8)
+        disk.signal()
+        for _ in 0 ..< 300 where m.fileChanges == before { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(m.fileChanges, before + 1)
+    }
+
+    /// A `git checkout` that changes 60 chapters started 60 compiles, each
+    /// of which read the project's folder again.
+    func testACheckoutOfManyChaptersCompilesOnce() async throws {
+        let (root, m) = try book(chapters: 60, compiles: true)
+        defer { try? FileManager.default.removeItem(at: root); m.windowClosed() }
+        try await armWatchers(m)
+        let before = m.fileChanges
+        for i in 0 ..< 60 { try "Other \(i).\n".write(to: root.appendingPathComponent("c\(i).tex"), atomically: true, encoding: .utf8) }
+        for _ in 0 ..< 300 where m.fileChanges == before { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertGreaterThan(m.fileChanges, before)
+        XCTAssertLessThanOrEqual(m.fileChanges - before, 5, "one compile per changed file")
     }
 }
