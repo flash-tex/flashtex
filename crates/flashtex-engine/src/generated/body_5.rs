@@ -5478,6 +5478,9 @@ impl Globals {
                             if (((m == cal_expand_ratio) && (o == normal)) && (font_stretch > 0i32)) {
                                 {
                                     self.font_expand_ratio = self.divide_scaled(x, font_stretch, 3i32);
+                                    if (self.font_expand_ratio == 0i32) {
+                                        self.flashtex_glue_unset(r);
+                                    }
                                     { __goto_1 = 2; continue 'l_dispatch_1; }
                                 }
                             }
@@ -5536,6 +5539,9 @@ impl Globals {
                             if (((m == cal_expand_ratio) && (o == normal)) && (font_shrink > 0i32)) {
                                 {
                                     self.font_expand_ratio = self.divide_scaled(x, font_shrink, 3i32);
+                                    if (self.font_expand_ratio == 0i32) {
+                                        self.flashtex_glue_unset(r);
+                                    }
                                     { __goto_1 = 2; continue 'l_dispatch_1; }
                                 }
                             }
