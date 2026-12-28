@@ -13379,6 +13379,54 @@ fn a_stretched_font_gone_renames_the_later_fonts_in_the_pdf_only() {
     assert!(hits >= 10, "{hits}: {s}");
 }
 
+/// (BOX-MEMO.md §36) A picture whose line needs a stretched font that nothing
+/// before it made is refused at every key; once an edit has a paragraph
+/// before it make that font, the picture is recorded and put back.
+#[test]
+fn a_picture_refused_for_a_stretched_font_is_recorded_once_there_is_one() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("stretched-font-lacking");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |x: &str, word: &str| {
+        format!(
+            "\\documentclass{{article}}\n\
+             \\newcommand\\W[1]{{\\setbox1\\hbox{{Words to stretch}}\\pdfadjustspacing=2 \
+             \\hsize=1.0#1\\wd1 \\parfillskip=0pt \\tolerance=10000 \\hbadness=10000 \
+             \\noindent Words to stretch\\par}}\n\
+             \\newenvironment{{pic}}{{\\setbox0\\vbox\\bgroup}}{{\\egroup\\leavevmode\\box0 }}\n\
+             \\begin{{document}}\n\\pdffontexpand\\font 50 50 1 autoexpand\n\
+             Some {word}.\n\n{{\\W{x}}}\n\n\
+             \\begin{{pic}}\n\\W3\n\\end{{pic}}\n\\end{{document}}\n"
+        )
+    };
+    let stats = dir.with_extension("bmstats");
+    let _ = std::fs::remove_file(&stats);
+    let mut h = Host::start_env(
+        &e,
+        &dir,
+        &[
+            ("FLASHTEX_BOXMEMO", "on"),
+            ("FLASHTEX_BOXMEMO_NAMES", "none"),
+            ("FLASHTEX_BOXMEMO_SPANS", "pic"),
+            ("FLASHTEX_BOXMEMO_STATS", stats.to_str().unwrap()),
+        ],
+    );
+    let mut word = String::from("w");
+    for x in ["2"; 9].iter().chain(&["3"; 4]) {
+        compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(x, &word))], &word);
+        word.push('o');
+    }
+    drop(h);
+    let s = std::fs::read_to_string(&stats).unwrap();
+    let hits = s.split(" span_hits: ").nth(1).unwrap();
+    let hits: usize = hits.split(',').next().unwrap().parse().unwrap();
+    assert_eq!(hits, 3, "{s}");
+}
+
 /// (lane F-FONTKEY, the note on #2338) `get_expand_font` links an expanded
 /// font into its base font's list, and when `load_expand_font` finds the
 /// font already made for another base font of the same name and size (a

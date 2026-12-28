@@ -1133,6 +1133,10 @@ struct Entry {
     /// stretched fonts there are, the recording does not look at them (§29,
     /// §36).
     stretched: Vec<(i32, [i32; STRETCHED])>,
+    /// The font and ratio of a copy a line needed and did not find, which
+    /// refused the recording: the call is refused while there is none
+    /// (another paragraph may make it before).
+    lacks: Option<(i32, i32)>,
     /// Foreign box registers read for their dimensions or kind, and those
     /// moved into the output (the holes, in order): by `box_key`.
     kb: Vec<(i32, Vec<i32>)>,
@@ -1685,6 +1689,8 @@ struct Rec {
     line_read: bool,
     /// The stretched fonts the call's lines took (`flashtex_bm_stretch`).
     stretch: Vec<i32>,
+    /// `Entry::lacks`.
+    lacks: Option<(i32, i32)>,
     /// The call ran the page builder (`flashtex_bm_build_page`), and
     /// whether contributions waited at the call (`Entry::contrib`).
     built_page: bool,
@@ -2009,6 +2015,8 @@ struct Fruit {
     /// hundreds of thousands of operations first, and a key that differs
     /// in any of them cost that again at every keystroke (§19.23).
     abandoned: Option<u64>,
+    /// ... and what that recording lacked (`Entry::lacks`).
+    lacks: Option<(i32, i32)>,
     /// A block's text at the last offer that found no entry (§24): it is
     /// recorded only once it is offered with the same text again.
     text: Option<u64>,
@@ -5193,15 +5201,23 @@ impl Globals {
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_stretch(&mut self, f: i32, e: i32) {
+        let c = self.bm_stretched_by(f, e);
+        self.bm_with_rec(|r| {
+            if c == k::null_font {
+                r.lacks = Some((f, e));
+            } else if !r.stretch.contains(&c) {
+                r.stretch.push(c);
+            }
+        });
+    }
+
+    /// Font `f`'s copy stretched by `e` (the null font: none is made).
+    fn bm_stretched_by(&self, f: i32, e: i32) -> i32 {
         let mut c = self.pdf_font_elink[f as usize];
         while c != k::null_font && self.pdf_font_expand_ratio[c as usize] != e {
             c = self.pdf_font_elink[c as usize];
         }
-        self.bm_with_rec(|r| {
-            if !r.stretch.contains(&c) {
-                r.stretch.push(c);
-            }
-        });
+        c
     }
 
     /// What stretched font `f` is (`None`: there is none of that number):
@@ -5676,6 +5692,7 @@ impl Globals {
                         .group
                         .is_none_or(|g| g == (self.cur_level, self.cur_group))
                     || !e.contrib.is_none_or(|w| w == contrib_waits)
+                    || (e.lacks).is_some_and(|(f, e)| self.bm_stretched_by(f, e) != k::null_font)
                     || !(e.stretched.iter()).all(|(f, is)| self.bm_stretched_is(*f) == Some(*is))
                 {
                     continue;
@@ -5948,7 +5965,7 @@ impl Globals {
             if self.host.bm.block_offer && !self.bm_block_settled(cs, place) {
                 return;
             }
-            if !Self::bm_span_fruitful(cs, place, hash) {
+            if !self.bm_span_fruitful(cs, place, hash) {
                 return;
             }
         }
@@ -5969,7 +5986,7 @@ impl Globals {
     /// the offer before read (an edit in the picture is over) and not what
     /// its last recording read. This chooses only whether to record; the
     /// normal path runs either way.
-    fn bm_span_fruitful(cs: i32, place: u64, hash: u64) -> bool {
+    fn bm_span_fruitful(&self, cs: i32, place: u64, hash: u64) -> bool {
         ST.with(|s| {
             let mut s = s.borrow_mut();
             let read = hash ^ s.span_lines.map_or(0, |l| l.rotate_left(29) | 1);
@@ -5977,7 +5994,8 @@ impl Globals {
                 s.fruit.clear();
             }
             let f = s.fruit.entry((cs, place)).or_default();
-            if f.abandoned == Some(read) {
+            let made = |(f, e)| self.bm_stretched_by(f, e) != k::null_font;
+            if f.abandoned == Some(read) && !f.lacks.is_some_and(made) {
                 f.seen = Some(read);
                 f.skipped += 1;
                 s.stats.fruitless += 1;
@@ -6125,6 +6143,7 @@ impl Globals {
             reg_pre: HashMap::default(),
             line_read: false,
             stretch: vec![],
+            lacks: None,
             job_read: false,
             names: vec![],
             names_seen: HashSet::new(),
@@ -6260,6 +6279,7 @@ impl Globals {
                     // next key, with nothing the block read changed)
                     if !(block && why == "Page") {
                         f.abandoned = f.seen_recorded;
+                        f.lacks = rec.lacks;
                     }
                 }
                 if block {
@@ -6314,6 +6334,7 @@ impl Globals {
                     group: rec.group_read.then_some(rec.group0),
                     contrib: rec.built_page.then_some(rec.contrib_waits),
                     stretched,
+                    lacks: rec.lacks,
                     fast: Pieces::default(),
                     new_cs: vec![],
                     last_link: None,
@@ -9151,6 +9172,7 @@ impl Globals {
                 group: rec.group_read.then_some(rec.group0),
                 contrib: rec.built_page.then_some(rec.contrib_waits),
                 stretched,
+                lacks: None,
                 fast,
                 new_cs: rec
                     .ops
