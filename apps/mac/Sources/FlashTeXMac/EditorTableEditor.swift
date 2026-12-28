@@ -633,45 +633,68 @@ private struct NewTableForm: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: DS.Space.m) {
-                Text("Insert table").font(.headline)
+                Text("Insert Table").font(.title2.bold())
                 Text("There is no table at the caret: this inserts a new one.")
                     .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
-                Stepper(value: $state.newTable.rows, in: 1...200) { Text("Rows: \(state.newTable.rows)") }
-                    .accessibilityLabel("Rows")
-                    .accessibilityValue("\(state.newTable.rows)")
-                Stepper(value: $state.newTable.columns, in: 1...50) { Text("Columns: \(state.newTable.columns)") }
-                    .accessibilityLabel("Columns")
-                    .accessibilityValue("\(state.newTable.columns)")
-                if state.environments.count > 1 {
-                    Picker("Environment", selection: $state.newTable.environment) {
-                        ForEach(state.environments, id: \.self) { env in
-                            Text(env + (state.missingPackages.contains(env) ? " (adds \\usepackage{\(env)})" : "")).tag(env)
+                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: DS.Space.m, verticalSpacing: DS.Space.m) {
+                    count("Rows", $state.newTable.rows, in: 1...200)
+                    count("Columns", $state.newTable.columns, in: 1...50)
+                    if state.environments.count > 1 {
+                        row("Environment") {
+                            Picker("Environment", selection: $state.newTable.environment) {
+                                ForEach(state.environments, id: \.self) { env in
+                                    Text(env + (state.missingPackages.contains(env) ? " (adds \\usepackage{\(env)})" : "")).tag(env)
+                                }
+                            }
+                            .accessibilityLabel("Environment")
                         }
                     }
-                    .accessibilityLabel("Environment")
-                }
-                if state.newTable.environment != "tabularx" {
-                    Picker("Alignment", selection: $state.newTable.alignment) {
-                        Text("Left").tag(Character("l"))
-                        Text("Center").tag(Character("c"))
-                        Text("Right").tag(Character("r"))
+                    if state.newTable.environment != "tabularx" {
+                        row("Alignment") {
+                            Picker("Alignment", selection: $state.newTable.alignment) {
+                                Text("Left").tag(Character("l"))
+                                Text("Center").tag(Character("c"))
+                                Text("Right").tag(Character("r"))
+                            }
+                            .pickerStyle(.segmented)
+                            .accessibilityLabel("Column alignment")
+                        }
                     }
-                    .pickerStyle(.segmented)
-                    .accessibilityLabel("Column alignment")
-                }
-                Picker("Rules", selection: $state.newTable.rules) {
-                    Text("None").tag(LaTeXTable.RuleStyle?.none)
-                    ForEach(state.ruleStyles, id: \.self) { style in
-                        Text(style == .hline ? "\\hline" : "booktabs" + (state.missingPackages.contains("booktabs") ? " (adds \\usepackage{booktabs})" : ""))
-                            .tag(LaTeXTable.RuleStyle?.some(style))
+                    row("Rules") {
+                        Picker("Rules", selection: $state.newTable.rules) {
+                            Text("None").tag(LaTeXTable.RuleStyle?.none)
+                            ForEach(state.ruleStyles, id: \.self) { style in
+                                Text(style == .hline ? "\\hline" : "booktabs" + (state.missingPackages.contains("booktabs") ? " (adds \\usepackage{booktabs})" : ""))
+                                    .tag(LaTeXTable.RuleStyle?.some(style))
+                            }
+                        }
+                        .accessibilityLabel("Rules")
                     }
                 }
-                .accessibilityLabel("Rules")
             }
             .padding(DS.Space.l)
             Divider()
             TableEditorFooter(state: state, applyTitle: "Insert") { model.applyTableEditor() }
         }
         .frame(width: DS.Layout.sheetWidth)
+    }
+
+    /// A setting under the others, its name at the left as they have it.
+    private func row(_ name: String, @ViewBuilder _ control: () -> some View) -> some View {
+        GridRow {
+            Text(name + ":").gridColumnAlignment(.trailing).accessibilityHidden(true)
+            control().labelsHidden().fixedSize()
+        }
+    }
+
+    private func count(_ name: String, _ value: Binding<Int>, in range: ClosedRange<Int>) -> some View {
+        row(name) {
+            HStack(spacing: DS.Space.s) {
+                Text("\(value.wrappedValue)").monospacedDigit().accessibilityHidden(true)
+                Stepper(name, value: value, in: range)
+                    .accessibilityLabel(name)
+                    .accessibilityValue("\(value.wrappedValue)")
+            }
+        }
     }
 }

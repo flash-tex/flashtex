@@ -564,9 +564,9 @@ struct RenameSymbolSheet: View {
         @Bindable var model = model
         let state = model.editorNavigation
         VStack(alignment: .leading, spacing: DS.Space.m) {
-            Text("Rename \(state.renameSymbol?.displayName ?? "symbol")").font(.headline)
+            Text("Rename \(state.renameSymbol?.displayName ?? "symbol")").font(.title2.bold()).lineLimit(2).truncationMode(.middle)
             HStack {
-                Text(state.renameSymbol.map { if case .command = $0 { return "\\" } else { return "" } } ?? "").font(.body.monospaced()).foregroundStyle(.secondary)
+                if case .command = state.renameSymbol { Text("\\").font(.body.monospaced()).foregroundStyle(DS.Colors.textSecondary) }
                 TextField("New name", text: $model.editorNavigation.renameNewName)
                     .textFieldStyle(.roundedBorder).font(.body.monospaced())
                     .focused($focused)
@@ -621,7 +621,7 @@ struct WrapEnvironmentSheet: View {
     }
 
     var body: some View {
-        WrapNameSheet(title: "Wrap selection in environment", fieldLabel: "Environment name", identifier: Self.identifier,
+        WrapNameSheet(title: "Wrap Selection in Environment", fieldLabel: "Environment name", identifier: Self.identifier,
                       candidates: Self.candidates(used: used),
                       wrap: { model.wrapSelection(inEnvironment: $0) },
                       cancel: { model.editorNavigation.wrapShown = false })
@@ -644,7 +644,7 @@ struct WrapCommandSheet: View {
     }
 
     var body: some View {
-        WrapNameSheet(title: "Wrap selection in command", fieldLabel: "Command name", identifier: Self.identifier,
+        WrapNameSheet(title: "Wrap Selection in Command", fieldLabel: "Command name", identifier: Self.identifier,
                       candidates: candidates,
                       wrap: { model.wrapSelection(inCommand: $0) },
                       cancel: { model.editorNavigation.wrapCommandShown = false })
@@ -670,7 +670,7 @@ struct WrapNameSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Space.m) {
-            Text(title).font(.headline)
+            Text(title).font(.title2.bold())
             TextField(fieldLabel, text: $name)
                 .textFieldStyle(.roundedBorder).font(.body.monospaced())
                 .focused($focused)

@@ -66,6 +66,8 @@ final class EngineV3Session {
     /// Last compile outcome, for the pane's status line.
     private(set) var statusNote = ""
     private(set) var pageCount = 0
+    /// The last compile went through and typeset nothing: the pane says so (PreviewBlankState).
+    private(set) var madeNoPages = false
     private(set) var errorCount = 0
     private(set) var warningCount = 0
     /// Bumped whenever the page list or a page size changes (the view re-lays out).
@@ -2652,6 +2654,7 @@ final class EngineV3Session {
             }
             if status != "cancelled" {
                 let made = j["pages"]?.int.map { Int(min(max($0, 0), Int64(Self.maxPages))) } // (bounded: `setCount`)
+                if madeNoPages != (status == "ok" && made == 0) { madeNoPages.toggle() }
                 // A long list (a book's thousands of warnings, sent again by
                 // every run) is counted off main (`recountOffMain`); the
                 // status line's "recovered" follows its counts.
@@ -3085,6 +3088,7 @@ final class EngineV3Session {
             var message = undefined
                 ? EngineV3DiagPresent.undefinedHeadline(named ?? d.trace.first.flatMap { EngineV3DiagPresent.lastControlWord($0.before) })
                 : EngineV3DiagPresent.headline(code: d.code, message: d.message)
+            if EngineV3DiagPresent.endedEarly(d) { message = "The file ended before \\end{document}" }
             var source: RuntimeV1.SourceRange?
             if let file = d.file.map(rel) {
                 if let line = d.line, let text = text(file), let lineRange = lines.range(file, text, line: line) {
@@ -3434,6 +3438,7 @@ final class EngineV3Session {
     /// indexes, may answer a lookup.
     private func dropPages() {
         pages = [:]; pageSizes = [:]; stale = []; newText = IndexSet(); sentPages = IndexSet(); toolsShowChange = false; forms = [:]; heldForms = [:]; pdfFallback = [:]; pageCount = 0; fallbackCandidates = []
+        if madeNoPages { madeNoPages = false }
         fallbackLoad &+= 1 // a PDF still being read is not this document's
         glyphIndexes.removeAll()
     }
