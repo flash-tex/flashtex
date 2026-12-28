@@ -3,8 +3,9 @@
 //! invoked as `xelatex`, as the pdfTeX host's export runs), the `.aux`
 //! passes, the external tools, and the diagnostics read from the log.
 //!
-//! A run in this process starts from the state where the format is loaded
-//! (`crate::resident`); a child's run is a full, cold run (started ahead as
+//! A run in this process starts from the newest kept state that still
+//! stands: a page's, the document's start or where the format is loaded
+//! (`crate::resident`). A child's run is a full, cold run (started ahead as
 //! a spare, `spare.rs`, when one stands for it). Either way the engine's
 //! display list streams through a socket to the client as pages are
 //! shipped. A run whose `.aux` (or table of contents, list of figures, ...)
@@ -835,8 +836,9 @@ pub fn run_once(
 }
 
 /// Run the engine once for `job` in this process (`inproc`), streaming its
-/// pages to `out` as a child's run would (unless an export). `retention`: how
-/// much of its checkpoints the engine keeps (the connection's mode).
+/// pages to `out` as a child's run would (an export is always a child's,
+/// [`run_once`]). `retention`: how much of its checkpoints the engine keeps
+/// (the connection's mode).
 #[allow(clippy::too_many_arguments)]
 fn run_in_process(
     sh: &super::inproc::Shared,
@@ -961,7 +963,7 @@ fn run_in_process(
     Ok(res)
 }
 
-/// Forward the child's frames to the client: fonts the client holds or
+/// Forward a run's frames to the client: fonts the client holds or
 /// does not take go without their program (spec §5.1); 3.3 items the client
 /// did not accept are left out of the page, which is then incomplete
 /// (spec §11.7).
@@ -1252,8 +1254,7 @@ fn file_line_error(l: &str) -> Option<(String, u32, String)> {
     ))
 }
 
-/// A whole compile: its passes, its pages streamed, then `DONE` (the
-/// caller sends `STARTED`).
+/// How a compile ended (the caller sends its `STARTED` and `DONE`).
 pub struct Outcome {
     pub status: &'static str,
     pub exit_code: Option<i32>,
@@ -1503,8 +1504,8 @@ pub fn compile(
         }
     }
     if !last.cancelled && !job.export && last.exit_code.is_some() {
-        // (the last pass sent every page of the document, the ones before
-        // its restart point from the cache)
+        // (the last pass sent every page of the document that the client
+        // did not hold already)
         held.finish(job.id, last.pages as usize, out);
     }
     // (a settled export's are its last run's: `say`)

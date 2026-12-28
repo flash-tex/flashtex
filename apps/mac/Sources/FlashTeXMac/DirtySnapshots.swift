@@ -20,9 +20,10 @@ import FlashTeXProtocol
 /// - the app quits without saving (`preserveDirtyBuffers`, parent hook).
 ///
 /// Beside it, each file has a running copy (`keepUnsavedText`): what is typed
-/// and not saved right now, because a save failed, autosave is off or the file
-/// changed on disk. It is there for a crash: a save removes it, and opening
-/// the file after one makes it the file's snapshot.
+/// and not saved right now, because a save failed, autosave is off, the file
+/// changed on disk or the typing has not paused. It is there for a crash: a
+/// save removes it, and opening the file after one makes it the file's
+/// snapshot.
 ///
 /// Opening a file (entry or member) whose snapshot still differs from the
 /// disk text offers it (`files.offeredSnapshots`, `captureNote`); the user
@@ -242,14 +243,15 @@ extension ShellModel {
 
     /// At a typing pause: keeps what no save is about to write (autosave is
     /// off, or a change on disk waits for an answer), and drops the running
-    /// copies of documents with nothing unsaved any more.
-    func keepWhatNoSaveWrites() {
+    /// copies of documents with nothing unsaved any more. While the user is
+    /// still `typing`, no save is about to write anything.
+    func keepWhatNoSaveWrites(typing: Bool = false) {
         let autosave = EditorPreferences.shared.autosave
         for doc in documents where project.readOnlyNote(for: doc.path) == nil {
             guard let url = fileURL(of: doc.path) else { continue }
             if !project.isDirty(doc.path) {
                 dirtySnapshots.removeRunning(for: url)
-            } else if !autosave || (doc.path == project.entryPath ? files.conflict : project.saveConflict(for: doc.path)) != nil {
+            } else if typing || !autosave || (doc.path == project.entryPath ? files.conflict : project.saveConflict(for: doc.path)) != nil {
                 keepUnsavedText(doc.text, at: url, reason: "it was not saved")
             }
         }
