@@ -145,7 +145,7 @@ final class ProjectFontsState {
     /// The menu / palette command: opens the sheet on the current table.
     func present() {
         guard model.project.projectRoot != nil else {
-            model.navigationNote = "Save the entry document first (⌘S): the project fonts are written to flashtex.toml next to it."
+            model.navigationNote = "Save the main file first (⌘S): the project fonts are written to flashtex.toml next to it."
             return
         }
         note = nil
@@ -179,7 +179,7 @@ final class ProjectFontsState {
     @discardableResult
     func apply() async -> Outcome {
         guard let root = model.project.projectRoot else {
-            return note(.refused("the entry document is not saved, so there is no project root"))
+            return note(.refused("the main file is not saved yet, so there is no project folder"))
         }
         if selection.isClassDefault, !model.manifest.exists {
             shown = false
@@ -435,7 +435,7 @@ struct FontFamilyPicker: View {
                 .accessibilityLabel("Search \(role.title.lowercased()) font families")
                 .onSubmit { if let first = matches.first { choose(first) } }
             ScrollViewReader { proxy in
-                List(matches, id: \.self, selection: Binding(get: { family ?? Self.classDefault }, set: { if let name = $0 { choose(name) } })) { name in
+                List(matches, id: \.self, selection: Binding(get: { family ?? Self.classDefault }, set: { if let name = $0 { take(name) } })) { name in
                     HStack(spacing: DS.Space.m) {
                         Text(name).font(DS.Fonts.base).lineLimit(1).truncationMode(.middle)
                         Spacer()
@@ -449,6 +449,8 @@ struct FontFamilyPicker: View {
                     .onTapGesture { choose(name) }
                 }
                 .listStyle(.inset)
+                // The arrow keys look through the list: only a click or Return closes it.
+                .onKeyPress(.return) { shown = false; return .handled }
                 .frame(minHeight: 220)
                 .onAppear { proxy.scrollTo(family ?? Self.classDefault, anchor: .center) }
             }
@@ -463,8 +465,10 @@ struct FontFamilyPicker: View {
         .frame(width: 320)
     }
 
+    private func take(_ name: String) { family = name == Self.classDefault ? nil : name }
+
     private func choose(_ name: String) {
-        family = name == Self.classDefault ? nil : name
+        take(name)
         shown = false
     }
 }

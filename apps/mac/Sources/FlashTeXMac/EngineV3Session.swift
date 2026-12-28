@@ -66,6 +66,8 @@ final class EngineV3Session {
     /// Last compile outcome, for the pane's status line.
     private(set) var statusNote = ""
     private(set) var pageCount = 0
+    /// The last compile went through and typeset nothing: the pane says so (PreviewBlankState).
+    private(set) var madeNoPages = false
     private(set) var errorCount = 0
     private(set) var warningCount = 0
     /// Bumped whenever the page list or a page size changes (the view re-lays out).
@@ -74,7 +76,7 @@ final class EngineV3Session {
     private(set) var staleCount = 0
     /// A COMPILE is out and its DONE has not come back.
     private(set) var compiling = false {
-        didSet { if compiling != oldValue { compilingChanged?(compiling) } }
+        didSet { if compiling != oldValue { compilingChanged?(compiling); setHostPriority() } }
     }
     /// Told when `compiling` changes (ProjectWindows: the windows behind
     /// run in the background only while the front one compiles).
@@ -413,6 +415,10 @@ final class EngineV3Session {
     /// what it inserted.
     @ObservationIgnored private var fastAnchors: [String: EngineV3Edits.Anchors] = [:]
     @ObservationIgnored private var fastCheck: [String: (offset: Int, bytes: [UInt8])] = [:]
+    /// Whether the host has every change of the shown document but the one at hand.
+    @ObservationIgnored private var hostStep = EngineV3HostStep()
+    /// The compile that last sent every document whole after a refusal (`resendRefused`).
+    @ObservationIgnored private var resentID = 0
     @ObservationIgnored private var project: EngineV3Mirror?
     /// The project copy the host compiles in (tests).
     var projectCopyRoot: URL? { project?.root }
@@ -523,11 +529,22 @@ final class EngineV3Session {
 
     // MARK: lifecycle
 
-    /// This window is not the frontmost project window: its host runs at
-    /// background priority (`EngineV3HostProcess.background`; ProjectWindows.swift).
+    /// This window is behind one that compiles: its host may run at
+    /// background priority (`hostInBackground`; ProjectWindows.swift).
     var inBackground = false {
-        didSet { if inBackground != oldValue { host?.background = inBackground } }
+        didSet { if inBackground != oldValue { setHostPriority() } }
     }
+
+    /// The host runs at background priority: this window is behind, and
+    /// what the host still does (saves, preparation) nobody waits for. An
+    /// opening or an edit's compile always runs at normal priority, where
+    /// the host itself gives way with the pages out of view (`sched.rs`):
+    /// in the background state a busy Mac holds it off the CPU (at a load
+    /// average of 45, a 41-page deck opened in 36 to 50 s instead of 3).
+    var hostInBackground: Bool { inBackground && settledGeneration == hostGeneration && !compiling && !toolsRunning }
+    /// The host (`hostGeneration`) that finished a compile last.
+    @ObservationIgnored private var settledGeneration = 0
+    private func setHostPriority() { host?.background = hostInBackground }
 
     /// Restoring several windows: this one's host waits until the front
     /// window's first compile is done (`releaseStart`); its stored pages
@@ -663,7 +680,7 @@ final class EngineV3Session {
         guard host.mode != want.mode || host.format != want.format else { return false }
         log("relaunching the host in \(want.mode.rawValue) mode (\(want.source))")
         pendingMode = want
-        stopRunningCompile(statusNote: "restarting the engine in \(want.mode == .unicode ? "Unicode" : "Classic") mode", firstError: nil)
+        stopRunningCompile(statusNote: "starting again in \(want.mode == .unicode ? "Unicode" : "Classic") mode", firstError: nil)
         stalledTexts = nil
         return true
     }
@@ -677,7 +694,7 @@ final class EngineV3Session {
 
     /// What the preview says when the engine's program, which comes inside
     /// the app, is missing; `PreviewBlankState` gives it a download button.
-    static let missingHostMessage = "FlashTeX can\u{2019}t find its typesetting engine. Reinstalling FlashTeX brings it back."
+    static let missingHostMessage = "Part of this copy of FlashTeX is missing. Reinstalling FlashTeX brings it back."
 
     /// How to build that program: for the log, since only a developer's own
     /// build lacks it for want of being built.
@@ -734,7 +751,6 @@ final class EngineV3Session {
                 EngineV3Session.onMain { ref.value?.hostEvent(event, generation: generation) }
             }
             host = h
-            h.background = inBackground // a background window's new host starts in the background
             hostStarts += 1
         } catch {
             phase = .failed("could not start \(exe.lastPathComponent): \(error.localizedDescription)")
@@ -776,7 +792,7 @@ final class EngineV3Session {
         typesettingID = nil; toolsCycleID = nil; unanswered = [:]; explicitID = nil; explicitOnConnect = false
         if compileRunningLong { compileRunningLong = false }
         heldDuringExport = false
-        finishExport(.failure(.failed("the preview engine was stopped")))
+        finishExport(.failure(.failed("the preview was stopped")))
         // A pending page-snapshot save would write after the session (and,
         // in a test, after its cache setting) is gone.
         snapshotSave?.cancel()
@@ -837,12 +853,18 @@ final class EngineV3Session {
     /// engine for good and every later edit queues behind it. pdflatex would
     /// run until killed; the old engine's path had a 10 s bound. Here
     /// (`EngineV3StallBound`): while the host is typesetting a compile (its
-    /// STARTED came, its DONE not yet) and runs no external tool, and sends
-    /// nothing for the bound (30 s after a keystroke, 5 min for ⌘B), the host
-    /// is stopped and started again, the pane says why, and the text that
-    /// looped is not compiled again until an edit or ⌘B. The pane also offers
-    /// Stop Compile while a compile runs long.
+    /// STARTED came, its DONE not yet) and runs no external tool, and works
+    /// for the bound without sending anything (1 min of processor time after
+    /// a keystroke, 5 min for ⌘B), the host is stopped and started again, the
+    /// pane says why, and the text that looped is not compiled again until an
+    /// edit or ⌘B. Processor time, because on a busy Mac, or in a window
+    /// behind (`inBackground`), a healthy opening gets so little of it that
+    /// its first page can take minutes. The pane also offers Stop Compile
+    /// while a compile runs long.
     @ObservationIgnored private var lastHostActivityNs: UInt64 = 0
+    /// The host's processor time when the bound first saw it silent after
+    /// the message at `activityNs`.
+    @ObservationIgnored private var silentSince: (activityNs: UInt64, cpuSeconds: Double)?
     /// Invalidated in `stop()` and deinit (the run loop keeps a repeating timer until then).
     @ObservationIgnored nonisolated(unsafe) private(set) var stallTimer: Timer?
     /// After a stop: the texts that looped. The restarted host's opening
@@ -854,7 +876,9 @@ final class EngineV3Session {
     /// to its `settled`, or until a newer client compile starts (a cycle a
     /// newer compile superseded may never settle), or the host restarts.
     /// Observed: the status bar says the document is still compiling (ShellChrome).
-    private(set) var toolsCycleID: Int?
+    private(set) var toolsCycleID: Int? {
+        didSet { if toolsCycleID != oldValue { setHostPriority() } }
+    }
     /// The newest client compile (not a tools follow-up) whose STARTED came.
     @ObservationIgnored private var newestClientStartedID = 0
     /// Bibtex, biber or makeindex, and the compiles they cause, run (silent phases are normal).
@@ -891,13 +915,29 @@ final class EngineV3Session {
         if compileRunningLong != long { compileRunningLong = long }
         guard connection != nil else { return }
         let explicit = explicitCompileOut
-        guard EngineV3StallBound.shouldStop(typesetting: compiling && typesettingID != nil, toolsRunning: toolsRunning,
-                                            exporting: exportRunning, explicit: explicit,
-                                            silentSeconds: Double(nowNs &- lastHostActivityNs) / 1e9) else { return }
-        let s = EngineV3StallBound.describe(EngineV3StallBound.seconds(explicit: explicit))
-        log("no output from the host for \(s) while typesetting: stopping it (an endless loop?)")
-        stopRunningCompile(statusNote: "stopped · no output for \(s) (an endless loop?) · ⌘B compiles with a \(EngineV3StallBound.describe(EngineV3StallBound.seconds(explicit: true))) limit",
-                           firstError: "TeX did not finish: no output for \(s) (an endless loop?). The compile was stopped; ⌘B compiles again with a \(EngineV3StallBound.describe(EngineV3StallBound.seconds(explicit: true))) limit.")
+        let typesetting = compiling && typesettingID != nil
+        let silent = Double(nowNs &- lastHostActivityNs) / 1e9
+        let worked = typesetting ? workInSilence(silentSeconds: silent) : 0
+        guard EngineV3StallBound.shouldStop(typesetting: typesetting, toolsRunning: toolsRunning, exporting: exportRunning,
+                                            explicit: explicit, workedSeconds: worked, silentSeconds: silent) else { return }
+        let limit = EngineV3StallBound.seconds(explicit: explicit)
+        let why = worked > limit ? "no output in \(EngineV3StallBound.describe(limit)) of work (an endless loop?)"
+            : "no output for \(EngineV3StallBound.describe(EngineV3StallBound.silentLimit(explicit: explicit)))"
+        let next = EngineV3StallBound.describe(EngineV3StallBound.seconds(explicit: true))
+        log("stopping the host while typesetting: \(why); \(Int(worked)) s of processor time, silent for \(Int(silent)) s")
+        stopRunningCompile(statusNote: "stopped · \(why) · ⌘B compiles with a \(next) limit",
+                           firstError: "TeX did not finish: \(why). The compile was stopped; ⌘B compiles again with a \(next) limit.")
+    }
+
+    /// The processor time the host has used since its last message, read by
+    /// each check: at most a check's interval too little. The wall-clock time
+    /// where the system does not say.
+    private func workInSilence(silentSeconds: Double) -> Double {
+        guard let cpu = host?.cpuSeconds else { return silentSeconds }
+        // (less than before: another host, or its engine's process ended)
+        if let from = silentSince, from.activityNs == lastHostActivityNs, cpu >= from.cpuSeconds { return cpu - from.cpuSeconds }
+        silentSince = (lastHostActivityNs, cpu)
+        return 0
     }
 
     static let userStoppedNote = "stopped · ⌘B to compile again"
@@ -978,7 +1018,7 @@ final class EngineV3Session {
     private func restart(_ why: String) {
         heldDuringExport = false // the restart sends every document again
         typesettingID = nil; if toolsCycleID != nil { toolsCycleID = nil }; unanswered = [:]; newestClientStartedID = 0 // the stall bound's view of the old host
-        finishExport(.failure(.failed("the preview engine stopped (\(why))")))
+        finishExport(.failure(.failed("the preview stopped (\(why))")))
         connection = nil
         host?.terminate()
         host = nil
@@ -986,7 +1026,7 @@ final class EngineV3Session {
         restarts = restarts.filter { $0.timeIntervalSinceNow > -Self.restartWindowSeconds } + [Date()]
         restartsWithoutDone += 1
         guard restarts.count <= 3, restartsWithoutDone <= 3 else {
-            phase = .failed("The preview engine stopped repeatedly (\(why)). Compile (⌘B) to restart it.")
+            phase = .failed("The preview stopped repeatedly (\(why)). Press ⌘B to start it again.")
             return
         }
         log("restarting the host: \(why)")
@@ -1035,7 +1075,7 @@ final class EngineV3Session {
             log("host \(pid) exited with status \(status)")
             guard pid == host?.pid else { return } // an earlier host, already replaced
             if case .failed = phase { host = nil; connection = nil; return }
-            restart("the host exited with status \(status)")
+            restart("its typesetting program quit, status \(status)")
         }
     }
 
@@ -1103,7 +1143,7 @@ final class EngineV3Session {
     private func closed(_ err: DL3Error?, connection c: DL3Connection) {
         guard c === connection else { return }
         log("connection closed\(err.map { ": \($0)" } ?? "")")
-        restart("the connection closed\(err.map { ": \($0)" } ?? "")")
+        restart("it lost its connection\(err.map { ": \($0)" } ?? "")")
     }
 
     // MARK: edits → COMPILE
@@ -1178,8 +1218,15 @@ final class EngineV3Session {
         problemHold.lastEditNs = MonotonicClock.nowNs()
         // A change of this editor's text the fast path does not send leaves
         // its anchors stale.
+        let r = storage.editedRange, delta = storage.changeInLength
         var sent = false
-        defer { if !sent { fastAnchors = [:] } }
+        defer {
+            if !sent {
+                fastAnchors = [:]
+                hostStep.missed(r, delta: delta, marked: tv.hasMarkedText(), whole: r.location == 0 && r.length == storage.length)
+            }
+        }
+        guard hostStep.allows(r, delta: delta) else { return }
         guard phase == .ready, connection != nil, let model, model.engineV3Enabled, model.autoCompile, !exportRunning,
               !tv.hasMarkedText() else { return }
         // Live Share: the fast path never sends to a host whose confinement
@@ -1188,9 +1235,10 @@ final class EngineV3Session {
         guard fastPathAllowed(model: model) else { return }
         let typing = nextKeystrokeNs != nil || NSApp.currentEvent?.type == .keyDown
         let path = model.activePath
+        // A key can arrive between a tab switch and the editor showing the new tab.
+        if let shown = (tv.delegate as? SourceEditorView.Coordinator)?.lastDocumentID, shown != model.editorDocumentIdentity { return }
         guard typing, let base = hostBytes[path], sentTexts[path] != nil || fastPending.contains(path) else { return }
         guard let project, project.exists, recreatingCopy !== project else { return } // the slow path re-creates it
-        let r = storage.editedRange, delta = storage.changeInLength
         let oldLength = r.length - delta
         guard r.location != NSNotFound, r.length <= 4096, oldLength >= 0, oldLength <= 4096 else { return }
         let now = MonotonicClock.nowNs()
@@ -1198,8 +1246,10 @@ final class EngineV3Session {
         let insert = text.substring(with: r)
         let (prefix, delete, total, anchors) = EngineV3Edits.fastSplice(text: text, edited: r, delta: delta, base: base,
                                                                         anchors: fastAnchors[path])
-        guard delete >= 0, prefix + delete <= base else { return }
+        guard delete >= 0, prefix + delete <= base,
+              hostStep.agrees(held: fastPending.contains(path) ? nil : sentTexts[path], prefix: prefix, units: oldLength, delete: delete) else { return }
         sent = true
+        hostStep.sent(shown: true)
         fastAnchors = [path: anchors]
         // What the slow path checks the model's text against (bytes, not a
         // count: a wrong offset with the right total would go unseen).
@@ -1399,6 +1449,7 @@ final class EngineV3Session {
     func textChanged(model: ShellModel, activeText: String? = nil, keystrokeNs: UInt64? = nil) {
         if let activeText {
             caretModelTextChanged(model: model, text: activeText)
+            hostStep.modelChanged(outside: caretEditorOutOfStep)
             problemHold.lastEditNs = MonotonicClock.nowNs()
         }
         guard phase == .ready, connection != nil else { return }
@@ -1417,8 +1468,9 @@ final class EngineV3Session {
         }
         if let activeText, fastPending.contains(path) {
             fastPending.remove(path)
-            if activeText.utf8.count == hostBytes[path], Self.fastCheckHolds(fastCheck[path], activeText) {
+            if !hostStep.behind, activeText.utf8.count == hostBytes[path], Self.fastCheckHolds(fastCheck[path], activeText) {
                 sentTexts[path] = activeText
+                hostStep.sent(shown: true)
                 // The fast path's compiles (and any sent since) read this text.
                 if let id = fastSentID[path] {
                     for k in compiledTexts.keys where k >= id { compiledTexts[k]?[path] = activeText }
@@ -1971,10 +2023,11 @@ final class EngineV3Session {
             Self.sendQueue.async { for path in closed { project.relink(path) } }
         }
         var req = request(model: model)
+        hostStep.sent(shown: activeText != nil && !caretEditorOutOfStep)
         for doc in docs {
             if fastPending.contains(doc.path) { continue } // the fast path holds it; the model's copy is behind
             if let old = sentTexts[doc.path] {
-                if old == doc.text { continue }
+                if old.sameBytes(as: doc.text) { continue } // (`==` takes a letter composed differently for the same)
                 var a = old, b = doc.text
                 a.makeContiguousUTF8(); b.makeContiguousUTF8()
                 let edit: DL3CompileRequest.Edit? = a.utf8.withContiguousStorageIfAvailable { ab in
@@ -1991,12 +2044,10 @@ final class EngineV3Session {
                 // before it applies buffers), and the buffer says so again.
                 // Written on the send queue, before the COMPILE (a 4 MB file is
                 // milliseconds of main thread).
-                let dst = project.root.appendingPathComponent(doc.path), text = doc.text
+                let path = doc.path, text = doc.text
                 Self.sendQueue.async {
                     EngineV3Session.sendThreads.note(.file)
-                    try? FileManager.default.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    if (try? FileManager.default.destinationOfSymbolicLink(atPath: dst.path)) != nil { try? FileManager.default.removeItem(at: dst) }
-                    try? Data(text.utf8).write(to: dst)
+                    project.hold(path, text: text)
                 }
                 req.buffers.append((doc.path, doc.text))
             }
@@ -2052,11 +2103,11 @@ final class EngineV3Session {
     func exportRefusal() -> String? {
         switch phase {
         case .ready: break
-        case .starting: return "The engine-v3 preview is still starting; export once its first compile is done."
-        case .failed(let why): return "The engine-v3 preview stopped (\(why)). Compile (⌘B) to restart it, then export."
-        case .idle: return "The engine-v3 preview is not running."
+        case .starting: return "The preview is still starting. Export once the first compile is done."
+        case .failed(let why): return "The preview stopped (\(why)). Press ⌘B to compile, then export."
+        case .idle: return "The preview isn't running."
         }
-        if connection == nil { return "The engine-v3 preview is reconnecting; try again in a moment." }
+        if connection == nil { return "The preview is reconnecting. Try again in a moment." }
         if exportStage != nil { return "An export is already running." }
         if pageCount == 0 { return "Nothing to export: the last compile produced no pages." }
         return nil
@@ -2098,7 +2149,7 @@ final class EngineV3Session {
     }
 
     private func sendExport(model: ShellModel) {
-        guard let connection, project != nil else { finishExport(.failure(.failed("the preview engine is not connected"))); return }
+        guard let connection, project != nil else { finishExport(.failure(.failed("the preview is not connected"))); return }
         var req = request(model: model)
         req.export = true
         req.haltOnError = false // the exported PDF is nonstopmode's, as pdflatex writes it
@@ -2135,7 +2186,7 @@ final class EngineV3Session {
                 if let data, !data.isEmpty {
                     self.finishExport(.success(data))
                 } else {
-                    self.finishExport(.failure(.failed("the engine wrote no PDF (status \(status))\(self.firstError.map { ": " + $0 } ?? "")")))
+                    self.finishExport(.failure(.failed("TeX wrote no PDF (status \(status))\(self.firstError.map { ": " + $0 } ?? "")")))
                 }
                 // The exported PDF holds the preview's pages (it runs in a copy of the
                 // output directory, `<out>.export`, #2700): pages drawn from a PDF can
@@ -2630,6 +2681,7 @@ final class EngineV3Session {
             }
             if status != "cancelled" {
                 let made = j["pages"]?.int.map { Int(min(max($0, 0), Int64(Self.maxPages))) } // (bounded: `setCount`)
+                if madeNoPages != (status == "ok" && made == 0) { madeNoPages.toggle() }
                 // A long list (a book's thousands of warnings, sent again by
                 // every run) is counted off main (`recountOffMain`); the
                 // status line's "recovered" follows its counts.
@@ -2732,7 +2784,7 @@ final class EngineV3Session {
             if compileID >= lastSentID, compiling { compiling = false; compileRunningLong = false }
             if let t = typesettingID, compileID >= t { typesettingID = nil }
             for k in unanswered.keys where k <= compileID { unanswered[k] = nil }
-            if status != "cancelled" { lastDoneID = max(lastDoneID, compileID); contentStamp &+= 1; scheduleCaretMark() }
+            if status != "cancelled" { settledGeneration = hostGeneration; setHostPriority(); lastDoneID = max(lastDoneID, compileID); contentStamp &+= 1; scheduleCaretMark() }
             restartsWithoutDone = 0 // this host finishes compiles
             maybeSendExport()
         case .progress:
@@ -2749,14 +2801,24 @@ final class EngineV3Session {
             if case .running(let id) = exportStage, j["id"]?.int.map(Int.init) == id {
                 // Refused before it started (no STARTED, so no DONE): nothing
                 // of it is on the socket, the held compiles go now.
-                finishExport(.failure(.failed(j["message"]?.string ?? "the host refused the export")))
+                finishExport(.failure(.failed(j["message"]?.string ?? "the export was refused")))
                 sendHeld()
                 return
             }
             statusNote = "error: \(j["code"]?.string ?? "?") \(j["message"]?.string ?? "")"
             log(statusNote)
-            if let project, !project.exists, let model { compile(model: model, reason: "recover") }
+            if let project, !project.exists, let model { compile(model: model, reason: "recover") } else { resendRefused(j) }
         }
+    }
+
+    /// The host could not take a compile's changes (an edit past the end of
+    /// its text, a full disk): its texts are no longer what was sent, so
+    /// every document goes out whole, once until another compile is refused.
+    private func resendRefused(_ j: DL3JSON) {
+        guard ["request", "files"].contains(j["code"]?.string ?? ""), let id = j["id"]?.int.map(Int.init), id > resentID, let model else { return }
+        sentTexts = [:]; hostBytes = [:]; fastPending = []; fastAnchors = [:]; fastCheck = [:]
+        resentID = nextID
+        compile(model: model, reason: "recover")
     }
 
     // MARK: instant reopen
@@ -3063,6 +3125,7 @@ final class EngineV3Session {
             var message = undefined
                 ? EngineV3DiagPresent.undefinedHeadline(named ?? d.trace.first.flatMap { EngineV3DiagPresent.lastControlWord($0.before) })
                 : EngineV3DiagPresent.headline(code: d.code, message: d.message)
+            if EngineV3DiagPresent.endedEarly(d) { message = "The file ended before \\end{document}" }
             var source: RuntimeV1.SourceRange?
             if let file = d.file.map(rel) {
                 if let line = d.line, let text = text(file), let lineRange = lines.range(file, text, line: line) {
@@ -3412,6 +3475,7 @@ final class EngineV3Session {
     /// indexes, may answer a lookup.
     private func dropPages() {
         pages = [:]; pageSizes = [:]; stale = []; newText = IndexSet(); sentPages = IndexSet(); toolsShowChange = false; forms = [:]; heldForms = [:]; pdfFallback = [:]; pageCount = 0; fallbackCandidates = []
+        if madeNoPages { madeNoPages = false }
         fallbackLoad &+= 1 // a PDF still being read is not this document's
         glyphIndexes.removeAll()
     }
@@ -3915,10 +3979,16 @@ enum EngineV3Edits {
     /// UTF-8 length of `range` of `s` (Core Foundation's converter, no copy).
     static func utf8Count(_ s: NSString, _ range: NSRange) -> Int {
         guard range.length > 0 else { return 0 }
-        var used: CFIndex = 0
-        CFStringGetBytes(s as CFString, CFRange(location: range.location, length: range.length),
-                         CFStringBuiltInEncodings.UTF8.rawValue, 0, false, nil, 0, &used)
-        return used
+        var at = range.location, total = 0
+        while at < NSMaxRange(range) {
+            var used: CFIndex = 0
+            at += CFStringGetBytes(s as CFString, CFRange(location: at, length: NSMaxRange(range) - at),
+                                   CFStringBuiltInEncodings.UTF8.rawValue, 0, false, nil, 0, &used)
+            total += used
+            // It stops at half a surrogate pair, which becomes U+FFFD in the text sent.
+            if at < NSMaxRange(range) { at += 1; total += 3 }
+        }
+        return total
     }
 
     /// Where the fast path last measured a document (lane LIVE-30MS): points
@@ -4404,11 +4474,32 @@ final class EngineV3Mirror: @unchecked Sendable { // only `let`s; its walks touc
         let fm = FileManager.default
         let src = source.appendingPathComponent(relativePath).standardizedFileURL
         guard src.path.hasPrefix(source.standardizedFileURL.path + "/"), fm.fileExists(atPath: src.path) else { return }
-        let dst = root.appendingPathComponent(relativePath)
+        let dst = place(relativePath)
         if (try? fm.destinationOfSymbolicLink(atPath: dst.path)) != nil { return }
         try? fm.removeItem(at: dst)
-        try? fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? fm.createSymbolicLink(at: dst, withDestinationURL: src)
+    }
+
+    /// Writes the editor's text of an open document into the copy.
+    func hold(_ relativePath: String, text: String) {
+        let dst = place(relativePath)
+        if (try? FileManager.default.destinationOfSymbolicLink(atPath: dst.path)) != nil { try? FileManager.default.removeItem(at: dst) }
+        try? Data(text.utf8).write(to: dst)
+    }
+
+    /// Where the project's `relativePath` is in the copy, its folders made. A
+    /// link among them is removed: it led to a folder that was a link in the
+    /// project too, and is a real one now, so what is written or removed here
+    /// would be the user's own file.
+    private func place(_ relativePath: String) -> URL {
+        let fm = FileManager.default
+        var folder = root
+        for name in relativePath.split(separator: "/").dropLast() {
+            folder.appendPathComponent(String(name), isDirectory: false)
+            if (try? fm.destinationOfSymbolicLink(atPath: folder.path)) != nil { try? fm.removeItem(at: folder) }
+        }
+        try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        return root.appendingPathComponent(relativePath)
     }
 
     func link(_ relativePath: String) {
@@ -4582,6 +4673,7 @@ final class EngineV3Mirror: @unchecked Sendable { // only `let`s; its walks touc
             let rel = String(path.dropFirst(prefix.count))
             let dst = root.appendingPathComponent(rel)
             if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+                if (try? fm.destinationOfSymbolicLink(atPath: dst.path)) != nil { try? fm.removeItem(at: dst) } // it was a link (`place`)
                 try? fm.createDirectory(at: dst, withIntermediateDirectories: true)
                 // The output folder gets the folder too, as latexmk makes it:
                 // `\include{chapters/03}` writes `chapters/03.aux` there, and
@@ -4616,18 +4708,26 @@ enum EngineV3StallBound {
     /// explicit one is then ten times it.
     static var override: Double? { ProcessInfo.processInfo.environment["FLASHTEX_V3_STALL_S"].flatMap(Double.init).map { max($0, 0.5) } }
 
-    /// 30 s after a keystroke's compile; 5 min for ⌘B.
+    /// Processor time without a message: 1 min after a keystroke's compile
+    /// (a whole pass of a 592-page book that makes no page is some 20 s of
+    /// it on an M5 Pro), 5 min for ⌘B.
     static func seconds(explicit: Bool) -> Double {
-        let automatic = override ?? 30
+        let automatic = override ?? 60
         return explicit ? (override.map { $0 * 10 } ?? 300) : automatic
     }
+
+    /// Wall-clock time without a message, for a host that waits for
+    /// something that never comes: far longer (20 min; 30 min for ⌘B), as a
+    /// host that is only short of processor time looks the same.
+    static func silentLimit(explicit: Bool) -> Double { min(seconds(explicit: explicit) * 20, 1800) }
 
     /// Stop only while the host is typesetting a compile (STARTED, no DONE),
     /// runs no external tool (bibtex, biber and makeindex and their
     /// compiles have long silent phases), is not exporting (its own bound),
-    /// and has sent nothing for the bound.
-    static func shouldStop(typesetting: Bool, toolsRunning: Bool, exporting: Bool, explicit: Bool, silentSeconds: Double) -> Bool {
-        typesetting && !toolsRunning && !exporting && silentSeconds > seconds(explicit: explicit)
+    /// and has sent nothing for one of the two limits.
+    static func shouldStop(typesetting: Bool, toolsRunning: Bool, exporting: Bool, explicit: Bool, workedSeconds: Double, silentSeconds: Double) -> Bool {
+        typesetting && !toolsRunning && !exporting
+            && (workedSeconds > seconds(explicit: explicit) || silentSeconds > silentLimit(explicit: explicit))
     }
 
     static func describe(_ s: Double) -> String {

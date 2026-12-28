@@ -275,7 +275,7 @@ final class EngineV3AppParityTests: XCTestCase {
         XCTAssertEqual(conflict.ours, chosen.expectedDiskSHA256)
         XCTAssertEqual(conflict.theirs, after.sha256)
         XCTAssertEqual(report.state, .failed(reason: conflict.exportSummary))
-        XCTAssertTrue(conflict.exportSummary.contains("the existing file is kept"), conflict.exportSummary)
+        XCTAssertTrue(conflict.exportSummary.contains("Nothing there was replaced"), conflict.exportSummary)
         XCTAssertEqual(model.captureNote, conflict.exportSummary)
         XCTAssertFalse(model.engineV3.exporting, "the engine was never asked for the PDF")
         XCTAssertEqual(Snapshot(out), after, "the newer file on disk is kept")
@@ -290,7 +290,7 @@ final class EngineV3AppParityTests: XCTestCase {
         }
         XCTAssertNil(r2.conflict)
         guard case .failed(let why) = r2.state else { return XCTFail("\(r2.state)") }
-        XCTAssertTrue(why.contains("engine-v3 preview"), why)
+        XCTAssertTrue(why.contains("The preview"), why)
         XCTAssertEqual(Snapshot(same), planted)
         XCTAssertEqual(leftoverTemps(), [])
 

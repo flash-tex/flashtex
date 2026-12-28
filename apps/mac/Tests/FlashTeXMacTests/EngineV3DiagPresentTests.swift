@@ -94,6 +94,10 @@ final class EngineV3DiagPresentTests: XCTestCase {
         XCTAssertEqual(r[0].message, "File `nosuchpackage.sty' not found")
         XCTAssertTrue(r[0].notes?.contains(EngineV3Explain.explanation(code: "tex/emergency-stop", message: "")!) ?? false)
 
+        // Alone, a stop at the file's end says what is missing.
+        let early = try diag(#""severity":"error","code":"tex/emergency-stop","origin":"tex","message":"Emergency stop.","fatal":true,"help":["*** (job aborted, no legal \\end found)"]"#)
+        XCTAssertEqual(rows([early, fatal], texts).map(\.message), ["The file ended before \\end{document}"])
+
         let ref = try diag(#""severity":"warning","code":"latex/undefined-reference","origin":"latex","message":"LaTeX Warning: Reference `a' on page 1 undefined on input line 6.","file":"/tmp/copy/src/main.tex","line":6"#)
         let sum = try diag(#""severity":"warning","code":"latex/there-were-undefined-references","origin":"latex","message":"LaTeX Warning: There were undefined references.","file":"/tmp/copy/src/main.tex","line":7"#)
         let tok = try diag(#""severity":"warning","code":"package/hyperref/token-not-allowed-in-a-pdf-string-unicode-removing","origin":"package","message":"Package hyperref Warning: Token not allowed in a PDF string (Unicode): removing `math shift' on input line 6.","file":"/tmp/copy/src/main.tex","line":6,"col":4"#)

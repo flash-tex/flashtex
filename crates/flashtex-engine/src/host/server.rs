@@ -14,7 +14,8 @@
 //! again from the host's cache (the default, as in 3.0), always in page
 //! order. `PAGES` messages say which of the client's pages are current and
 //! which are stale while the rest is re-typeset; diagnostics come from the
-//! engine's terminal; `DONE` ends each compile.
+//! engine's terminal and, for a `diag-v1` client, from its notes
+//! (`crate::diag`); `DONE` ends each compile.
 //!
 //! With `"external_tools": "auto"` (a trusted project; protocol 3.2) or
 //! `--external-tools auto`, the host also runs bibtex, biber and makeindex
@@ -145,7 +146,8 @@ pub(crate) struct Conn {
     pub out: Out,
     /// COMPILE requests sent to the engine thread and not yet taken: when
     /// one is waiting, the running compile's later output is not sent (the
-    /// newer compile sends what is current then).
+    /// newer compile sends what is current then), but for the page typed on
+    /// (`incr::Session::awaiting`).
     pub queued: AtomicU64,
     /// `ATTEND`s read: a newer one stops what the one before prepares.
     pub attends: AtomicU64,
@@ -154,6 +156,8 @@ pub(crate) struct Conn {
     /// Where the last COMPILE read edits, for the preparation it may wait
     /// for (`Session::attend_for`): none if it edits more than one place.
     pub typed: Mutex<Option<crate::incr::Place>>,
+    /// The last `ATTEND`'s place.
+    attended: Mutex<Option<crate::incr::Place>>,
     /// Compile ids the client cancelled.
     pub cancelled: Mutex<HashSet<i64>>,
     /// The client's protocol minor version (from its HELLO).
@@ -594,10 +598,11 @@ pub fn main(args: Vec<String>) -> i32 {
 
 /// Start-up (DESIGN.md 4.4): which TeX Live (or bundle) the engine will
 /// read, and each format made ready, so that the first compile does not pay
-/// for building it (about 4 s; a validated cache hit is milliseconds). The
-/// format is readied by the engine itself, loading it exactly as a compile
-/// will (`system.rs` `find_format`: `FLASHTEX_FORMATS`, else the format
-/// cache, `formats::ensure_format`), so both use the same cache entry.
+/// for building it (about 4 s; a validated cache hit is milliseconds). A
+/// format that a compile takes from the format cache is found or built there
+/// in this process (`ready_in_process`); any other is loaded by an engine
+/// process, as a compile will load it (`system.rs` `find_format`). Both use
+/// the entry the compile uses.
 fn prepare(engine: &Path, formats: &[String]) -> Json {
     #[cfg(feature = "kpathsea")]
     let texlive = crate::resolver::discover_texlive()
@@ -1003,6 +1008,7 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>, once: bool) {
         attends: AtomicU64::new(0),
         gone: AtomicBool::new(false),
         typed: Mutex::new(None),
+        attended: Mutex::new(None),
         cancelled: Mutex::new(HashSet::new()),
         minor,
         diag,
@@ -1062,7 +1068,10 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>, once: bool) {
                     // A compile already queued or running for this
                     // connection is superseded: `queued` tells it so.
                     crate::sched::key_waits();
-                    *conn.typed.lock().unwrap_or_else(|p| p.into_inner()) = edited_place(&req);
+                    let attended = conn.attended.lock().unwrap_or_else(|p| p.into_inner());
+                    *conn.typed.lock().unwrap_or_else(|p| p.into_inner()) =
+                        edited_place(&req).or_else(|| buffer_place(&req, attended.as_ref()));
+                    drop(attended);
                     conn.queued.fetch_add(1, Ordering::SeqCst);
                     // (a running compile looks at once: `checkpoint::PREEMPT_HINT`)
                     crate::checkpoint::hint_preempt();
@@ -1114,6 +1123,7 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>, once: bool) {
             kind::ATTEND => {
                 // (a malformed one asks for nothing: it has no reply)
                 if let Some(place) = j.as_ref().and_then(attended_place) {
+                    *conn.attended.lock().unwrap_or_else(|p| p.into_inner()) = Some(place.clone());
                     let n = conn.attends.fetch_add(1, Ordering::SeqCst) + 1;
                     // (it stops the preparation for the place before it)
                     crate::checkpoint::hint_preempt();
@@ -1162,6 +1172,21 @@ fn edited_place(req: &Json) -> Option<crate::incr::Place> {
         (None, Some([e])) => attended_place(e),
         _ => None,
     }
+}
+
+/// Where a `COMPILE` with one whole buffer changes the text: at the caret,
+/// when the last `ATTEND` put it in that file. The first key in a file the
+/// client had not sent comes so, and names no place itself.
+fn buffer_place(req: &Json, attended: Option<&crate::incr::Place>) -> Option<crate::incr::Place> {
+    let some = |k| req.get(k).and_then(Json::as_array).unwrap_or(&[]);
+    let ([b], [], Some(crate::incr::Place::Caret { path, .. })) =
+        (some("buffers"), some("edits"), attended)
+    else {
+        return None;
+    };
+    crate::lineshift::same_path(path, b.str_field("path")?)
+        .then(|| attended.cloned())
+        .flatten()
 }
 
 /// A `COMPILE`'s job: what pdflatex's command line is made of (§6.3).
@@ -1313,8 +1338,10 @@ impl Job {
             // `\pdffilesize`) would put the chapter's content in S₀'s key,
             // and every keystroke in the focused chapter would be a cold
             // run from the format; after the `.aux` point it is a read of
-            // the body (of the whole chapter: its size, #1724), and an edit
-            // in the chapter restarts at S₀.
+            // the body (of the whole chapter: its size, #1724). An edit in the
+            // chapter restarts before that read, and goes on near the edit
+            // once the read is seen to have left nothing behind
+            // (`crate::revalidate`).
             // LaTeX's `\input` without a brace is the primitive (`\@@input`),
             // so the main file is read exactly as a bare first line reads it.
             Some(list) => format!(
@@ -1830,11 +1857,8 @@ fn start_export(
             ),
             (
                 "pdf".to_string(),
-                if pdf.is_file() {
-                    js(pdf.display().to_string())
-                } else {
-                    Json::Null
-                },
+                super::export_stage::whole_pdf(pdf)
+                    .map_or(Json::Null, |p| js(p.display().to_string())),
             ),
             (
                 "log".to_string(),
@@ -1995,8 +2019,9 @@ mod job_tests {
         Json::Obj(kv)
     }
 
-    /// The rooted walk refuses links at every component, including after
-    /// a directory is swapped for a link to a pre-existing outside file.
+    /// The rooted walk refuses a link that leads out of the root at every
+    /// component, also after a directory is swapped for a link to a
+    /// pre-existing outside file.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn rooted_open_refuses_swapped_symlinks() {

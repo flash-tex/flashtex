@@ -59,7 +59,7 @@ thread_local! {
     static DORMANT: std::cell::Cell<i32> = const { std::cell::Cell::new(-1) };
     /// OBJ-RENUMBER (`crate::objrows`): `obj_tab` rows the comparison
     /// leaves out of the object lists (sorted): the convergence puts the
-    /// new run's rows in (`Run::with_skipped_rows`).
+    /// new run's rows in (`with_renumber`).
     static SKIP_ROWS: std::cell::RefCell<Vec<i32>> = const { std::cell::RefCell::new(Vec::new()) };
     static RENUMBER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static RENAMED: std::cell::RefCell<Renamed> = std::cell::RefCell::new(Renamed::default());
@@ -708,14 +708,14 @@ pub(crate) fn restricted<R>(f: impl FnOnce() -> R) -> R {
     r
 }
 
-/// Run `f` with the alignment preamble compared by its words rather than
-/// walked (BOX-MEMO's full-state verifier, `incr::same_state`; see `roots`).
 /// Whether the walk compares by words (`align_by_words`: BOX-MEMO's
 /// verifier), where the strings rule is off.
 pub(crate) fn by_words() -> bool {
     ALIGN_BY_WORDS.with(|c| c.get())
 }
 
+/// Run `f` with the alignment preamble compared by its words rather than
+/// walked (BOX-MEMO's full-state verifier, `incr::same_state`; see `roots`).
 pub(crate) fn align_by_words<R>(f: impl FnOnce() -> R) -> R {
     ALIGN_BY_WORDS.with(|c| c.set(true));
     let r = f();
@@ -3308,6 +3308,14 @@ pub fn dead_scalar(n: &str) -> bool {
 /// Scalars that hold pointers only while a command runs (tex.web: set
 /// before every use), so their values between commands are not state.
 const DEAD_SCALARS: &[&str] = &[
+    // the file of `pack_begin_line` (changes/lineshift.ch): `line_break`
+    // and `fin_align` set it with that line, and a box report reads it
+    // only while the line is not 0 (`Globals::ls_box_lines`). Both end
+    // with the line at 0 again, so between commands it names nothing: a
+    // call with an alignment, replayed in another file than the one it
+    // was recorded in, left the recording's (the full verifier's
+    // `ls_pack_tag: 0x2 -> 0x1`, fuzz seeds 700664 and 700759)
+    "ls_pack_tag",
     // tex.web §494: set by `pass_text` when skipping begins, read only by
     // the "Incomplete \if" message of that skip
     "skip_line",

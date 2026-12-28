@@ -1021,9 +1021,8 @@ pub fn rebuild_seen(g: &mut Globals) {
         .map(|r| r.off);
     let Some(off) = off else { return };
     g.arena.write_through(off, &zeros);
-    // One view for all the events (`name_key` makes one per call, finding
-    // five regions by name), and the events lent rather than copied: every
-    // restore of a checkpoint that a convergence kept runs this (lane
+    // The events are lent rather than copied: every restore of a
+    // checkpoint that a convergence kept runs this (lane
     // P4-EDIT-LATENCY: 1.04 -> 0.93 ms at 8,419 events).
     let events = std::mem::take(&mut g.layer().rs.events);
     let from = g.layer().rs.seg().min(events.len());

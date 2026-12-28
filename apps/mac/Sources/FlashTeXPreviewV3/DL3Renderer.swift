@@ -118,7 +118,7 @@ public final class DL3RenderFont: @unchecked Sendable {
             // Codes are glyph ids in the face (XeTeX's native fonts, Typst):
             // drawn as they are, no encoding, no cmap.
             return .success(DL3RenderFont(key: font.keyHex, cgFont: cg, glyphs: [], glyphIdCount: max(1, cg.numberOfGlyphs),
-                                          fontTransform: (inProgram ? .identity : fontTransform(font, cg)).concatenating(pdfTextUnit)))
+                                          fontTransform: inProgram ? .identity : fontTransform(font, cg)))
         }
         var glyphs = [CGGlyph](repeating: 0, count: 256)
         if font.format == "type1" {
@@ -185,6 +185,14 @@ public final class DL3RenderFont: @unchecked Sendable {
     /// names and is adjusted too, as the whole font is where the text uses
     /// the alphabet (a subset of a few letters can still differ).
     static let pdfTextUnit = CGAffineTransform(scaleX: Double(Float(0.001)) * 1000, y: Double(Float(0.001)) * 1000)
+
+    /// Whether text drawn through `m` (glyph matrix, then the context's) is a
+    /// size Core Graphics adjusts. At any other, `pdfTextUnit` only moves an
+    /// edge now and then: a pixel or two a page differed from the PDF's.
+    static func isAdjustedSize(_ m: CGAffineTransform) -> Bool {
+        let size = abs(m.a * m.d - m.b * m.c).squareRoot()
+        return size < 18.5 && abs(size - size.rounded()) < 1e-3
+    }
 
     /// Glyph space → text space beyond the program's own 1/unitsPerEm.
     static func fontTransform(_ font: DL3Font, _ cg: CGFont) -> CGAffineTransform {
@@ -1162,6 +1170,8 @@ public enum DL3Renderer {
         }
         var stack: [GState] = []
         var glyphMatrix = CGAffineTransform.identity
+        // (`glyph_ids` fonts, under the glyph matrix now)
+        var offWhole = false
         var lastFont: DL3RenderFont?
         var ink = TileInk()
         // The k-th GLYPH's exact origin (ORIGINS, spec §4.2), when the writer sent them.
@@ -1223,6 +1233,7 @@ public enum DL3Renderer {
                 guard let cgFont = font.cgFont else { continue }
                 let g = font.glyph(Int(code))
                 var tm = font.fontTransform.concatenating(glyphMatrix)
+                if offWhole, font.glyphIdCount > 0 { tm = DL3RenderFont.pdfTextUnit.concatenating(tm) }
                 tm.tx = ox
                 tm.ty = oy
                 if !cull.isEmpty, !cull.contains(where: { ink.meets($0, font: font, matrix: tm) }) { continue }
@@ -1501,6 +1512,7 @@ public enum DL3Renderer {
             case .matrix(let n):
                 let m = page.matrix(n)
                 glyphMatrix = CGAffineTransform(a: m.a, b: m.b, c: m.c, d: m.d, tx: 0, ty: 0)
+                offWhole = DL3RenderFont.isAdjustedSize(glyphMatrix.concatenating(ctx.ctm))
             case .span, .unsupported:
                 break
             case .textRender(let m):
@@ -1554,8 +1566,8 @@ public enum DL3Renderer {
     }
 
     /// The one-page PDFs SHADING items are drawn from, by dictionary.
-    private static let shadingPages = NSCache<NSData, DL3ShadingPage>()
-    private static let patternPages = NSCache<NSData, DL3ShadingPage>()
+    private static let shadingPages: NSCache<DL3PageKey, DL3ShadingPage> = DL3ShadingPage.cache()
+    private static let patternPages: NSCache<DL3PageKey, DL3ShadingPage> = DL3ShadingPage.cache()
 
     /// FILL_PATTERN (§4.11): fills `p` with `pattern` as Core Graphics fills
     /// the PDF's path, by drawing a one-page PDF of the fill (`q … cm <path>
@@ -1615,7 +1627,7 @@ public enum DL3Renderer {
         guard dict.count >= 2, dict[0] == UInt8(ascii: "<"), dict[1] == UInt8(ascii: "<") else { return nil }
         var keyData = Data(dict)
         keyData += Data([0]) + Data(cell) + Data([0]) + Data("\(space) \(Double(alpha))".utf8) + Data([0]) + content
-        let key = keyData as NSData
+        let key = DL3PageKey(keyData)
         if let p = patternPages.object(forKey: key) { return p }
         let cs = space.isEmpty ? "" : " /ColorSpace << /CS0 [/Pattern \(space)] >>"
         let gs = alpha == 1 ? "" : " /ExtGState << /A0 << /ca \(num(Double(alpha))) >> >>"
@@ -1628,7 +1640,7 @@ public enum DL3Renderer {
                 + Data("\nendstream".utf8)]
         }
         guard let held = islandPDF(resources: resources, content: content, objects: objects) else { return nil }
-        patternPages.setObject(held, forKey: key)
+        patternPages.setObject(held, forKey: key, cost: held.bytes)
         return held
     }
 
@@ -1654,14 +1666,14 @@ public enum DL3Renderer {
         tail += "trailer\n<< /Size \(offsets.count + 1) /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n"
         out += Data(tail.utf8)
         guard let doc = openPDF(data: out), let p = Self.page(of: doc, at: 1) else { return nil }
-        return DL3ShadingPage(doc, p)
+        return DL3ShadingPage(doc, p, bytes: out.count)
     }
 
     /// A one-page PDF whose content is `/Sh sh` and whose resources hold
     /// `dict` as `/Sh` (§4.8), opened with `openPDF` (so `drawPDFPage` draws
     /// it from this thread's own document). Its MediaBox is the largest PDF
     /// readers take: the shading paints the clip the page is drawn into.
-    private static let hairlinePages = NSCache<NSData, DL3ShadingPage>()
+    private static let hairlinePages: NSCache<DL3PageKey, DL3ShadingPage> = DL3ShadingPage.cache()
 
     /// Strokes `p`, whose pen has width 0 (a PDF's `0 w`, PDF 8.4.3.2: the
     /// thinnest line the device can render), as Core Graphics strokes it in
@@ -1696,7 +1708,7 @@ public enum DL3Renderer {
         }
         s += "S Q"
         let content = Data(s.utf8)
-        let key = content as NSData
+        let key = DL3PageKey(content)
         let island: DL3ShadingPage
         if let held = hairlinePages.object(forKey: key) { island = held } else {
             var out = Data("%PDF-1.4\n".utf8)
@@ -1715,14 +1727,14 @@ public enum DL3Renderer {
             tail += "trailer\n<< /Size \(offsets.count + 1) /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n"
             out += Data(tail.utf8)
             guard let doc = openPDF(data: out), let pg = Self.page(of: doc, at: 1) else { return }
-            island = DL3ShadingPage(doc, pg)
-            hairlinePages.setObject(island, forKey: key)
+            island = DL3ShadingPage(doc, pg, bytes: out.count)
+            hairlinePages.setObject(island, forKey: key, cost: island.bytes)
         }
         _ = drawPDFPage(island.page, in: ctx)
     }
 
     static func shadingPage(_ dict: [UInt8]) -> DL3ShadingPage? {
-        let key = Data(dict) as NSData
+        let key = DL3PageKey(Data(dict))
         if let p = shadingPages.object(forKey: key) { return p }
         var out = Data("%PDF-1.4\n".utf8)
         var offsets: [Int] = []
@@ -1742,8 +1754,8 @@ public enum DL3Renderer {
         tail += "trailer\n<< /Size \(offsets.count + 1) /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n"
         out += Data(tail.utf8)
         guard let doc = openPDF(data: out), let p = Self.page(of: doc, at: 1) else { return nil }
-        let held = DL3ShadingPage(doc, p)
-        shadingPages.setObject(held, forKey: key)
+        let held = DL3ShadingPage(doc, p, bytes: out.count)
+        shadingPages.setObject(held, forKey: key, cost: held.bytes)
         return held
     }
 
@@ -2227,9 +2239,42 @@ final class PDFThreadDocuments {
     }
 }
 
+/// The bytes a one-page PDF is cached by. (`NSData`'s hash is of the first
+/// 80 bytes, which every placement of one pattern shares: a lookup compared
+/// the key with each of them in turn.)
+final class DL3PageKey: NSObject {
+    private let bytes: Data
+    private let bytesHash: Int
+    init(_ bytes: Data) {
+        self.bytes = bytes
+        var h = Hasher()
+        bytes.withUnsafeBytes { h.combine(bytes: $0) }
+        bytesHash = h.finalize()
+    }
+    override var hash: Int { bytesHash }
+    override func isEqual(_ other: Any?) -> Bool { (other as? DL3PageKey)?.bytes == bytes }
+}
+
 /// A SHADING's one-page PDF, held by `DL3Renderer.shadingPages` (with its
 /// document: a CGPDFPage does not keep it).
 final class DL3ShadingPage {
     let doc: CGPDFDocument, page: CGPDFPage
-    init(_ doc: CGPDFDocument, _ page: CGPDFPage) { self.doc = doc; self.page = page }
+    /// The PDF's size.
+    let bytes: Int
+    init(_ doc: CGPDFDocument, _ page: CGPDFPage, bytes: Int) { self.doc = doc; self.page = page; self.bytes = bytes }
+
+    /// A cache of them with a limit. Many are keyed by where on the page they
+    /// are drawn (a pattern fill, a hairline), so every edit that moves the
+    /// lines below it leaves a page's worth that is not drawn again: an
+    /// `NSCache` with no limit kept them all until the Mac ran short of
+    /// memory (40 hatched bars: 0.4 MB per edit). `countLimit` is above
+    /// what a page shows; each takes about 10 KB beside its bytes.
+    static let countLimit = 2048
+    static let byteLimit = 64 << 20
+    static func cache<Key: AnyObject>() -> NSCache<Key, DL3ShadingPage> {
+        let c = NSCache<Key, DL3ShadingPage>()
+        c.countLimit = countLimit
+        c.totalCostLimit = byteLimit
+        return c
+    }
 }

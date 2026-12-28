@@ -39,7 +39,7 @@ final class DiagnosticsPanelVoiceOverTests: XCTestCase {
         XCTAssertEqual(EditorDiagnostics.spokenSummary((errors: 0, warnings: 2, gaps: 0)), "2 warnings")
         XCTAssertEqual(EditorDiagnostics.spokenSummary((errors: 0, warnings: 0, gaps: 0)), "No problems")
         XCTAssertEqual(EditorDiagnostics.spokenSummary(Self.diagnostics()), "2 errors, 1 warning, 1 not supported")
-        XCTAssertEqual(DiagnosticsListView.listLabel, "Diagnostics")
+        XCTAssertEqual(DiagnosticsListView.listLabel, "Problems")
     }
 
     // MARK: rows
@@ -54,24 +54,24 @@ final class DiagnosticsPanelVoiceOverTests: XCTestCase {
         let unsourced = try XCTUnwrap(groups.first { $0.first == 2 })
 
         let groupedRow = EditorDiagnostics.rowAccessibility(grouped, occurrence: 1, in: diags, status: .recovered, texts: texts)
-        XCTAssertEqual(groupedRow.label, "Diagnostic 1 of 4: Error: Undefined control sequence \\foo, 2 places, 2 of 2, main.tex line 5")
+        XCTAssertEqual(groupedRow.label, "Problem 1 of 4: Error: Undefined control sequence \\foo, 2 places, 2 of 2, main.tex line 5")
         XCTAssertEqual(groupedRow.actions, [DiagnosticRowAccessibility.goToSourceAction])
         XCTAssertNil(groupedRow.hint)
 
         let gapRow = EditorDiagnostics.rowAccessibility(gap, occurrence: 0, in: diags, status: .recovered,
                                                         explanation: "FlashTeX does not typeset \\mathbb yet.", texts: texts)
-        XCTAssertEqual(gapRow.label, "Diagnostic 2 of 4: Not supported: \\mathbb is not supported in math mode, main.tex line 4",
+        XCTAssertEqual(gapRow.label, "Problem 2 of 4: Not supported: \\mathbb is not supported in math mode, main.tex line 4",
                        "the puzzle glyph is spoken as words, and the line is in the label, not only in the dimmed trailing text")
         XCTAssertEqual(gapRow.value, "no provisional rendering; FlashTeX does not typeset \\mathbb yet.; main.tex bytes 30 to 37")
 
         let unsourcedRow = EditorDiagnostics.rowAccessibility(unsourced, occurrence: 0, in: diags, status: .recovered, texts: texts)
-        XCTAssertEqual(unsourcedRow.label, "Diagnostic 3 of 4: Warning: Overfull line")
+        XCTAssertEqual(unsourcedRow.label, "Problem 3 of 4: Warning: Overfull line")
         XCTAssertEqual(unsourcedRow.hint, DiagnosticRowAccessibility.noSourceHint)
         XCTAssertEqual(unsourcedRow.actions, [])
 
         // Without the compiled text the location falls back to bytes, still spoken.
         let bytes = EditorDiagnostics.rowAccessibility(gap, occurrence: 0, in: diags, status: .ok)
-        XCTAssertEqual(bytes.label, "Diagnostic 2 of 4: Not supported: \\mathbb is not supported in math mode, main.tex bytes 30..<37")
+        XCTAssertEqual(bytes.label, "Problem 2 of 4: Not supported: \\mathbb is not supported in math mode, main.tex bytes 30..<37")
     }
 
     // MARK: announcement throttle (pure)

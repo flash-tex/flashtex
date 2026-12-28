@@ -427,7 +427,7 @@ struct TeXMissingBanner: View {
                 if model.texDownloadAvailable {
                     Button("Download") { model.retryTeXDownload() }
                         .ideDefault()
-                        .accessibilityHint("Downloads the TeX files the engine needs, then compiles.")
+                        .accessibilityHint("Downloads the TeX files FlashTeX needs, then compiles.")
                         .accessibilityIdentifier("tex.missing.download")
                 }
                 Button("Dismiss") { model.texMissingDismissed = true }
@@ -446,8 +446,8 @@ struct TeXMissingBanner: View {
 struct PreviousEngineNoticeBanner: View {
     @Environment(ShellModel.self) var model
 
-    static let headline = "This document is now typeset with the new engine."
-    static let detail = "It was last typeset with FlashTeX's previous engine, which has been retired. The new engine is compatible with pdfLaTeX, so the pages may differ slightly from before."
+    static let headline = "The pages of this document may differ slightly from before."
+    static let detail = "FlashTeX now typesets it the way pdfLaTeX does. The older way it was last typeset with has been retired."
 
     var body: some View {
         if model.previousEngineNotice {

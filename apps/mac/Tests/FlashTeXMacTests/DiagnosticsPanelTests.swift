@@ -268,17 +268,17 @@ final class DiagnosticsPanelTests: XCTestCase {
         diags += (0..<46).map { i in
             RuntimeV1.Diagnostic(severity: .error, message: "gap \(i)", source: nil, recovery: nil, code: "unsupported_feature")
         }
-        XCTAssertEqual(EditorDiagnostics.summary(diags), "2 errors · 5 warnings · 46 FlashTeX gaps")
-        XCTAssertEqual(EditorDiagnostics.summary([]), "0 errors · 0 warnings · 0 FlashTeX gaps")
+        XCTAssertEqual(EditorDiagnostics.summary(diags), "2 errors · 5 warnings · 46 not supported")
+        XCTAssertEqual(EditorDiagnostics.summary([]), "0 errors · 0 warnings · 0 not supported")
         XCTAssertEqual(EditorDiagnostics.summary([
             .init(severity: .error, message: "e", source: nil, recovery: nil, code: "unknown_command"),
-        ]), "1 error · 0 warnings · 0 FlashTeX gaps")
+        ]), "1 error · 0 warnings · 0 not supported")
         XCTAssertEqual(EditorDiagnostics.summary([
             .init(severity: .warning, message: "w", source: nil, recovery: nil),
-        ]), "0 errors · 1 warning · 0 FlashTeX gaps")
+        ]), "0 errors · 1 warning · 0 not supported")
         XCTAssertEqual(EditorDiagnostics.summary([
             .init(severity: .error, message: "g", source: nil, recovery: nil, code: "unsupported_feature"),
-        ]), "0 errors · 0 warnings · 1 FlashTeX gap")
+        ]), "0 errors · 0 warnings · 1 not supported")
         XCTAssertEqual(EditorDiagnostics.listBucket(diags[0]), 0)
         XCTAssertEqual(EditorDiagnostics.listBucket(diags[2]), 1)
         XCTAssertEqual(EditorDiagnostics.listBucket(diags[7]), 2)
@@ -292,16 +292,16 @@ final class DiagnosticsPanelTests: XCTestCase {
         let written = m.copyDiagnosticsAsText(panel: panel, pasteboard: pb)
         XCTAssertEqual(pb.string(forType: .string), written)
         XCTAssertEqual(written.split(separator: "\n").count, 5)
-        XCTAssertEqual(m.navigationNote, "Copied 5 diagnostic lines as text.")
+        XCTAssertEqual(m.navigationNote, "Copied 5 lines of problems as text.")
         panel.selection = EditorDiagnostics.groups(of: m.displayedDiagnostics).first { $0.message == "Overfull line" }?.id
         XCTAssertEqual(m.copyDiagnosticsAsText(panel: panel, pasteboard: pb), "-:0: warning: Overfull line")
         XCTAssertEqual(pb.string(forType: .string), "-:0: warning: Overfull line")
-        XCTAssertEqual(m.navigationNote, "Copied 1 diagnostic line as text.")
+        XCTAssertEqual(m.navigationNote, "Copied 1 line of problems as text.")
         // Nothing to copy leaves the pasteboard alone.
         m.engineV3Diagnostics = []
         XCTAssertEqual(m.copyDiagnosticsAsText(panel: nil, pasteboard: pb), "")
         XCTAssertEqual(pb.string(forType: .string), "-:0: warning: Overfull line")
-        XCTAssertEqual(m.navigationNote, "No diagnostics to copy.")
+        XCTAssertEqual(m.navigationNote, "No problems to copy.")
     }
 
     // MARK: group info and occurrence stepping
@@ -325,7 +325,7 @@ final class DiagnosticsPanelTests: XCTestCase {
         // The row label the panel builds from it.
         let row = DiagnosticRowAccessibility(diags[g.first], index: g.first, total: diags.count, status: .recovered,
                                              group: EditorDiagnostics.groupInfo(g, occurrence: 1, in: diags, texts: texts))
-        XCTAssertEqual(row.label, "Diagnostic 2 of 5: Error: \\in is not supported in math mode, 3 places, 2 of 3, main.tex line 3")
+        XCTAssertEqual(row.label, "Problem 2 of 5: Error: \\in is not supported in math mode, 3 places, 2 of 3, main.tex line 3")
     }
 
     func testStepOccurrenceWrapsWithinTheGroupAndFeedsDiagnosticNavigation() throws {
@@ -370,7 +370,7 @@ final class DiagnosticsPanelTests: XCTestCase {
         // Selecting a diagnostic and pressing Return goes to its current occurrence; no selection explains.
         let ret = DiagnosticsPanelState()
         m.goToSelectedOccurrence(panel: ret)
-        XCTAssertEqual(m.navigationNote, "Select a diagnostic first (↑/↓), then press Return.")
+        XCTAssertEqual(m.navigationNote, "Select a problem first (↑/↓), then press Return.")
         ret.selection = g.id; ret.occurrence[g.id] = 1
         m.goToSelectedOccurrence(panel: ret)
         XCTAssertEqual(m.selection?.nsRange, NSRange(location: 29, length: 3))
@@ -379,7 +379,7 @@ final class DiagnosticsPanelTests: XCTestCase {
         // Without diagnostics the step explains.
         m.engineV3Diagnostics = []
         m.stepOccurrence(forward: true, panel: ret)
-        XCTAssertEqual(m.navigationNote, "No diagnostics to step through.")
+        XCTAssertEqual(m.navigationNote, "No problems to step through.")
     }
 
     func testReturnKeyboardToEditorReappliesTheCaretWithANewToken() {

@@ -17,15 +17,22 @@ import FlashTeXProtocol
 /// - an external change is detected while the buffer is dirty (both texts are
 ///   then recoverable: the buffer here, the disk text through the reviewed
 ///   reload), a conflicting save included,
-/// - a save fails (`keepUnsavedText`), until one goes through,
 /// - the app quits without saving (`preserveDirtyBuffers`, parent hook).
+///
+/// Beside it, each file has a running copy (`keepUnsavedText`): what is typed
+/// and not saved right now, because a save failed, autosave is off, the file
+/// changed on disk or the typing has not paused. It is there for a crash: a
+/// save removes it, and opening the file after one makes it the file's
+/// snapshot.
 ///
 /// Opening a file (entry or member) whose snapshot still differs from the
 /// disk text offers it (`files.offeredSnapshots`, `captureNote`); the user
 /// restores it explicitly (`restoreDirtySnapshot`, buffer becomes dirty
 /// against the current disk text — never a silent overwrite) or discards it.
 /// A snapshot whose text is what the file now holds is moot and removed. A
-/// successful save of exactly the snapshot's text removes it too.
+/// successful save of exactly the snapshot's text removes it too. No other save
+/// does, and when another text is kept over it, it stays as a version
+/// (File › Version History…).
 struct DirtySnapshot: Codable, Equatable, Identifiable {
     /// Absolute path of the file the text belongs to (the entry document's
     /// URL, or `<project root>/<rooted path>` for a member).
@@ -39,7 +46,7 @@ struct DirtySnapshot: Codable, Equatable, Identifiable {
     var url: URL { URL(fileURLWithPath: file) }
     var id: String { DirtySnapshotStore.key(for: url) }
     var summary: String {
-        "\(url.lastPathComponent): \(text.utf8.count) bytes of unsaved text (\(reason), \(Self.stamp.string(from: savedAt)))"
+        "\(url.lastPathComponent): unsaved text (\(reason), \(Self.stamp.string(from: savedAt)))"
     }
     private static let stamp: DateFormatter = {
         let f = DateFormatter()
@@ -49,10 +56,11 @@ struct DirtySnapshot: Codable, Equatable, Identifiable {
     }()
 }
 
-/// The on-disk store: `<directory>/<sha256(path)>.json`, one entry per file,
-/// atomic writes. Everything is best-effort and logged: a store that cannot
-/// be written never blocks the file operation that triggered it (the text is
-/// still in memory), it just is not durable.
+/// The on-disk store: `<directory>/<sha256(path)>.json`, one entry per file
+/// (its running copy: the same name in `running/`), atomic writes. Everything
+/// is best-effort and logged: a store that cannot be written never blocks the
+/// file operation that triggered it (the text is still in memory), it just is
+/// not durable.
 @MainActor
 final class DirtySnapshotStore {
     var directory: URL
@@ -81,29 +89,45 @@ final class DirtySnapshotStore {
         String(SourceDigest.sha256Hex(url.standardizedFileURL.path).prefix(32))
     }
 
-    func fileURL(for url: URL) -> URL { directory.appendingPathComponent(Self.key(for: url) + ".json") }
+    func fileURL(for url: URL, running: Bool = false) -> URL { Self.fileURL(for: url, running: running, in: directory) }
+
+    private nonisolated static func fileURL(for url: URL, running: Bool, in directory: URL) -> URL {
+        (running ? directory.appendingPathComponent("running", isDirectory: true) : directory).appendingPathComponent(key(for: url) + ".json")
+    }
 
     /// Writes made off the main thread; the store's other operations wait
     /// for them, so all of them happen in the order asked for.
     private let later = DispatchQueue(label: "tech.flashtex.dirty-snapshots", qos: .utility)
 
-    /// `write`, off the main thread; `make` reads and hashes there too.
-    func writeLater(_ make: @escaping @Sendable () -> DirtySnapshot) {
+    /// The files with a running copy written by this store and not removed since.
+    private(set) var running: Set<URL> = []
+
+    /// Writes the running copy of `url`, off the main thread; `make` reads and hashes there too.
+    func writeRunning(for url: URL, _ make: @escaping @Sendable () -> DirtySnapshot) {
         let directory = directory
+        running.insert(url.standardizedFileURL)
         later.async {
             let snapshot = make()
-            do { try Self.put(snapshot, in: directory) } catch {
+            do { try Self.put(snapshot, running: true, in: directory) } catch {
                 FlashTeXLog.write("snapshots: could not write the unsaved-text snapshot for \(snapshot.url.lastPathComponent): \(error.localizedDescription)")
             }
         }
     }
 
-    private nonisolated static func put(_ snapshot: DirtySnapshot, in directory: URL) throws {
+    /// Removes the running copy of `url`, when this store wrote one, off the main thread.
+    func removeRunning(for url: URL) {
+        guard running.remove(url.standardizedFileURL) != nil else { return }
+        let file = fileURL(for: url, running: true)
+        later.async { try? FileManager.default.removeItem(at: file) }
+    }
+
+    private nonisolated static func put(_ snapshot: DirtySnapshot, running: Bool = false, in directory: URL) throws {
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .sortedKeys]
         e.dateEncodingStrategy = .iso8601
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try e.encode(snapshot).write(to: directory.appendingPathComponent(key(for: snapshot.url) + ".json"), options: .atomic)
+        let file = fileURL(for: snapshot.url, running: running, in: directory)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try e.encode(snapshot).write(to: file, options: .atomic)
     }
 
     private static let decoder: JSONDecoder = {
@@ -130,17 +154,18 @@ final class DirtySnapshotStore {
         }
     }
 
-    func read(for url: URL) -> DirtySnapshot? {
+    func read(for url: URL, running: Bool = false) -> DirtySnapshot? {
         later.sync {}
-        guard let data = try? Data(contentsOf: fileURL(for: url)) else { return nil }
+        guard let data = try? Data(contentsOf: fileURL(for: url, running: running)) else { return nil }
         guard let s = try? Self.decoder.decode(DirtySnapshot.self, from: data),
               s.url.standardizedFileURL.path == url.standardizedFileURL.path else { return nil }
         return s
     }
 
-    func remove(for url: URL) {
+    func remove(for url: URL, running: Bool = false) {
         later.sync {}
-        try? FileManager.default.removeItem(at: fileURL(for: url))
+        if running { self.running.remove(url.standardizedFileURL) }
+        try? FileManager.default.removeItem(at: fileURL(for: url, running: running))
     }
 
     /// Every readable snapshot in the store, newest first.
@@ -192,21 +217,49 @@ extension ShellModel {
         }
         let diskHash = disk.map { SourceDigest.sha256Hex($0) }
         let snapshot = DirtySnapshot(file: url.standardizedFileURL.path, text: text, diskSha256: diskHash, savedAt: Date(), reason: reason)
-        guard dirtySnapshots.write(snapshot) != nil else { return nil }
+        guard storeSnapshot(snapshot) != nil else { return nil }
         return snapshot
     }
 
-    private static let saveFailedReason = "it could not be saved"
+    /// Writes `snapshot`; another text the file's snapshot held, which may
+    /// still be on offer, goes to its versions (File › Version History…).
+    func storeSnapshot(_ snapshot: DirtySnapshot) -> URL? {
+        if let old = dirtySnapshots.read(for: snapshot.url), !old.text.sameBytes(as: snapshot.text) {
+            noteVersion(url: snapshot.url, text: old.text, replacing: true)
+        }
+        return dirtySnapshots.write(snapshot)
+    }
 
-    /// `preserveDirtyText` after a failed save, off the main thread: an
-    /// autosave of a file that cannot be changed fails at every typing pause.
-    /// The next save that goes through removes the copy (`snapshotSaved`).
-    func keepUnsavedText(_ text: String, at url: URL) {
-        let reason = Self.saveFailedReason, now = Date()
-        dirtySnapshots.writeLater {
+    /// Keeps `text`, which `url` does not hold, for after a crash: the file's
+    /// running copy, off the main thread (a file that cannot be changed comes
+    /// here at every typing pause). A save removes it (`snapshotSaved`).
+    func keepUnsavedText(_ text: String, at url: URL, reason: String = "it could not be saved") {
+        let now = Date()
+        dirtySnapshots.writeRunning(for: url) {
             DirtySnapshot(file: url.standardizedFileURL.path, text: text, diskSha256: Self.diskText(at: url).map { SourceDigest.sha256Hex($0) },
                           savedAt: now, reason: reason)
         }
+    }
+
+    /// At a typing pause: keeps what no save is about to write (autosave is
+    /// off, or a change on disk waits for an answer), and drops the running
+    /// copies of documents with nothing unsaved any more. While the user is
+    /// still `typing`, no save is about to write anything.
+    func keepWhatNoSaveWrites(typing: Bool = false) {
+        let autosave = EditorPreferences.shared.autosave
+        for doc in documents where project.readOnlyNote(for: doc.path) == nil {
+            guard let url = fileURL(of: doc.path) else { continue }
+            if !project.isDirty(doc.path) {
+                dirtySnapshots.removeRunning(for: url)
+            } else if typing || !autosave || (doc.path == project.entryPath ? files.conflict : project.saveConflict(for: doc.path)) != nil {
+                keepUnsavedText(doc.text, at: url, reason: "it was not saved")
+            }
+        }
+    }
+
+    /// The file of the open document `path`; nil when it has none yet.
+    private func fileURL(of path: String) -> URL? {
+        path == project.entryPath ? documentURL : project.projectRoot?.appendingPathComponent(path)
     }
 
     /// What became of one document's text when a discard tried to keep it.
@@ -253,11 +306,7 @@ extension ShellModel {
         var kept: [DirtySnapshot] = []
         for doc in project.listing where doc.isDirty {
             guard let text = documents.first(where: { $0.path == doc.path })?.text else { continue }
-            let url: URL?
-            if doc.path == project.entryPath { url = documentURL }
-            else if let root = project.projectRoot { url = root.appendingPathComponent(doc.path) }
-            else { url = nil }
-            guard let url, let s = preserveDirtyText(text, at: url, reason: reason) else { continue }
+            guard let url = fileURL(of: doc.path), let s = preserveDirtyText(text, at: url, reason: reason) else { continue }
             kept.append(s)
         }
         return kept
@@ -268,6 +317,17 @@ extension ShellModel {
     /// open (entry and members); never changes the buffer.
     @discardableResult
     func offerDirtySnapshot(for url: URL, currentText: String) -> DirtySnapshot? {
+        // A running copy no save removed: the app went away with it. The newer
+        // of it and the snapshot is offered, the other one is a version.
+        if let running = dirtySnapshots.read(for: url, running: true) {
+            var done = true
+            if let kept = dirtySnapshots.read(for: url), kept.savedAt > running.savedAt {
+                if !kept.text.sameBytes(as: running.text) { noteVersion(url: url, text: running.text, replacing: true) }
+            } else if !running.text.sameBytes(as: currentText) {
+                done = storeSnapshot(running) != nil
+            }
+            if done { dirtySnapshots.remove(for: url, running: true) }
+        }
         guard let s = dirtySnapshots.read(for: url) else { return nil }
         if s.text.sameBytes(as: currentText) {
             dirtySnapshots.remove(for: url)
@@ -289,14 +349,14 @@ extension ShellModel {
         let target = snapshot.url.standardizedFileURL
         if let documentURL, documentURL.standardizedFileURL == target {
             if project.isDirty(project.entryPath) {
-                captureNote = "Current buffer has unsaved edits; save it before restoring the unsaved snapshot of \(target.lastPathComponent)."
+                captureNote = "This document has unsaved edits. Save it before restoring the unsaved snapshot of \(target.lastPathComponent)."
                 return false
             }
             if activePath != project.entryPath, case .refused(let why) = project.switchDocument(to: project.entryPath) {
                 captureNote = "Cannot restore the snapshot of \(target.lastPathComponent): \(why)"
                 return false
             }
-            updateActiveText(snapshot.text)
+            putBack(snapshot, in: target)
         } else if let root = project.projectRoot, target.path.hasPrefix(root.standardizedFileURL.path + "/") {
             let path = String(target.path.dropFirst(root.standardizedFileURL.path.count + 1))
             // The entry is matched by its file, above: its path is not proof.
@@ -312,32 +372,45 @@ extension ShellModel {
                 captureNote = "Cannot restore the snapshot of \(path): \(why)"
                 return false
             }
-            updateActiveText(snapshot.text)
+            putBack(snapshot, in: target)
         } else {
             captureNote = "\(target.lastPathComponent) is not part of the open project; open it first to restore its unsaved snapshot."
             return false
         }
-        dirtySnapshots.remove(for: target)
         files.offeredSnapshots.removeAll { $0.id == snapshot.id }
-        captureNote = "Restored \(snapshot.text.utf8.count) bytes of unsaved text into \(target.lastPathComponent) (unsaved; \(snapshot.reason))."
+        captureNote = "Restored the unsaved text of \(target.lastPathComponent) (\(snapshot.reason)). It is not saved yet."
         return true
+    }
+
+    /// The active document takes the text of `snapshot`, which goes on as its
+    /// running copy until it is saved.
+    private func putBack(_ snapshot: DirtySnapshot, in target: URL) {
+        keepUnsavedText(snapshot.text, at: target, reason: snapshot.reason)
+        if dirtySnapshots.read(for: target, running: true)?.text.sameBytes(as: snapshot.text) == true { removeSnapshot(snapshot) }
+        updateActiveText(snapshot.text)
+    }
+
+    /// Removes `snapshot` from the store, unless its file has another by now.
+    private func removeSnapshot(_ snapshot: DirtySnapshot) {
+        if dirtySnapshots.read(for: snapshot.url)?.text.sameBytes(as: snapshot.text) == true { dirtySnapshots.remove(for: snapshot.url) }
     }
 
     /// Drops an offered snapshot for good (explicit decision).
     func discardDirtySnapshot(_ snapshot: DirtySnapshot) {
-        dirtySnapshots.remove(for: snapshot.url)
+        removeSnapshot(snapshot)
         files.offeredSnapshots.removeAll { $0.id == snapshot.id }
         captureNote = "Discarded the unsaved snapshot of \(snapshot.url.lastPathComponent)."
     }
 
     /// A save of `url` that wrote exactly a snapshot's text consumes it, and
-    /// any save consumes the copy an earlier failed one kept.
+    /// any save its running copy, unless more was typed while it was out.
     /// Every save comes here: its text is also kept as a version
     /// (VersionHistorySheet.swift).
     func snapshotSaved(url: URL, text: String) {
         noteVersion(url: url, text: text)
+        if !documents.contains(where: { fileURL(of: $0.path) == url && project.isDirty($0.path) }) { dirtySnapshots.removeRunning(for: url) }
         guard let s = dirtySnapshots.read(for: url) else { return }
-        if s.text.sameBytes(as: text) || s.reason == Self.saveFailedReason {
+        if s.text.sameBytes(as: text) {
             dirtySnapshots.remove(for: url)
             files.offeredSnapshots.removeAll { $0.id == s.id }
         }
@@ -351,7 +424,7 @@ extension ShellModel {
         for s in offered {
             let alert = NSAlert()
             alert.messageText = "Restore unsaved text for \(s.url.lastPathComponent)?"
-            alert.informativeText = s.summary + "\nRestoring makes the buffer unsaved again; nothing is written to disk until you save."
+            alert.informativeText = s.summary + "\nRestoring puts the text back in the editor, unsaved. The file on disk changes only when you save."
             alert.addButton(withTitle: "Restore")
             alert.addButton(withTitle: "Discard Snapshot")
             alert.addButton(withTitle: "Later")

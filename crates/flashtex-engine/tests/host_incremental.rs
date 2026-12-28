@@ -7695,6 +7695,11 @@ fn a_reopen_after_closing_in_a_compile_equals_a_scratch_compile() {
 /// The viewport of the S₁ tests (0-based): S₁ is taken a page or two before.
 const S1_VIEW: u32 = 12;
 
+/// An idle save that takes long enough to be interrupted (milliseconds per
+/// 100 looks for a waiting key). A save looks very often (#3312): at 100, one
+/// of these tests took 18 minutes on GitHub.
+const SAVE_SLOW: (&str, &str) = ("FLASHTEX_SAVE_SLOW", "6");
+
 /// A document for the S₁ tests: a table of contents, a forward reference,
 /// and a file read (and closed) on the first page.
 fn s1_doc() -> (String, String) {
@@ -9915,7 +9920,7 @@ fn a_key_during_the_idle_save_does_not_wait_for_it() {
     let env = [
         ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
         ("FLASHTEX_S1_LADDER", "3"),
-        ("FLASHTEX_SAVE_SLOW", "100"),
+        SAVE_SLOW,
     ];
     let host = start_host_lines("s1key", &env, Some(tx));
     let mut c = Client::connect(&host.1).unwrap();
@@ -10249,7 +10254,7 @@ fn a_host_whose_app_quits_leaves_what_the_reopen_needs() {
         env[2],
         ("FLASHTEX_HOST_CRASH_LOG", ends.to_str().unwrap()),
     ];
-    let slow_save = [env[0], env[1], env[2], ("FLASHTEX_SAVE_SLOW", "100")];
+    let slow_save = [env[0], env[1], env[2], SAVE_SLOW];
     let files = |d: &Path| {
         let mut v: Vec<_> = std::fs::read_dir(d)
             .unwrap()
@@ -11893,13 +11898,28 @@ fn the_edited_page_follows_the_unchanged_page_asked_for_without_a_stop() {
 /// (BOX-MEMO.md §22): a key on a page of `\text`s takes them from the last
 /// one, and each page has the fonts a scratch compile gives it where the
 /// maths version, the size or the font's declaration changed between calls.
+/// Whole environments are not remembered here (§23): a display put back whole
+/// asks for no fonts.
 #[test]
 fn remembered_maths_fonts_are_the_ones_in_force() {
+    maths_fonts_equal_scratch("maths-fonts", &[("FLASHTEX_BOXMEMO_SPANS", "")], true);
+}
+
+/// The same pages with the displays themselves put back, as they are for a user.
+#[test]
+fn displays_put_back_have_the_maths_fonts_in_force() {
+    maths_fonts_equal_scratch("maths-displays", &[], false);
+}
+
+/// Two keys on each page of a document whose pages differ in their maths
+/// fonts: each page equals a scratch compile's. With `counted`, the second key
+/// takes the fonts from the first.
+fn maths_fonts_equal_scratch(tag: &str, env: &[(&str, &str)], counted: bool) {
     if find_texlive_bin().is_none() {
         common::no_texlive();
         return;
     }
-    let base = common::fresh_dir("flashtex-host-maths-fonts");
+    let base = common::fresh_dir(&format!("flashtex-host-{tag}"));
     let _ = std::fs::remove_dir_all(&base);
     let (proj, out) = (base.join("proj"), base.join("out"));
     std::fs::create_dir_all(&proj).unwrap();
@@ -11916,8 +11936,8 @@ fn remembered_maths_fonts_are_the_ones_in_force() {
     );
     let mut text = text;
     std::fs::write(proj.join("main.tex"), &text).unwrap();
-    let host = start_host("maths-fonts");
-    let scratch = start_host("maths-fontss");
+    let host = start_host_env(tag, env);
+    let scratch = start_host(&format!("{tag}s"));
     let mut c = Client::connect(&host.1).unwrap();
     let mut view = View::default();
     let mut r = req(1, &proj, &out, "main.tex");
@@ -11939,7 +11959,7 @@ fn remembered_maths_fonts_are_the_ones_in_force() {
             assert_eq!(o.done.str_field("mode"), Some("incremental"), "{}", o.done);
             // (four changes of size a `\text`, each row typeset twice)
             assert!(
-                key == 0 || boxmemo_hits(&o.done) - before >= 32,
+                !counted || key == 0 || boxmemo_hits(&o.done) - before >= 32,
                 "page {name}: the maths fonts were made again: {}",
                 o.done
             );
@@ -12768,6 +12788,27 @@ fn spans_follow_a_file_saved_as_a_compile_starts() {
 {"file":"chapters/one.tex","at":41,"delete":0,"insert":"\\InputIfFileExists{fzopt}{}{\\textit{(no option file)}}\n","wire":false}
 "#;
     let src = manifest.join("tests/fuzz-fixtures/input-tree");
+    if let Err(e) = edit_fuzz::replay_interleaved(&PdftexFuzz, &src, "main.tex", steps) {
+        panic!("{e}");
+    }
+}
+
+/// The same, the file saved being the one before the edit: the run finds
+/// nothing changed, and the spans the host moved for the edit go back. The
+/// edit fuzz found it on beamer-overlays (lane wrong-pages): the frames cut
+/// and put back named lines further down by as many as were cut.
+#[test]
+fn spans_go_back_with_a_file_put_back_as_a_compile_starts() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let steps = r#"
+{"file":"main.tex","at":1346,"delete":426,"insert":"","wire":true}
+{"file":"main.tex","at":1346,"delete":0,"insert":"\n\n  This closing paragraph is on both slides.\n\\end{frame}\n\n% 2 slides: \\uncover keeps the space on slide 1; \\alert colours on slide 2.\n\\begin{frame}\n  \\frametitle{Uncover and alert}\n  The engine is \\alert<2>{incremental}: it keeps the layout of every\n  unchanged paragraph.\n\n  \\uncover<2->{This paragraph is invisible on the first slide but its space\n  is reserved, so the sentence below does not move between the two slides.}","wire":false}
+"#;
+    let src = manifest.join("../../fixtures/real-world/beamer-overlays");
     if let Err(e) = edit_fuzz::replay_interleaved(&PdftexFuzz, &src, "main.tex", steps) {
         panic!("{e}");
     }
@@ -14635,6 +14676,119 @@ fn a_macros_picture_put_back_writes_to_the_log_as_drawn() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A document that reads a file it has open for output (#1550: no checkpoint
+/// is taken while that file has output not written out) shows every page. The
+/// pages shipped without a checkpoint were left out of the count, and the
+/// client was told of none, or of those after the file was closed only.
+#[test]
+fn a_document_that_reads_a_file_it_writes_shows_every_page() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    for closed in [false, true] {
+        let base = common::fresh_dir("flashtex-host-readopen");
+        let (proj, out) = (base.join("proj"), base.join("out"));
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        let main = "main.tex";
+        let mut text = String::from(
+            "\\documentclass{article}\n\\newwrite\\nw\n\\begin{document}\n\\immediate\\openout\\nw=notes.txt\n",
+        );
+        for i in 1..=9 {
+            text.push_str(&format!("Page {i}.\\immediate\\write\\nw{{line {i}}}\n"));
+            if i == 3 {
+                text.push_str("[\\input{notes.txt}]\n");
+            }
+            if i == 6 && closed {
+                text.push_str("\\immediate\\closeout\\nw\n");
+            }
+            text.push_str("\\newpage\n");
+        }
+        text.push_str("\\end{document}\n");
+        std::fs::write(proj.join(main), &text).unwrap();
+        let host = start_host("readopen");
+        let scratch = start_host("readopens");
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let o = compile(&mut c, &mut view, &req(1, &proj, &out, main));
+        assert_eq!(
+            o.done.int_field("pages"),
+            Some(9),
+            "closed {closed}: {}",
+            o.done
+        );
+        for (key, at) in ["Page 5", "Page 5", "Page 8", "Page 2"]
+            .into_iter()
+            .enumerate()
+        {
+            let mut r = req(key as i64 + 2, &proj, &out, main);
+            r.edits = vec![Edit {
+                path: main.into(),
+                offset: text.find(at).unwrap() as u64,
+                delete: 0,
+                insert: "q".into(),
+            }];
+            text.insert(text.find(at).unwrap(), 'q');
+            let what = format!("closed {closed}, key {key}");
+            let o = compile(&mut c, &mut view, &r);
+            assert_eq!(o.done.int_field("pages"), Some(9), "{what}: {}", o.done);
+            let (p2, o2) = snapshot(&base, &proj, &out, &what);
+            compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, main, &what);
+        }
+        let _ = c.bye();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+/// The size, the MD5 sum and the bytes of a file the run is writing, after a
+/// restart below its opening: of what this run has written so far, as for
+/// an `\input` of it, not of what the last run had left in it.
+#[test]
+fn the_size_and_sum_of_a_file_being_written_are_this_runs() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-sizeopen");
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let main = "main.tex";
+    let mut text = String::from(
+        "\\documentclass{article}\n\\newwrite\\nw\n\\begin{document}\n\\immediate\\openout\\nw=notes.txt\nStart.\n\\newpage\n",
+    );
+    for i in 1..=8 {
+        text.push_str(&format!(
+            "Page {i}. [\\pdffilesize{{notes.txt}}] [\\pdfmdfivesum file{{notes.txt}}] \
+             [\\pdffiledump length 30{{notes.txt}}]\n\\immediate\\write\\nw{{line {i}}}\\newpage\n"
+        ));
+    }
+    text.push_str("\\end{document}\n");
+    std::fs::write(proj.join(main), &text).unwrap();
+    let host = start_host("sizeopen");
+    let scratch = start_host("sizeopens");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    compile(&mut c, &mut view, &req(1, &proj, &out, main));
+    for (key, at) in ["Page 5", "Page 7", "Start"].into_iter().enumerate() {
+        let mut r = req(key as i64 + 2, &proj, &out, main);
+        r.edits = vec![Edit {
+            path: main.into(),
+            offset: text.find(at).unwrap() as u64,
+            delete: 0,
+            insert: "q".into(),
+        }];
+        text.insert(text.find(at).unwrap(), 'q');
+        compile(&mut c, &mut view, &r);
+        let what = format!("key {key}");
+        let (p2, o2) = snapshot(&base, &proj, &out, &what);
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, main, &what);
+    }
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// How many calls BOX-MEMO has replayed (`DONE.stages.boxmemo`).
 fn boxmemo_hits(done: &Json) -> i64 {
     done.get("stages")
@@ -14674,7 +14828,7 @@ fn an_attend_during_the_idle_save_is_prepared_and_the_save_goes_on() {
         let slow = [
             ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
             ("FLASHTEX_S1_LADDER", "3"),
-            ("FLASHTEX_SAVE_SLOW", "100"),
+            SAVE_SLOW,
             ("FLASHTEX_DENSE", "1"),
             ("FLASHTEX_FAR", "2"),
             ("FLASHTEX_SEGMENT_S", "0"),

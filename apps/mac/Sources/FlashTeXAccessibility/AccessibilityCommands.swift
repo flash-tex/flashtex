@@ -65,7 +65,7 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          menuItem: "Open LaTeX File…")
         case .newProject:
             return Entry(command: self, title: "New Project", shortcuts: ["⌘⌥N"], menu: "File",
-                         description: "Opens the New Project sheet: choose a folder, a project name and a template (Blank article, Article with sections, Report with chapters, Homework sheet); the files are written under <folder>/<name>, main.tex opens as the entry document and its include tree shows in the sidebar. Existing files are never overwritten without confirmation.",
+                         description: "Opens the New Project sheet: choose a folder, a project name and a template (Blank article, Article with sections, Report with chapters, Homework sheet); the files are written under <folder>/<name>, main.tex opens as the main file and its include tree shows in the sidebar. Existing files are never overwritten without confirmation.",
                          menuItem: "New Project…")
         case .newWindow:
             return Entry(command: self, title: "New Document", shortcuts: ["⌘N"], menu: "File",
@@ -73,40 +73,40 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          menuItem: "New Document")
         case .newFile:
             return Entry(command: self, title: "New File", shortcuts: ["⌃⌘N"], menu: "File",
-                         description: "Opens the New File sheet (also the sidebar's + button and the project row's context menu): a rooted .tex name, subfolders allowed, never above the project root; “Insert \\input at the caret” (on by default while the entry document is active) posts one undoable edit, then the new file opens in a tab.",
-                         requires: "a saved entry document (a project root)",
+                         description: "Opens the New File sheet (also the sidebar's + button and the project row's context menu): a rooted .tex name, subfolders allowed, never above the project folder; “Insert \\input at the caret” (on by default while the main file is active) posts one undoable edit, then the new file opens in a tab.",
+                         requires: "a saved main file (a project folder)",
                          menuItem: "New File…")
         case .renameFile:
             return Entry(command: self, title: "Rename file", shortcuts: ["File › Rename…"], menu: "File",
-                         description: "Opens the Rename sheet for the active document (also “Rename…” in a project row's context menu): a rooted name, subfolders allowed, never above the project root; the file keeps its extension unless another is typed. References are rewritten as by Move To…: one undoable edit per open document, closed documents of the include tree on disk. Refused for the entry document, with unsaved edits, or onto an existing file.",
-                         requires: "a saved entry document (a project root) and an active document that is not the entry",
+                         description: "Opens the Rename sheet for the active document (also “Rename…” in a project row's context menu): a rooted name, subfolders allowed, never above the project folder; the file keeps its extension unless another is typed. References are rewritten as by Move To…: one undoable edit per open document, closed documents of the include tree on disk. Refused for the main file, with unsaved edits, or onto an existing file.",
+                         requires: "a saved main file (a project folder) and an active document that is not the main file",
                          menuItem: "Rename…")
         case .moveFile:
             return Entry(command: self, title: "Move file", shortcuts: ["File › Move To…"], menu: "File",
-                         description: "Opens the Move to… sheet for the active document (also “Move to…” in a project row's context menu; dragging a row onto another row moves it into that row's folder, onto the tree's empty space to the project root): a rooted folder, never above the project root; every \\input, \\include, \\includegraphics, \\bibliography, \\addbibresource and \\lstinputlisting that resolved to the file is rewritten — one undoable edit per open document, closed documents of the include tree on disk. Refused for the entry document, with unsaved edits, or onto an existing file.",
-                         requires: "a saved entry document (a project root) and an active document that is not the entry",
+                         description: "Opens the Move To… sheet for the active document (also “Move To…” in a project row's context menu; dragging a row onto another row moves it into that row's folder, onto the tree's empty space to the project folder): a rooted folder, never above the project folder; every \\input, \\include, \\includegraphics, \\bibliography, \\addbibresource and \\lstinputlisting that resolved to the file is rewritten — one undoable edit per open document, closed documents of the include tree on disk. Refused for the main file, with unsaved edits, or onto an existing file.",
+                         requires: "a saved main file (a project folder) and an active document that is not the main file",
                          menuItem: "Move To…")
         case .projectFonts:
             return Entry(command: self, title: "Project fonts", shortcuts: ["File › Project › Project Fonts…"], menu: "File",
                          description: "Opens the Project Fonts sheet: the manifest's [fonts] table as four rows — Text, Math, Sans, Mono — each a searchable picker over the installed families the engine's own index finds (the Math row lists the families with an OpenType MATH table), with a sample line in the chosen family and “Class default” first. Apply writes the table into flashtex.toml (created from the template when absent; nothing is written for “Class default” everywhere without a manifest) and the preview recompiles. The document's own \\setmainfont, \\setmathfont, \\setsansfont and \\setmonofont still win.",
-                         requires: "a saved entry document (a project root)",
+                         requires: "a saved main file (a project folder)",
                          menuItem: "Project Fonts…")
         case .save:
             return Entry(command: self, title: "Save", shortcuts: ["⌘S"], menu: "File",
-                         description: "Saves the entry document as UTF-8; the editor header says “edited” while unsaved.",
+                         description: "Saves the main file as UTF-8; the editor header says “edited” while unsaved.",
                          menuItem: "Save")
         case .saveAs:
             return Entry(command: self, title: "Save As", shortcuts: ["⌘⇧S"], menu: "File",
-                         description: "Saves the entry document under a new name.",
+                         description: "Saves the main file under a new name.",
                          menuItem: "Save As…")
         case .close:
             return Entry(command: self, title: "Close", shortcuts: ["⌘W"], menu: "File",
-                         description: "Closes the active tab; with only the entry document open, closes the window (asking about unsaved edits). File › Close Window closes the window whatever tabs are open.",
+                         description: "Closes the active tab; with only the main file open, closes the window (asking about unsaved edits). File › Close Window closes the window whatever tabs are open.",
                          menuItem: "Close")
         case .showInFinder:
             return Entry(command: self, title: "Show in Finder", shortcuts: ["⌘⌥R"], menu: "File",
                          description: "Reveals the active document's file in Finder, selected (also “Reveal in Finder” in a sidebar row's context menu; right-click the project tree's empty space for the project folder itself). Nothing happens for a file that is not on disk.",
-                         requires: "a saved entry document (a project root)",
+                         requires: "a saved main file (a project folder)",
                          menuItem: "Show in Finder")
         case .compile:
             return Entry(command: self, title: "Compile now", shortcuts: ["⌘B"], menu: "File",
@@ -444,10 +444,10 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          requires: "a preview showing the document",
                          menuItem: "Reveal Caret in Preview")
         case .restoreDiscardedBuffer:
-            return Entry(command: self, title: "Restore Discarded Buffer", shortcuts: ["Edit › Restore Discarded Buffer"], menu: "Edit",
-                         description: "Brings back the unsaved text replaced by a Discard decision when another file was opened; the restored buffer stays unsaved.",
-                         requires: "a discarded buffer from this session",
-                         menuItem: "Restore Discarded Buffer")
+            return Entry(command: self, title: "Restore Discarded Text", shortcuts: ["Edit › Restore Discarded Text"], menu: "Edit",
+                         description: "Brings back the unsaved text replaced by a Discard decision when another file was opened; the restored text stays unsaved.",
+                         requires: "text discarded in this session",
+                         menuItem: "Restore Discarded Text")
         case .accessibilityHelp:
             return Entry(command: self, title: "Help window", shortcuts: ["Help › FlashTeX Accessibility Help"], menu: "Help",
                          description: "Opens the Accessibility Help window: focus order, what VoiceOver reads in each pane, and every command in this table.",
@@ -539,11 +539,11 @@ public enum FocusOrder {
              rationale: "Leads the window because it decides what the window shows; it is the keyboard path to every tool window, so no panel is reachable only by mouse.",
              container: "ContentView", sourceMarker: "ToolRail("),
         Pane(name: "Sidebar",
-             contents: "The tool column. Project: every open member as a row (“main.tex, entry, edited, active”; bibliography members say so) plus not-yet-open \\input/\\include targets (“chapter1.tex, not open, included from main.tex; activate to open”). Stacked under it when shown (it ships collapsed), Outline: Sections, Environments and Labels of the active buffer as disclosure groups, each row “section Title, line n”. In both, ↑/↓ show the file or place and the keyboard stays in the list; Return or a click moves it to the text. Problems counts moved to the status bar; the list is the bottom panel.",
+             contents: "The tool column. Project: every open member as a row (“main.tex, main file, edited, active”; bibliography members say so) plus not-yet-open \\input/\\include targets (“chapter1.tex, not open, included from main.tex; activate to open”). Stacked under it when shown (it ships collapsed), Outline: Sections, Environments and Labels of the active buffer as disclosure groups, each row “section Title, line n”. In both, ↑/↓ show the file or place and the keyboard stays in the list; Return or a click moves it to the text. Problems counts moved to the status bar; the list is the bottom panel.",
              rationale: "Answers “where am I in the project” before editing; every row is a button that drives an existing operation (switch, open include, select) so nothing is reachable only by mouse.",
              container: "WorkspaceSidebar", sourceMarker: "ProjectSection()", sourceFile: "WorkspaceSidebar.swift"),
         Pane(name: "Tabs",
-             contents: "One tab per open document (“main.tex, entry, edited”), the active one selected; a Detach button on non-entry members; then the Project menu (open \\input/\\include targets, save or detach a member, bibliography kinds), the kind indicator and the byte/UTF-16 counts.",
+             contents: "One tab per open document (“main.tex, main file, edited”), the active one selected; a Detach button on files other than the main file; then the Project menu (open \\input/\\include targets, save or detach a member, bibliography kinds), the kind indicator and the byte/UTF-16 counts.",
              rationale: "Directly above the editor because a tab changes what the editor shows; switching goes through ProjectDocuments so each document keeps its caret.",
              container: "EditorPane", sourceMarker: "DocumentTabBar()"),
         Pane(name: "Editor",

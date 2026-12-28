@@ -356,7 +356,7 @@ enum MoveTarget {
             case .ontoSelf: "cannot move a file into itself"
             case .intoDescendant: "cannot move a file into a folder under it"
             case .sameFolder: "it is already in that folder"
-            case .isEntry: "\(ProjectTemplate.entryPath) is the entry document's name"
+            case .isEntry: "\(ProjectTemplate.entryPath) is the main file's name"
             }
         }
     }
@@ -537,7 +537,7 @@ extension ProjectDocuments {
             unreadableCaptures = (error as? Refusal)?.unreadableCaptures ?? false
             return refuse((error as? Refusal)?.why ?? error.localizedDescription)
         }
-        guard let root = projectRoot else { return refuse("no project root") }
+        guard let root = projectRoot else { return refuse("no project folder") }
         let from: URL, to: URL
         switch (Self.rootedFile(path, under: root), newFileURL(newPath)) {
         case (.file(let f), .success(let t)): from = f; to = t
@@ -545,7 +545,7 @@ extension ProjectDocuments {
         case (_, .failure(let r)): return refuse(r.why)
         }
         var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: from.path, isDirectory: &isDirectory) else { return refuse("no such file under the project root") }
+        guard FileManager.default.fileExists(atPath: from.path, isDirectory: &isDirectory) else { return refuse("no such file under the project folder") }
         if isDirectory.boolValue { return refuse("it is a folder") }
         if FileManager.default.fileExists(atPath: to.path) { return refuse("\(newPath) already exists") }
         // Closed documents are read before the move: the moved file may be one of them.
@@ -683,7 +683,7 @@ extension ProjectDocuments {
 
     private func noteMove(_ o: MoveOutcome, _ done: Relocated = .init()) -> MoveOutcome {
         switch o {
-        case .moved(let f, let t, _, _, _): noteStatus("moved \(f) → \(t)" + done.summary + ". ⌘Z takes the move back.")
+        case .moved(let f, let t, _, _, _): noteStatus("Moved \(f) to \(t)" + done.summary + ". ⌘Z takes the move back.")
         case .refused(let why): noteStatus(why)
         }
         return o
