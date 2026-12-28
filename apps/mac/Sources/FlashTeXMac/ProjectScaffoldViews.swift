@@ -229,7 +229,7 @@ final class ProjectScaffoldState {
                 showCreated(created, keptOpen: keptOpen, in: opened)
                 return .opened(created.entry)
             case .blockedByUnsavedEdits:
-                note = "The files were written, but the current buffer has unsaved edits. Save or discard it, then open \(created.entry.path) with ⌘O."
+                note = "The files were written, but this document has unsaved edits. Save or discard them, then open \(created.entry.path) with ⌘O."
                 return .refused("unsaved edits")
             case .saveFailed, .readFailed:
                 note = model.captureNote ?? "could not open the new main.tex"
@@ -296,7 +296,7 @@ final class ProjectScaffoldState {
                 guard let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) else { continue }
                 let snapshot = DirtySnapshot(file: url.standardizedFileURL.path, text: text, diskSha256: nil, savedAt: Date(),
                                              reason: "its text before New Project replaced it")
-                guard model.dirtySnapshots.write(snapshot) != nil else {
+                guard model.storeSnapshot(snapshot) != nil else {
                     note = "Not created: the current text of \(rel) could not be kept (\(model.dirtySnapshots.lastError ?? "snapshot store not writable"))."
                     return .stopped(.refused("snapshot not kept"))
                 }
@@ -449,9 +449,9 @@ struct NewProjectSheet: View {
         guard model.hasUnsavedDocuments else { state.createProject(); return }
         let alert = NSAlert()
         alert.messageText = "Save changes to \(model.unsavedDocumentsDescription) before creating the project?"
-        alert.informativeText = "Discarded text stays recoverable: \(model.discardRecoveryRoutes)"
+        alert.informativeText = "If you don't save, the text can still be brought back: \(model.discardRecoveryRoutes)"
         alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Discard")
+        alert.addButton(withTitle: "Don't Save")
         alert.addButton(withTitle: "Cancel")
         switch alert.runModal() {
         case .alertFirstButtonReturn:
@@ -584,7 +584,7 @@ struct MoveSheet: View {
         let resolved = MoveTarget.resolve(path: path, intoFolder: state.moveTo)
         VStack(alignment: .leading, spacing: DS.Space.l) {
             FileSheetTitle(verb: "Move", path: path)
-            TextField("Folder (empty for the project root)", text: $state.moveTo)
+            TextField("Folder (empty for the project folder)", text: $state.moveTo)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityIdentifier("project.move.folder")
                 .onSubmit { if case .success = resolved { Task { await state.move(path) } } }

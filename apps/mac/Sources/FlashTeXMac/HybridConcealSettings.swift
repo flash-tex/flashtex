@@ -31,14 +31,14 @@ struct HybridConcealSettingsView: View {
         Form {
             Section {
                 Toggle("Conceal LaTeX markup", isOn: binding(\.enabled))
-                    .help("Shows \\alpha as α, \\textbf{x} as a bold x and similar, until the insertion point reaches them. The text itself never changes.")
+                    .help("Shows \\alpha as α, \\textbf{x} as a bold x and similar, until the caret reaches them. The text itself never changes.")
                 Picker("Show the source", selection: binding(\.reveal)) {
                     ForEach(HybridConceal.Reveal.allCases) { Text($0.label).tag($0) }
                 }
                 .pickerStyle(.radioGroup)
                 .disabled(!prefs.conceal.enabled)
                 .accessibilityLabel("When concealed markup shows its source")
-                .help("On the caret's line: the whole line shows its source while the insertion point or a selection is on it. At the caret: only the construct the insertion point touches. Always: nothing is concealed.")
+                .help("On the caret's line: the whole line shows its source while the caret or a selection is on it. At the caret: only the command or symbol the caret touches. Always: nothing is concealed.")
                 SettingsNote("Display only: copying, Find, undo, saving, compiling and VoiceOver always use the source.")
             }
             Section("Conceal") {

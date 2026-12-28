@@ -282,7 +282,7 @@ extension EditorIntelligence {
         var unknown: Bool
 
         var summary: String {
-            if unknown { return "Resolved against the project root when the document is saved." }
+            if unknown { return "Resolved against the project folder when the document is saved." }
             if let resolved { return "Resolves to " + resolved }
             let tried = candidates.prefix(3).joined(separator: ", ")
             return "No file found — tried " + tried + (candidates.count > 3 ? ", …" : "")

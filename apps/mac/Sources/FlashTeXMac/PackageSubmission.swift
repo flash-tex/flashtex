@@ -96,7 +96,7 @@ final class PackageState {
             return "Save the document first: a paper is packed from its project folder."
         }
         if model.engineV3.confineRoots(for: model) != nil {
-            return "An untrusted project or a Live Share session cannot be packed: that typesets it without the read limits the editor's own compiles use. Trust the project first."
+            return "A project you have not trusted, or one in a Live Share session, cannot be packed: that typesets it without the limits that keep it to its own folder. Trust the project, or end the session, first."
         }
         return nil
     }
@@ -123,11 +123,11 @@ final class PackageState {
         let main = EngineV3Session.mainFile(model: model)
         let mode = EngineV3Session.mode(model, main: main).mode
         guard let cli = cliOverride ?? EngineV3.locateCLI() else {
-            phase = .failed("The flashtex command line was not found (FlashTeX.app/Contents/Helpers/flashtex).")
+            phase = .failed("Part of this copy of FlashTeX is missing. Reinstalling FlashTeX brings it back.")
             return
         }
         guard let host = hostOverride ?? EngineV3.locateHost(mode: mode) else {
-            phase = .failed("The engine host was not found, so the paper cannot be typeset.")
+            phase = .failed("Part of this copy of FlashTeX is missing. Reinstalling FlashTeX brings it back.")
             return
         }
         var made: CompareRun?
@@ -168,7 +168,7 @@ final class PackageState {
         guard generation == self.generation else { return }
         run = nil
         if result.signaled {
-            phase = .failed("flashtex pack stopped unexpectedly (signal \(result.status)).")
+            phase = .failed("Packing stopped unexpectedly (signal \(result.status)). Try again.")
             return
         }
         guard result.status == 0, let archive = result.pdf, let answer = SubmissionPack.answer(stdout: result.stdout) else {
