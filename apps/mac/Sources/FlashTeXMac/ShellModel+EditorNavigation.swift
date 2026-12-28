@@ -6,7 +6,12 @@ import FlashTeXProtocol
 /// Rename Symbol…, Wrap Selection in Environment…, Wrap Selection in
 /// Command…, Go to Symbol…, Go to Line….
 struct EditorNavigationState: Equatable {
-    var renameShown = false
+    /// Closing the sheet (Cancel, Esc) ends an Apply still at work on its plan.
+    var renameShown = false {
+        didSet { if !renameShown, oldValue { renameApply &+= 1 } }
+    }
+    /// Which Apply may still change the documents (`applyRenameSymbol`).
+    var renameApply = 0
     var renameSymbol: EditorNavigation.Symbol?
     /// The name in the field. A plan is for one name only: changing the name
     /// drops it, so Apply (and Return) can never write the earlier name.
@@ -255,7 +260,10 @@ extension ShellModel {
         guard let reviewed = editorNavigation.renamePlan, !editorNavigation.renameApplying else { return } // (a second click)
         editorNavigation.renameApplying = true
         defer { editorNavigation.renameApplying = false }
+        let apply = editorNavigation.renameApply
         await planRenameSymbol()
+        // The sheet was closed while the project was read: nothing is renamed.
+        guard editorNavigation.renameApply == apply else { return }
         guard let plan = editorNavigation.renamePlan else { return } // refused now; the status says why
         guard plan == reviewed else {
             editorNavigation.renameStatus = "The project changed since the plan, so nothing was renamed. Check the new plan. " + editorNavigation.renameStatus
