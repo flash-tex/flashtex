@@ -360,6 +360,14 @@ impl<M: Metrics> Builder<'_, M> {
                 }
                 None => self.raw("a shading (sh)", text, true),
             },
+            // Optional content (ocgx2, ocg-p, animate's layers): whether it
+            // shows depends on the catalog's /OCProperties, which the
+            // display list does not carry (as in the pdfTeX engine's
+            // `displaylist::interp`).
+            b"BDC" if a.first().and_then(Obj::as_name) == Some(b"OC") => {
+                let what = "optional content (BDC /OC)".to_string();
+                self.cur().unsupported(what, None);
+            }
             b"BMC" | b"BDC" | b"EMC" | b"MP" | b"DP" | b"ri" | b"i" | b"d0" | b"d1" | b"BX"
             | b"EX" => {}
             b"Tr" => {
@@ -962,6 +970,20 @@ mod tests {
             .any(|i| matches!(i, Item::StrokeColor(c) if c.0 == vec![1.0, 0.0, 0.0])));
         assert_eq!(built.dl.unsupported, vec!["a shading (sh)".to_string()]);
         assert_eq!(built.sup.raw[0].as_ref().unwrap().ops, b"/Sh sh");
+    }
+
+    /// ocgx2's layers: a hidden one must not show in the preview as if it
+    /// were visible. Other marked content is drawn as before.
+    #[test]
+    fn optional_content_is_unsupported() {
+        let build = |ops: &str| {
+            let page = page_bytes(&special(ops));
+            Builder::page(&mut Doc::new(), &NoTfm, 1000, 1, &page).unwrap()
+        };
+        let layer = build("pdf:literal direct /OC /oc1 BDC 0 0 9 9 re f EMC");
+        assert_eq!(layer.dl.unsupported, ["optional content (BDC /OC)"]);
+        let tagged = build("pdf:literal direct /P <</MCID 0>> BDC 0 0 9 9 re f EMC");
+        assert!(tagged.dl.unsupported.is_empty());
     }
 
     /// `pdf:put @resources` holds for the whole stream: pgf's `transparency
