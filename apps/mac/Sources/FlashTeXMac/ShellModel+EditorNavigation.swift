@@ -482,6 +482,7 @@ extension ShellModel {
         switch EditorNavigation.resolveLineTarget(activeText, input: typed, caret: caretUTF16) {
         case .failure(let h):
             editorNavigation.goToLineHint = h.message
+            VoiceOver.say(h.message, .high)
             return false
         case .success(let target):
             editorNavigation.goToLineRestore = nil

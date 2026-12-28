@@ -1486,6 +1486,7 @@ extension ShellModel {
             guard let outcome else { return } // closed, renamed or another project meanwhile
             switch outcome {
             case .saved(let p, _): captureNote = "Saved \(p)"
+                statusSpeech.skip(captureNote: nil) // said again for a second ⌘S
             case .conflict(let c):
                 captureNote = c.summary
                 if !Self.runningUnderXCTest { resolveDocumentConflictPanel(path) } // ⌘S asks, as for the entry
@@ -2346,6 +2347,8 @@ extension ShellModel {
             engineDocumentSaved(from: before, manifest: settings) // EngineChoice.swift: Save As / first save reads the new project's manifest, records the file
             savedText = text
             noteSaveConfirmation("Saved \(url.lastPathComponent)" + (recreated ? " (recreated; it had been deleted on disk)" : ""), for: url)
+            // VoiceOver hears every save asked for, and no autosave.
+            statusSpeech.skip(captureNote: notesFailure ? nil : captureNote)
             if let before, before.standardizedFileURL != url.standardizedFileURL {
                 noteFilesNaming(before, afterSavingAs: url)
                 dirtySnapshots.removeRunning(for: before) // its text is in `url` now

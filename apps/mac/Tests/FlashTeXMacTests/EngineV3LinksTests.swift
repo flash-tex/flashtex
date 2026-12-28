@@ -211,6 +211,15 @@ final class EngineV3LinksTests: XCTestCase {
             pages.mouseUp(with: event)
         }
 
+        // VoiceOver: the line that holds the links offers each of them.
+        let lines = try XCTUnwrap(pages.heldPageView(0)).axElements()
+        let line = try XCTUnwrap(lines.first { ($0.accessibilityValue() as? String)?.hasPrefix("See") == true })
+        let actions = (line.accessibilityCustomActions() ?? []).filter { $0.name.hasPrefix("Follow link: ") }
+        XCTAssertEqual(actions.map(\.name).sorted(), ["Follow link: 2", "Follow link: https://example.com/flashtex"])
+        XCTAssertEqual(actions.first { $0.name.hasSuffix("flashtex") }?.handler?(), true)
+        XCTAssertEqual(opened, [URL(string: "https://example.com/flashtex")!])
+        opened = []
+
         // Escape gives the keyboard back to the text.
         let token = model.selection?.token ?? 0
         pages.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,

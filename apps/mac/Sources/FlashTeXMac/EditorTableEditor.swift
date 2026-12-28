@@ -390,6 +390,7 @@ extension ShellModel {
 
     func refuseTableEditor(_ message: String) {
         navigationNote = message
+        statusSpeech.skip(note: message)
         tableEditor.refuse(message)
     }
 }

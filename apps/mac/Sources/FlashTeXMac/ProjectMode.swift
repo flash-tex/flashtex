@@ -113,6 +113,7 @@ extension ShellModel {
             ? "Unicode mode: this project is typeset like XeLaTeX (flashtex.toml)."
             : "Classic mode: this project is typeset like pdfLaTeX (flashtex.toml)."
         navigationNote = message
+        statusSpeech.skip(note: message)
         FlashTeXLog.write("mode: \(mode.rawValue), written to \(reply.path)")
         NSAccessibility.post(element: NSApplication.shared, notification: .announcementRequested,
                              userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
