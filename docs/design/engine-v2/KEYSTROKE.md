@@ -128,8 +128,8 @@ These cases would otherwise go far back:
 
 **From the format, the slow way**: at the first open without a stored state; when the preamble's key
 fails and no preamble line serves; on a new calendar day (`\today`); when a font file in use
-changed; when a run ran short of memory; when a result depended on memory TeX never set; and when a
-restore fails.
+changed; when a run ran short of memory; when a result depended on memory TeX never set; when a
+restore fails; and when the kept pages' output cannot be written, on a full disk for example.
 
 ## 4. When the old pages stay
 
