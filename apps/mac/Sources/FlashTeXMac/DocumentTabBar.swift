@@ -321,6 +321,7 @@ extension ShellModel {
     @discardableResult
     func closeTab(_ path: String, ask: @escaping @MainActor (ShellModel, String) async -> CloseTabAnswer = ShellModel.askBeforeClosingTab) -> Task<CloseTabOutcome, Never> {
         if let closing = closingTabs[path] { return closing }
+        if isComposing(path) { commitComposition() }
         let closing = Task<CloseTabOutcome, Never> {
             defer { closingTabs[path] = nil }
             var discarding = false

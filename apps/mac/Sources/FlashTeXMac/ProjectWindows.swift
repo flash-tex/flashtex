@@ -292,6 +292,7 @@ final class ProjectWindows {
     /// text; Don't Save keeps it as a dirty snapshot, as quitting does.
     func shouldClose(_ id: ProjectWindowID, ask: (ShellModel) -> AppDelegate.QuitAnswer = AppDelegate.askBeforeQuitting) -> Bool {
         guard !terminating, let model = entries.first(where: { $0.id == id })?.model else { return true }
+        model.commitComposition()
         if model.documentURL != nil { model.flushPendingAutosave() }
         guard AppDelegate.quitNeedsAsking(model) else { return true }
         switch ask(model) {

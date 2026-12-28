@@ -302,7 +302,7 @@ final class EditorDiagnosticsTests: XCTestCase {
         XCTAssertEqual(items.map(\.id), ["r#1@main.tex:6..<12", "r#0@main.tex:17..<23", "r#2@main.tex:29..<34"],
                        "navigation is in document order")
         XCTAssertEqual(EditorDiagnosticNavigation.summary(items), "1 error, 2 warnings")
-        XCTAssertEqual(EditorDiagnosticNavigation.summary([]), "no diagnostics")
+        XCTAssertEqual(EditorDiagnosticNavigation.summary([]), "no problems")
 
         // From the top: next is the error on line 1.
         let first = try XCTUnwrap(EditorDiagnostics.step(marks, fromUTF16: 0, forward: true, in: text))
