@@ -95,7 +95,7 @@ impl Session {
             || self.defpatch.contains_key(&to)
             || system::run().recorder
             || crate::pdftex::garbage_read_pending();
-        if !plain || other || !self.can_abandon() {
+        if !plain || other || self.is_dead() || !self.can_abandon() {
             return Err("not a plain run".into());
         }
         // (what is lost either way: settled, the old run's pages after this
