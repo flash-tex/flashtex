@@ -7863,7 +7863,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ftx-group-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.png");
-        std::fs::write(&file, png((1, 1, 8, 6), &[])).unwrap();
+        let pixel = compress(&[0, 200, 30, 30, 128]); // (a row: no filter, RGBA)
+        std::fs::write(&file, png((1, 1, 8, 6), &[(b"IDAT", &pixel)])).unwrap();
         let mut doc = Doc::new();
         let body = special(&format!(
             "pdf:image width 10pt height 10pt ({})",
