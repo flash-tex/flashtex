@@ -976,6 +976,7 @@ fn run_job(
                     ("event".to_string(), js("settled")),
                     ("ran".to_string(), Json::Bool(ran_any)),
                     ("rounds".to_string(), Json::Int(rounds as i64)),
+                    ("skipped".to_string(), Json::Int(memory.skipped() as i64)),
                 ];
                 if again && rounds >= compile::MAX_ROUNDS {
                     f.push(("limit".into(), Json::Bool(true)));
