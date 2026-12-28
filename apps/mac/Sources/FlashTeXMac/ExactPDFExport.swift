@@ -34,7 +34,9 @@ extension ShellModel {
         Task {
             guard let out = await panel.choose(for: self) else { return }
             rememberExportDirectory(of: out)
-            exportPDFEngineV3(to: .recordingCurrentDisk(out))
+            exportPDFEngineV3(to: .recordingCurrentDisk(out)) { [weak self] report in
+                if case .failed(let why) = report.state { self?.reportExportFailure(why) }
+            }
         }
     }
 
