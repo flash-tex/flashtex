@@ -1,18 +1,14 @@
 #!/usr/bin/env python3
-"""Edit replay through flashtex-host-unicode against cold compiles (M3's
-"incremental soundness sweeps on Unicode", as far as Unicode mode has an
-incremental path today).
+"""Edit replay through flashtex-host-unicode with and without hot spares.
 
     python3 tools/unicode-m3/host_sweep.py --host flashtex-host-unicode --client dl3-client
         --cases-dir DIR [--cases GLOB ...] [--edits N] [--json OUT]
 
-Unicode mode has no incremental engine yet (docs/design/xetex/INCREMENTAL.md
-§5: checkpoints, restart and convergence come after the runtime extraction),
-so Classic's soundness sweeps (tools/incr-bench, sweeps.yml: incremental equal
-to cold, frame by frame) have nothing to sweep. What a Unicode keystroke does
-reuse is the host's state between compiles: the hot spare (a run started
-ahead and stopped after the format, taken if nothing it read has changed),
-the format cache and the `.aux` passes. This sweep checks that reuse: each
+This was written before Unicode mode had an incremental engine. That one is
+checked by tools/incr-bench/unicode_sweep.py (sweeps-unicode.yml): incremental
+equal to cold, frame by frame. This sweep checks the reuse of hot spares (a run
+started ahead and stopped after the format, taken if nothing it read has
+changed), the format cache and the `.aux` passes: each
 document gets a scripted series of edits (a word in the body, a new
 section, a cross-reference, a preamble line, a revert), and after each edit
 the document is compiled by host A (spares on, the app's configuration) and,

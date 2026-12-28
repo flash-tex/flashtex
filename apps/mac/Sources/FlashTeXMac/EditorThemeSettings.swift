@@ -99,7 +99,7 @@ struct EditorThemeSettingsView: View {
                     prefs.codeThemeID = EditorColorTheme.defaultID
                 } catch { message = "Could not delete the theme: \(error.localizedDescription)" }
             }
-        } message: { Text("Its file is removed from your themes folder.") }
+        } message: { Text("Its file is deleted from your themes folder. This cannot be undone.") }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Theme preferences")
     }

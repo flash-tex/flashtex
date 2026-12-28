@@ -90,7 +90,7 @@ extension ShellModel {
             guard let self else { return }
             switch report.state {
             case .succeeded(let bytes, let sha):
-                self.captureNote = "Exported PDF (\(bytes) bytes, sha256 \(sha.prefix(12))) to \(destination.url.path)"
+                self.captureNote = "Exported the PDF to \(destination.url.path)"
             case .cancelled:
                 self.captureNote = "Export cancelled; nothing was written to \(destination.url.lastPathComponent)."
             case .failed(let reason):

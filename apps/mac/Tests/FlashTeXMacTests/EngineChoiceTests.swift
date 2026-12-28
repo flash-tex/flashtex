@@ -376,7 +376,7 @@ final class EngineChoiceTests: XCTestCase {
         XCTAssertEqual(m.engineAnnouncements, [PreviousEngineNoticeBanner.headline])
         XCTAssertEqual(EngineChoiceStore.entry(for: file), .init(engine: "new", source: .record), "the record now says new")
         XCTAssertEqual(lines, ["engine: new (classic) main.tex"], "the line the attribution tools read")
-        XCTAssertTrue(PreviousEngineNoticeBanner.detail.contains("previous engine, which has been retired"), PreviousEngineNoticeBanner.detail)
+        XCTAssertTrue(PreviousEngineNoticeBanner.detail.contains("has been retired"), PreviousEngineNoticeBanner.detail)
         m.previousEngineNotice = false // Dismiss
 
         let again = model { nil }

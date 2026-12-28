@@ -435,7 +435,7 @@ final class ProjectPackagesTests: XCTestCase {
         let bare = ShellModel()
         bare.projectPackages.present()
         XCTAssertFalse(bare.projectPackages.shown)
-        XCTAssertTrue(bare.navigationNote?.contains("Save the entry document first") == true, bare.navigationNote ?? "")
+        XCTAssertTrue(bare.navigationNote?.contains("Save the main file first") == true, bare.navigationNote ?? "")
         let r = resolvePayload([needsConsent("cancel"), fetched("x"), fetched("y", from: "cache")])
         XCTAssertEqual(r.cache, "/tmp/cache")
         XCTAssertEqual(r.policy.fetch, "ask")
