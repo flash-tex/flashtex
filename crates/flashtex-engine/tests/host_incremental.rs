@@ -7697,6 +7697,11 @@ fn a_reopen_after_closing_in_a_compile_equals_a_scratch_compile() {
 /// The viewport of the S₁ tests (0-based): S₁ is taken a page or two before.
 const S1_VIEW: u32 = 12;
 
+/// An idle save that takes long enough to be interrupted (milliseconds per
+/// 100 looks for a waiting key). A save looks very often (#3312): at 100, one
+/// of these tests took 18 minutes on GitHub.
+const SAVE_SLOW: (&str, &str) = ("FLASHTEX_SAVE_SLOW", "6");
+
 /// A document for the S₁ tests: a table of contents, a forward reference,
 /// and a file read (and closed) on the first page.
 fn s1_doc() -> (String, String) {
@@ -9929,7 +9934,7 @@ fn a_key_during_the_idle_save_does_not_wait_for_it() {
     let env = [
         ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
         ("FLASHTEX_S1_LADDER", "3"),
-        ("FLASHTEX_SAVE_SLOW", "100"),
+        SAVE_SLOW,
     ];
     let host = start_host_lines("s1key", &env, Some(tx));
     let mut c = Client::connect(&host.1).unwrap();
@@ -10263,7 +10268,7 @@ fn a_host_whose_app_quits_leaves_what_the_reopen_needs() {
         env[2],
         ("FLASHTEX_HOST_CRASH_LOG", ends.to_str().unwrap()),
     ];
-    let slow_save = [env[0], env[1], env[2], ("FLASHTEX_SAVE_SLOW", "100")];
+    let slow_save = [env[0], env[1], env[2], SAVE_SLOW];
     let files = |d: &Path| {
         let mut v: Vec<_> = std::fs::read_dir(d)
             .unwrap()
@@ -14837,7 +14842,7 @@ fn an_attend_during_the_idle_save_is_prepared_and_the_save_goes_on() {
         let slow = [
             ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
             ("FLASHTEX_S1_LADDER", "3"),
-            ("FLASHTEX_SAVE_SLOW", "100"),
+            SAVE_SLOW,
             ("FLASHTEX_DENSE", "1"),
             ("FLASHTEX_FAR", "2"),
             ("FLASHTEX_SEGMENT_S", "0"),
