@@ -1286,6 +1286,46 @@ fn files_written_on_after_a_stopped_run() {
     check("files-after-stop", &steps);
 }
 
+/// A file written, closed, read and opened again in every part (a part's
+/// answers), and a key on the first page: the run that joins the last one's
+/// pages has the file as that one held it there. It had been given what the
+/// last run left at its end, of a later opening: the next part read that.
+#[test]
+fn a_file_written_anew_after_the_run_joins_the_last_one() {
+    let mut body = String::new();
+    for i in 1..=12 {
+        body.push_str(&format!(
+            "{}\\immediate\\write\\nw{{Answer {i} {}.}}\n",
+            filler(&format!("S{i}"), 6),
+            "word ".repeat(i % 5)
+        ));
+        if i % 3 == 0 {
+            body.push_str("\\immediate\\closeout\\nw\n\\input{answers.txt}\n\\immediate\\openout\\nw=answers.txt\n");
+        }
+    }
+    let doc = |at: &str, typed: &str| {
+        format!(
+            "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\newwrite\\nw\n\\begin{{document}}\n\\immediate\\openout\\nw=answers.txt\n{body}\\end{{document}}\n"
+        )
+        .replacen(at, &format!("{at}{typed}"), 1)
+    };
+    let mut steps = vec![step(vec![w("main.tex", doc("S1 1", ""))])];
+    for (i, ms) in [None, Some(60), Some(90), Some(120)]
+        .into_iter()
+        .enumerate()
+    {
+        // (stopped before or after it joins, and the next key)
+        let typed = "ab".repeat(i + 1);
+        steps.push(Step {
+            cancel_ms: ms,
+            ..step(vec![w("main.tex", doc("S1 1", &typed))])
+        });
+        steps.push(step(vec![w("main.tex", doc("S1 1", &format!("{typed}c")))]));
+        steps.push(step(vec![w("main.tex", doc("S5 1", &typed))]));
+    }
+    check_noting("written-anew", &steps, &["[conv] jumped at page"]);
+}
+
 /// Edits saved while a compile runs (not cancelled), in the main file and
 /// in an `\input` file, early and late: the next compile sees them.
 #[test]

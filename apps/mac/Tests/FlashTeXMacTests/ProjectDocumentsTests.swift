@@ -338,7 +338,7 @@ final class ProjectDocumentsTests: XCTestCase {
         let chapterURL = project.root.appendingPathComponent("project/chapter.tex")
         // The entry document is not this API's business.
         let entry = p.saveDocumentNow("main.tex")
-        guard case .failed(let why) = entry, why.contains("entry") else { return XCTFail("\(entry)") }
+        guard case .failed(let why) = entry, why.contains("main file") else { return XCTFail("\(entry)") }
         // Clean save: the file holds exactly the buffer; the baseline follows.
         p.switchDocument(to: "chapter.tex")
         model.updateActiveText("Chapter one, saved.\n")
