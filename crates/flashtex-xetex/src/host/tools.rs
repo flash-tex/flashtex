@@ -38,6 +38,14 @@ pub struct Memory {
     said: HashMap<String, [u8; 32]>,
 }
 
+impl Memory {
+    /// How many programs a `skip` was said of that still holds: 0 takes the
+    /// client's note of one down (`settled`'s `skipped`).
+    pub fn skipped(&self) -> usize {
+        self.said.len()
+    }
+}
+
 struct Rule {
     tool: &'static str,
     /// The source, relative to the output directory.
@@ -547,11 +555,13 @@ pub fn after_compile(
     running: &Arc<Mutex<Running>>,
 ) -> (bool, bool) {
     let (mut ran, mut changed) = (false, false);
+    let mut now = HashMap::new();
     for r in rules(job) {
         if running.lock().unwrap().cancelled {
             break;
         }
         let key = r.key();
+        now.insert(key.clone(), r.state);
         // Through the capped, handle-checked reader: a `.bbl` that is a
         // FIFO, a device or a link out of the project is missing, never
         // opened blocking or read without limit (REVIEW-SEC2 on #2403).
@@ -617,6 +627,7 @@ pub fn after_compile(
             skip(&missing_why, memory);
             continue;
         };
+        now.remove(&key); // (it runs: no skip of it holds)
         send_json(
             out,
             kind::TOOL,
@@ -779,6 +790,10 @@ pub fn after_compile(
         }
         let done = done.into_iter().map(|(k, v)| (k.to_string(), v));
         send_json(out, kind::TOOL, &Json::Obj(done.collect()));
+    }
+    // a skip that no longer holds is said again when it comes back
+    if !running.lock().unwrap().cancelled {
+        memory.said.retain(|k, s| now.get(k) == Some(s));
     }
     (ran, changed)
 }

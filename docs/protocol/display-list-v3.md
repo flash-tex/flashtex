@@ -1493,10 +1493,12 @@ tools made, and asks again when it is done).
   missing, or the program is not available (biber with no TeX Live:
   "biber is not available: no TeX Live is installed, …"). Said once per state of its
   sources.
-- `"event": "settled"`: `{"ran", "rounds", "limit"?}` — the client's
+- `"event": "settled"`: `{"ran", "rounds", "skipped"?, "limit"?}` — the client's
   compile and its follow-ups are done as far as tools go (sent once per
   cycle, also when no tool was needed): `ran`, whether any program ran;
-  `rounds`, the follow-up compiles; `limit`, stopped after 5 rounds.
+  `rounds`, the follow-up compiles; `skipped`, how many programs a `skip` was
+  said of that still holds (0: take its note down); `limit`, stopped after 5
+  rounds.
 
 ### 6.5 `CANCEL`, `BYE`
 
