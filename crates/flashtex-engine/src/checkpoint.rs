@@ -398,13 +398,19 @@ static HINTED: (std::sync::Mutex<()>, std::sync::Condvar) =
 /// (`\newcommand{}` in a beamer deck's preamble, on the way to
 /// `\newcommand{\name}`; pdfTeX never ends there either).
 static LOOK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-const LOOK_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
+const LOOK_AFTER: std::time::Duration = std::time::Duration::from_millis(250);
 
-/// Engine time without a checkpoint after which newer work ends a run. A
-/// healthy one may need long (a page of `\ce` formulas, 2.4 s): given up,
-/// it starts again with the next key, so each time in a row
-/// ([`GIVEN_UP`]) it gets twice as long.
-const LONG_RUN_S: f64 = 3.0;
+/// Engine time without a checkpoint after which newer work ends a run, at
+/// least and at most: between them, a quarter more than the longest time a
+/// run of this process went without one and then came to it ([`SLOWEST`]; a
+/// page of `\ce` formulas, 2.4 s). A healthy run given up all the same
+/// starts again with the next key, so each time in a row ([`GIVEN_UP`]) it
+/// gets twice as long.
+const LONG_RUN_S: (f64, f64) = (1.0, 3.0);
+
+/// The longest time between two checkpoints of a run so far, in
+/// microseconds of engine time.
+static SLOWEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Runs given up in a row, none reaching a checkpoint in between.
 static GIVEN_UP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -2940,8 +2946,13 @@ impl Globals {
         };
         // (a run from the format has no checkpoint until late in the
         // preamble, however long its packages take)
-        let first = if l.has_checkpoint { 1.0 } else { 3.0 };
-        let limit = LONG_RUN_S * first * f64::from(1u32 << GIVEN_UP.load(Relaxed).min(6));
+        let once = if l.has_checkpoint {
+            let slowest = SLOWEST.load(Relaxed) as f64 / 1e6;
+            (1.25 * slowest).clamp(LONG_RUN_S.0, LONG_RUN_S.1)
+        } else {
+            3.0 * LONG_RUN_S.1
+        };
+        let limit = once * f64::from(1u32 << GIVEN_UP.load(Relaxed).min(6));
         if crate::os::thread_cpu_s() - l.last_checkpoint_cpu < limit {
             look_later();
             return;
@@ -3323,7 +3334,12 @@ impl Globals {
                     .retain(|(i, _)| Some(*i) == s0 || Some(*i) == aux);
                 l.seconds += t.elapsed().as_secs_f64();
                 l.last_checkpoint = Some(std::time::Instant::now());
-                l.last_checkpoint_cpu = crate::os::thread_cpu_s();
+                let now = crate::os::thread_cpu_s();
+                if l.has_checkpoint {
+                    let took = (now - l.last_checkpoint_cpu).max(0.0) * 1e6;
+                    SLOWEST.fetch_max(took as u64, std::sync::atomic::Ordering::Relaxed);
+                }
+                l.last_checkpoint_cpu = now;
                 l.has_checkpoint = true;
                 GIVEN_UP.store(0, std::sync::atomic::Ordering::Relaxed);
                 l.lines_at_checkpoint = l.lines;
