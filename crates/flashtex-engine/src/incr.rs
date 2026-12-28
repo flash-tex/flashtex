@@ -13612,9 +13612,12 @@ impl Session {
             }
             rep.status = status;
             rep.rerun_pages += obs.pages_from_here();
-            // (the later pages are stale until the next compile, as a stopped
-            // run's are)
-            rep.pages = obs.pages_so_far().max(self.pages.len());
+            rep.pages = obs.pages_so_far();
+            if again {
+                // (the later pages are stale until the next compile, as a
+                // stopped run's are)
+                rep.pages = rep.pages.max(self.pages.len());
+            }
             self.take_s0_of_stopped(&obs)?;
             self.keep_stopped(obs, t0, rep, true);
             return Ok(());
