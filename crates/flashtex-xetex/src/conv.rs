@@ -298,14 +298,14 @@ impl Old {
     /// All the old run wrote of output file `path`, open after its first
     /// `opens` output opens: what it held when the run opened it again later
     /// (closed, read and written anew), else what the run left at its end.
-    fn old_bytes(&self, path: &str, opens: usize) -> Option<&Vec<u8>> {
+    fn old_bytes(&self, path: &str, opens: usize) -> Option<&[u8]> {
         let same = |q: &String| out_key_of(q) == out_key_of(path);
         let (before, since) = self.old_opens.split_at_checked(opens)?;
         if !since.iter().any(same) {
-            return self.old_files.get(path);
+            return self.old_files.get(path).map(|d| &d[..]);
         }
         match self.old_instances.get(before.iter().rposition(same)?)? {
-            Some(Instance::Bytes(d)) => Some(&**d),
+            Some(Instance::Bytes(d)) => Some(&d[..]),
             _ => None,
         }
     }
