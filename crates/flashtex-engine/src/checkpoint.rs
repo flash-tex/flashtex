@@ -295,6 +295,8 @@ pub enum Action {
 /// included (`crate::incr`).
 pub trait Observer {
     fn on_checkpoint(&mut self, g: &mut Globals, id: CheckpointId, why: Point) -> Action;
+    /// A page was shipped after which no checkpoint could be taken.
+    fn on_page_without_checkpoint(&mut self, _g: &mut Globals) {}
     /// A segment checkpoint is due while `Layer::segment_hold` holds them
     /// back: whether to take it anyway, because the observer would stop the
     /// run there (a preemption point stays one: DESIGN.md §5.2).
@@ -3246,7 +3248,15 @@ impl Globals {
                     }
                 }
             }
-            Err(e) => self.layer().errors.push(e),
+            Err(e) => {
+                self.layer().errors.push(e);
+                if why == Point::Shipout {
+                    if let Some(mut obs) = self.layer().observer.take() {
+                        obs.on_page_without_checkpoint(self);
+                        self.layer().observer = Some(obs);
+                    }
+                }
+            }
         }
     }
 
@@ -3437,8 +3447,8 @@ impl Globals {
     /// made: some level of the nest is in internal vertical mode.
     fn in_vertical_box(&self) -> bool {
         let internal = -crate::generated::consts::vmode;
-        self.cur_list.mode_field as i32 == internal
-            || (1..self.nest_ptr).any(|k| self.nest[k as usize].mode_field as i32 == internal)
+        self.cur_list.mode_field == internal
+            || (1..self.nest_ptr).any(|k| self.nest[k as usize].mode_field == internal)
     }
 
     /// From `pdf_write_obj` (`dl_obj`): a raw object (`\pdfobj`) was

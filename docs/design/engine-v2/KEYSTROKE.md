@@ -6,9 +6,17 @@ linked below explain single mechanisms. It covers the pdfTeX engine and its host
 `crates/flashtex-engine`). Unicode mode is a separate, simpler engine:
 [xetex/INCREMENTAL.md](../xetex/INCREMENTAL.md).
 
-**The promise.** Once a document has settled, its pages, click positions, output files and log are
+**The goal.** Once a document has settled, its pages, click positions, output files and log are
 those of a compile from scratch of the same text. Everything below only decides how much work is
 skipped on the way there.
+
+**Known fault (2026-12-27).** One document breaks this. After it has been opened and closed twice,
+opened again, and a letter typed 120 ms later, one line on page 8 has word spaces of 4.09 pt instead
+of 3.87 pt. The line stays wrong after the document has settled, in the preview and in the PDF the
+engine wrote. The app's export was not tried. It happened in 6 runs of 6 with remembered boxes on
+(the default) and in none of 6 with `FLASHTEX_BOXMEMO=off`. The document is a generated 39-page
+report with microtype, TikZ, fancyhdr, hyperref and four chapters. No other document is known to
+show it, and the cause is not known.
 
 ## The short version
 
