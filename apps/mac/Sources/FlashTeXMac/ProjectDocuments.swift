@@ -232,10 +232,10 @@ enum ProjectIncludes {
         case empty, absolute, escapesRoot, forbiddenCharacter(Character)
         var description: String {
             switch self {
-            case .empty: "path is empty"
-            case .absolute: "path must be project-relative, not absolute"
-            case .escapesRoot: "path escapes the project root via '..'"
-            case .forbiddenCharacter(let c): "path contains forbidden character \(String(reflecting: c))"
+            case .empty: "the name is empty"
+            case .absolute: "a path here starts in the project folder, not with / or ~"
+            case .escapesRoot: "that is outside the project folder"
+            case .forbiddenCharacter(let c): "a file name cannot hold \(String(reflecting: c))"
             }
         }
     }
@@ -331,7 +331,7 @@ final class ProjectDocuments {
 
     /// What a detach means today: there is no project file to record an
     /// exclusion in, so a detach lasts for this session only.
-    static let detachScopeNote = "this session only: includes are rediscovered from the entry"
+    static let detachScopeNote = "this session only: includes are found again from the main file"
 
     enum DetachOutcome: Equatable {
         case detached(path: String)
@@ -363,6 +363,9 @@ final class ProjectDocuments {
     /// SHA-256 of the disk file each non-entry document was opened from (nil:
     /// no file seen), the mandatory expectation of a rooted save.
     @ObservationIgnored private var diskBaselines: [String: String?] = [:]
+    /// The text of each member's last save, until its outcome is known: found on
+    /// disk, it is our own write and not an outside change (`memberChangedOnDisk`).
+    @ObservationIgnored private var saving: [String: String] = [:]
     /// Explicit conflict of each member's last save, by member path (nil once
     /// resolved by a later save of that member): conflicts on two members never
     /// overwrite each other (#789).
@@ -400,6 +403,7 @@ final class ProjectDocuments {
         for key in baselines.keys where !open.contains(key) { baselines.removeValue(forKey: key) }
         for key in carets.keys where !open.contains(key) { carets.removeValue(forKey: key) }
         for key in diskBaselines.keys where !open.contains(key) { diskBaselines.removeValue(forKey: key) }
+        for key in saving.keys where !open.contains(key) { saving.removeValue(forKey: key) }
         for key in saveConflicts.keys where !open.contains(key) { saveConflicts.removeValue(forKey: key) }
     }
 
@@ -440,6 +444,7 @@ final class ProjectDocuments {
         baselines[newPath] = baselines.removeValue(forKey: path)
         if let disk = diskBaselines.removeValue(forKey: path) { diskBaselines[newPath] = disk }
         carets[newPath] = carets.removeValue(forKey: path)
+        saving[newPath] = saving.removeValue(forKey: path)
         saveConflicts[newPath] = saveConflicts.removeValue(forKey: path)
         model.liveShareRenamed(path, to: newPath)
     }
@@ -460,6 +465,7 @@ final class ProjectDocuments {
     /// (`sha256`). `path` stays on disk and in the project, unopened.
     func continueMember(_ path: String, as newPath: String, text: String, sha256: String) {
         guard let i = model.documents.firstIndex(where: { $0.path == path }) else { return }
+        if let root = projectRoot { model.dirtySnapshots.removeRunning(for: root.appendingPathComponent(path)) } // its text is in `newPath` now
         model.documents[i].path = newPath
         if model.activePath == path { model.activePath = newPath }
         retarget(path, to: newPath)
@@ -920,7 +926,7 @@ final class ProjectDocuments {
                 return Discovered(reference: ref, candidates: candidates, resolvedPath: open, state: .open)
             }
             guard let root = projectRoot else {
-                return Discovered(reference: ref, candidates: candidates, resolvedPath: nil, state: .unresolvable("no project root (the entry document is not saved)"))
+                return Discovered(reference: ref, candidates: candidates, resolvedPath: nil, state: .unresolvable("no project folder (the main file is not saved yet)"))
             }
             for candidate in candidates {
                 switch Self.rootedFile(candidate, under: root) {
@@ -931,7 +937,7 @@ final class ProjectDocuments {
                 default: continue
                 }
             }
-            return Discovered(reference: ref, candidates: candidates, resolvedPath: nil, state: .unresolvable("no such file under the project root"))
+            return Discovered(reference: ref, candidates: candidates, resolvedPath: nil, state: .unresolvable("no such file under the project folder"))
         }
     }
 
@@ -1010,7 +1016,7 @@ final class ProjectDocuments {
         for candidate in candidates {
             if let root = projectRoot, case .file(let url) = Self.rootedFile(candidate, under: root),
                !FileManager.default.fileExists(atPath: url.path) {
-                last = .refused("cannot open \(candidate): no such file under the project root")
+                last = .refused("cannot open \(candidate): no such file under the project folder")
                 continue
             }
             last = await openDocument(candidate, role: role)
@@ -1031,7 +1037,7 @@ final class ProjectDocuments {
         catch { return note(.refused("\(rawPath): \(error)")) }
         if isOpen(path) { return .alreadyOpen(path: path) }
         guard let root = projectRoot else {
-            return note(.refused("cannot open \(path): the entry document is not saved, so there is no project root"))
+            return note(.refused("cannot open \(path): the main file is not saved yet, so there is no project folder"))
         }
         // Read off the main thread (FileWork.swift); nothing changes until it is here.
         let generation = model.projectGeneration
@@ -1096,6 +1102,7 @@ final class ProjectDocuments {
         origins[path] = origin
         baselines[path] = text
         diskBaselines[path] = diskSHA256
+        saving[path] = nil
         saveConflicts[path] = nil // a fresh disk baseline supersedes it
         if origin == .disk, carets[path] == nil, let root = projectRoot, let place = model.windows?.places?[root.appendingPathComponent(path)] {
             carets[path] = NSRange(location: place.caret(in: text), length: 0) // where you left it (ReadingPlaces.swift)
@@ -1196,11 +1203,16 @@ final class ProjectDocuments {
               let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int,
               size <= ProjectIncludes.maxDocumentBytes,
               let data = try? Data(contentsOf: url), let disk = String(exactUTF8: data) else { return false }
+        let ours = saving.removeValue(forKey: path)?.sameBytes(as: disk) == true
         diskBaselines[path] = SourceDigest.sha256Hex(data)
         // By bytes: the same letters composed differently are another file.
         guard !disk.sameBytes(as: model.documents[i].text) else { return false } // our own save, or a touch
         baselines[path] = disk
         saveConflicts[path] = nil
+        if ours { // a save still out; its edit was undone since, which is the newer text
+            model.scheduleAutosave()
+            return false
+        }
         if model.activePath == path { model.updateActiveText(disk) } else { model.documents[i].text = disk }
         status = "reloaded \(path): it changed on disk and had no unsaved edits"
         model.captureNote = "Reloaded \(path): it changed on disk and had no unsaved edits."
@@ -1224,7 +1236,7 @@ final class ProjectDocuments {
     func detachDocument(_ path: String, discardingEdits: Bool = false) async -> DetachOutcome {
         let model = model // unowned: its window may close while the disk is read
         prune()
-        guard path != entryPath else { return note(.refused("cannot detach the entry document \(path)")) }
+        guard path != entryPath else { return note(.refused("cannot detach the main file \(path)")) }
         guard let doc = model.documents.first(where: { $0.path == path }) else { return note(.refused("\(path) is not open")) }
         if isDirty(path), !discardingEdits {
             return note(.refused("\(path) has unsaved edits; save or discard them before closing it"))
@@ -1242,7 +1254,7 @@ final class ProjectDocuments {
         model.editorDocumentIDs.close(path)
         armMemberWatchers()
         roles.removeValue(forKey: path); origins.removeValue(forKey: path); baselines.removeValue(forKey: path)
-        carets.removeValue(forKey: path); diskBaselines.removeValue(forKey: path)
+        carets.removeValue(forKey: path); diskBaselines.removeValue(forKey: path); saving.removeValue(forKey: path)
         if model.anchor?.path == path { model.anchor = nil }
         model.log("project: detached \(path) — \(model.documents.count) documents")
         // The file is an unopened input now: watched like one, and the engine
@@ -1336,14 +1348,15 @@ final class ProjectDocuments {
     func saveDocumentNow(_ path: String) -> SaveOutcome {
         prune()
         model.files.settleBackgroundSaves() // an autosave in flight may be about to move the baseline
-        guard path != entryPath else { return .failed("\(path) is the entry document; use Save (ShellModel.saveTex)") }
+        guard path != entryPath else { return .failed("\(path) is the main file; choose File › Save") }
         if let why = readOnlyNote(for: path) { return .failed(why) }
         guard let doc = model.documents.first(where: { $0.path == path }) else { return .failed("\(path) is not open") }
-        guard let root = projectRoot else { return .failed("no project root") }
+        guard let root = projectRoot else { return .failed("no project folder") }
         let url = root.appendingPathComponent(path)
         let text = doc.text
         let expectedDisk = diskBaselines[path] ?? nil
         let expected: ProjectFilesV1.Expected = expectedDisk.map { .hash($0) } ?? .newFile
+        saving[path] = text
         return applySave(model.files.save(url, text: text, expected: expected, force: false, recordsState: false), path: path, url: url, text: text)
     }
 
@@ -1363,6 +1376,7 @@ final class ProjectDocuments {
         let expectedDisk = diskBaselines[path] ?? nil
         let expected: ProjectFilesV1.Expected = expectedDisk.map { .hash($0) } ?? .newFile
         let generation = model.projectGeneration
+        saving[path] = text
         model.files.saveInBackground(url, text: text, expectation: { expected }, recordsState: false) { [weak self] result in
             guard let self, model.projectGeneration == generation, projectRoot == root, isOpen(path) else { return completion(nil) }
             completion(applySave(result, path: path, url: url, text: text))
@@ -1374,12 +1388,14 @@ final class ProjectDocuments {
     private func applySave(_ result: DocumentFilesState.SaveResult, path: String, url: URL, text: String) -> SaveOutcome {
         switch result {
         case .saved(let sha):
+            saving[path] = nil
             baselines[path] = text
             diskBaselines[path] = sha
             saveConflicts[path] = nil
             model.snapshotSaved(url: url, text: text)
             return noteSave(.saved(path: path, sha256: sha))
         case .conflict(let c):
+            saving[path] = nil
             saveConflicts[path] = c
             // The buffer now (a background save's `text` may be older: typed on while it was out).
             let current = model.documents.first(where: { $0.path == path })?.text ?? text
@@ -1397,10 +1413,10 @@ final class ProjectDocuments {
     @discardableResult
     func overwriteDocumentOnDisk(_ path: String) -> SaveOutcome {
         prune()
-        guard path != entryPath else { return .failed("\(path) is the entry document; use Overwrite (ShellModel.overwriteOnDisk)") }
+        guard path != entryPath else { return .failed("\(path) is the main file; choose File › Resolve On-Disk Conflict…") }
         if let why = readOnlyNote(for: path) { return .failed(why) }
         guard let doc = model.documents.first(where: { $0.path == path }) else { return .failed("\(path) is not open") }
-        guard let root = projectRoot else { return .failed("no project root") }
+        guard let root = projectRoot else { return .failed("no project folder") }
         let url = root.appendingPathComponent(path)
         switch model.files.save(url, text: doc.text, expected: .any, force: true, recordsState: false) {
         case .saved(let sha):
@@ -1425,12 +1441,12 @@ final class ProjectDocuments {
     /// `found`: what is on disk, read already (`reloadDocumentInBackground`).
     func reloadDocumentFromDisk(_ path: String, found: (text: String, sha256: String)? = nil) -> String? {
         prune()
-        guard path != entryPath else { return "\(path) is the entry document; use Reload (ShellModel.reloadFromDisk)" }
+        guard path != entryPath else { return "\(path) is the main file; choose File › Reload from Disk…" }
         if let why = readOnlyNote(for: path) { return why }
         // Committed after the reload, it would bring the old text back with it.
         if model.isComposing(path) { return "a character is still being composed in it; finish it, then reload" }
         guard let doc = model.documents.first(where: { $0.path == path }) else { return "\(path) is not open" }
-        guard let root = projectRoot else { return "no project root" }
+        guard let root = projectRoot else { return "no project folder" }
         let url: URL
         switch Self.rootedFile(path, under: root) {
         case .file(let u): url = u
@@ -1452,7 +1468,7 @@ final class ProjectDocuments {
         saveConflicts[path] = nil
         model.updateActiveText(disk)
         // A member has no session buffer to restore (the entry's Edit ›
-        // Restore Discarded Buffer): its discarded edits are offered right
+        // Restore Discarded Text): its discarded edits are offered right
         // away, so File › Restore Unsaved Snapshot… brings them back (#2786).
         if wasDirty { model.offerDirtySnapshot(for: url, currentText: disk) }
         status = "reloaded \(path) from disk (\(disk.utf8.count) bytes)"
@@ -1525,7 +1541,7 @@ final class ProjectDocuments {
         }
         let resolved = url.resolvingSymlinksInPath().standardizedFileURL
         guard resolved.path == rootResolved.path || resolved.path.hasPrefix(rootResolved.path + "/") else {
-            return .refused("\(path) resolves outside the project root")
+            return .refused("\(path) resolves outside the project folder")
         }
         return .file(url)
     }

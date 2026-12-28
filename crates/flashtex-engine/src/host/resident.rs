@@ -2534,6 +2534,9 @@ impl Engine {
         doc.compiles += 1;
         doc.tools.deferred = deferred.then(|| (conn.clone(), req.clone(), id));
         crate::system::clear_known_content();
+        if !stopped {
+            displaylist::compile_ended();
+        }
         remember_texts(doc);
         // Persist S₀ after a full run (off the keystroke path: DONE is out),
         // or after the first complete compile behind a stopped one.
@@ -3336,7 +3339,13 @@ impl Engine {
         let changed = report.outcomes.iter().any(|o| o.changed)
             || (doc.tools.deferred.is_some() && doc.tools.pending.is_none());
         if changed && alive {
-            doc.tools.pending = None;
+            // (for the client's newest compile that ended: the follow-up and
+            // its `settled` answer that one. A client waits for its newest
+            // compile's `settled`, which nothing else would say.)
+            let newest = doc.tools.pending.take();
+            let (conn, req, id) = newest
+                .filter(|(c, _, i)| self.peers.contains_key(&c.id) && !c.is_cancelled(*i))
+                .unwrap_or((conn, req, id));
             if conn.queued.load(Ordering::SeqCst) > 0 {
                 // (the newer compile takes up the deferral, or, if it never
                 // runs, gives it back: `resume_deferred`)
@@ -3854,9 +3863,10 @@ fn move_spans(doc: &mut Doc, written: &Written) {
                 None => (line_change(old, &new), None),
             };
             *ends = now;
-            displaylist::move_lines(path, from, old_end, new_end);
+            displaylist::follow_text(path, old, &new, (from, old_end, new_end));
+        } else {
+            displaylist::set_span_text(path, new.clone());
         }
-        displaylist::set_span_text(path, new.clone());
         *old = new;
     }
 }

@@ -289,6 +289,8 @@ pub enum Action {
 /// `crate::incr`).
 pub trait Observer {
     fn on_checkpoint(&mut self, g: &mut Globals, id: CheckpointId, why: Point) -> Action;
+    /// A page was shipped after which no checkpoint could be taken.
+    fn on_page_without_checkpoint(&mut self, _g: &mut Globals) {}
     /// A segment checkpoint is due while `Layer::segment_hold` holds them
     /// back: whether to take it anyway, because the observer would stop the
     /// run there (a preemption point stays one: DESIGN.md §5.2).
@@ -3241,7 +3243,15 @@ impl Globals {
                     }
                 }
             }
-            Err(e) => self.layer().errors.push(e),
+            Err(e) => {
+                self.layer().errors.push(e);
+                if why == Point::Shipout {
+                    if let Some(mut obs) = self.layer().observer.take() {
+                        obs.on_page_without_checkpoint(self);
+                        self.layer().observer = Some(obs);
+                    }
+                }
+            }
         }
     }
 

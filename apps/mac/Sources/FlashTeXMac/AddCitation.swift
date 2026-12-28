@@ -487,7 +487,7 @@ struct AddCitationSheet: View {
     var body: some View {
         @Bindable var state = model.addCitation
         VStack(alignment: .leading, spacing: DS.Space.m) {
-            Text("Add Citation").font(.headline)
+            Text("Add Citation").font(.title2.bold())
             TextField("DOI, arXiv identifier or link, or a BibTeX entry", text: $state.input, axis: .vertical)
                 .lineLimit(1...6)
                 .textFieldStyle(.roundedBorder)

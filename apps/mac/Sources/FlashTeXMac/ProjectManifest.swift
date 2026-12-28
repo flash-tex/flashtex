@@ -84,15 +84,15 @@ final class ProjectManifest {
         var tooltip: String {
             let what = kind == "class" ? "document class" : kind == "package" ? "package" : kind
             if let source { return "\(what) from \(source) — compiled from there; not a project file" }
-            let from = texinput.map { "texinputs[\($0)] of flashtex.toml" } ?? "next to the entry document"
-            if let origin { return "\(what) from \(from): \(origin) — compiled from there, outside the project root" }
+            let from = texinput.map { "texinputs[\($0)] of flashtex.toml" } ?? "next to the main file"
+            if let origin { return "\(what) from \(from): \(origin) — compiled from there, outside the project folder" }
             return "\(what) from \(from) — click to open"
         }
 
         var spoken: String {
             let what = kind == "class" ? "document class" : kind
             if let source { return "\(path), \(what), resolved from \(source)" }
-            return "\(path), \(what), not open, " + (origin == nil ? "activate to open" : "outside the project root")
+            return "\(path), \(what), not open, " + (origin == nil ? "activate to open" : "outside the project folder")
         }
     }
 
@@ -198,7 +198,7 @@ final class ProjectManifest {
         guard let (root, result) = read else {
             snapshot = nil
             snapshotRoot = nil
-            status = "no project root (the entry document is not saved)"
+            status = "no project folder (the main file is not saved yet)"
             watcher.stop()
             return
         }
@@ -212,7 +212,7 @@ final class ProjectManifest {
                 ? "\(m.path ?? Self.fileName): \(inputs) package input\(inputs == 1 ? "" : "s")"
                     + (m.warnings.isEmpty ? "" : "; \(m.warnings.count) warning\(m.warnings.count == 1 ? "" : "s"): " + m.warnings.map(\.key).joined(separator: ", "))
                     + (m.diagnostics.isEmpty ? "" : "; " + m.diagnostics.map(\.message).joined(separator: "; "))
-                : "no flashtex.toml (defaults); \(inputs) package input\(inputs == 1 ? "" : "s") next to the entry"
+                : "no flashtex.toml (defaults); \(inputs) package input\(inputs == 1 ? "" : "s") next to the main file"
             FlashTeXLog.write("manifest: " + status)
             let file = Self.rowFile(m.path, root: root)
             problemDiagnostics = m.exists
@@ -306,7 +306,7 @@ final class ProjectManifest {
             let url = dir.appendingPathComponent(name).standardizedFileURL
             var isDirectory: ObjCBool = false
             guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), !isDirectory.boolValue else {
-                return .failure(Failure("\(manifest.path ?? fileName) names entry \"\(name)\", which is not a file under \(dir.path)"))
+                return .failure(Failure("\(manifest.path ?? fileName) names \"\(name)\" as the main file, but there is no such file in \(dir.path)"))
             }
             return .success(url)
         }
@@ -315,8 +315,8 @@ final class ProjectManifest {
             .sorted()
         switch names.count {
         case 1: return .success(folder.appendingPathComponent(names[0]))
-        case 0: return .failure(Failure("no .tex file in the folder and no flashtex.toml naming an entry"))
-        default: return .failure(Failure("\(names.count) .tex files (\(names.joined(separator: ", "))); open one of them, or create a flashtex.toml with [project] entry"))
+        case 0: return .failure(Failure("the folder has no .tex file"))
+        default: return .failure(Failure("the folder has \(names.count) .tex files (\(names.joined(separator: ", "))). Open the one that is the main file"))
         }
     }
 
@@ -348,7 +348,7 @@ final class ProjectManifest {
     @discardableResult
     func createManifest() async -> CreateOutcome {
         guard let root = model.project.projectRoot, let url = manifestURL else {
-            return note(.refused("cannot create \(Self.fileName): the entry document is not saved, so there is no project root"))
+            return note(.refused("cannot create \(Self.fileName): the main file is not saved yet, so there is no project folder"))
         }
         if FileManager.default.fileExists(atPath: url.path) {
             return note(.refused("\(Self.fileName) already exists next to \(model.project.entryPath); open it instead"))
@@ -379,14 +379,14 @@ final class ProjectManifest {
     /// The File menu / sidebar command: creates and reports in the status line.
     func createManifestInteractive() async {
         switch await createManifest() {
-        case .created(let path): model.navigationNote = "Created \(path) — every key is optional; see docs/user/project-manifest.md"
+        case .created(let path): model.navigationNote = "Created \(path). Every setting in it is optional."
         case .refused(let why): model.navigationNote = why
         }
     }
 
     private func note(_ outcome: CreateOutcome) -> CreateOutcome {
         switch outcome {
-        case .created(let p): status = "created \(p)"
+        case .created(let p): status = "Created \(p)"
         case .refused(let why): status = why
         }
         FlashTeXLog.write("manifest: " + status)

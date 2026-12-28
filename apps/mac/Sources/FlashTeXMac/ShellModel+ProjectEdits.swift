@@ -117,12 +117,12 @@ extension ShellModel {
         return noteRewrite(of: plan, await Task.detached(priority: .userInitiated) { Self.rewrite(plan, under: root) }.value)
     }
 
-    private static let noProjectFolder = "the entry document is not saved, so there is no project root"
+    private static let noProjectFolder = "the main file is not saved yet, so there is no project folder"
 
     private enum Rewrite: Sendable { case written(URL, String), refused(String) }
 
     private nonisolated static func rewrite(_ plan: ProjectSearch.FileEdits, under root: URL) -> Rewrite {
-        guard case .file(let url) = ProjectDocuments.rootedFile(plan.path, under: root) else { return .refused("not a file under the project root") }
+        guard case .file(let url) = ProjectDocuments.rootedFile(plan.path, under: root) else { return .refused("not a file under the project folder") }
         guard let data = try? Data(contentsOf: url), let text = String(exactUTF8: data) else { return .refused("no longer readable as UTF-8") }
         guard text.sameBytes(as: plan.text) else { return .refused("changed on disk since the search") }
         // An atomic write puts a new file in its place, whatever the old one allowed.
@@ -347,7 +347,7 @@ struct CitationRenameSheet: View {
     var body: some View {
         @Bindable var state = model.citationRename
         VStack(alignment: .leading, spacing: DS.Space.m) {
-            Text("Rename citation key \(state.oldKey)").font(.headline)
+            Text("Rename Citation Key \(state.oldKey)").font(.title2.bold()).lineLimit(2).truncationMode(.middle)
             TextField("New key", text: $state.newKey)
                 .textFieldStyle(.roundedBorder).font(.body.monospaced())
                 .focused($focused)

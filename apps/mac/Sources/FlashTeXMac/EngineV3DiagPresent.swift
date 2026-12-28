@@ -198,6 +198,12 @@ enum EngineV3DiagPresent {
         return into
     }
 
+    /// An emergency stop because the file ended: TeX says so only in the
+    /// stop's help, "*** (job aborted, no legal \end found)".
+    static func endedEarly(_ d: DL3Diag) -> Bool {
+        d.code == "tex/emergency-stop" && (d.help + [d.detail ?? ""]).contains { $0.contains("no legal \\end found") }
+    }
+
     static func isStop(_ code: String) -> Bool { code == "tex/emergency-stop" || code == "tex/fatal-error-no-output" }
 
     // MARK: Lexical facts of the project (the texts the compile read)

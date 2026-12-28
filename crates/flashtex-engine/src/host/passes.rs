@@ -493,7 +493,12 @@ impl Build {
                 "elapsed_ms",
                 Json::Num((t0.elapsed().as_secs_f64() * 1e6).round() / 1e3),
             ),
-            ("pdf", made("pdf")),
+            (
+                "pdf",
+                self.made("pdf")
+                    .and_then(export_stage::whole_pdf)
+                    .map_or(Json::Null, |p| js(p.display().to_string())),
+            ),
             ("log", made("log")),
         ];
         stderr.truncate(

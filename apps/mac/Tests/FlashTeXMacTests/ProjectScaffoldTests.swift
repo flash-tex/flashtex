@@ -271,11 +271,11 @@ final class ProjectScaffoldTests: XCTestCase {
         XCTAssertEqual(NewFilePath.resolve(" sections/results "), .success("sections/results.tex"))
         XCTAssertEqual(NewFilePath.resolve("sections/results.tex"), .success("sections/results.tex"))
         XCTAssertEqual(NewFilePath.resolve("./a//b"), .success("a/b.tex"))
-        XCTAssertEqual(NewFilePath.resolve("../escape"), .failure(.invalid("path escapes the project root via '..'")))
-        XCTAssertEqual(NewFilePath.resolve("/abs"), .failure(.invalid("path must be project-relative, not absolute")))
+        XCTAssertEqual(NewFilePath.resolve("../escape"), .failure(.invalid("that is outside the project folder")))
+        XCTAssertEqual(NewFilePath.resolve("/abs"), .failure(.invalid("a path here starts in the project folder, not with / or ~")))
         XCTAssertEqual(NewFilePath.resolve("main"), .failure(.isEntry))
         XCTAssertEqual(NewFilePath.resolve("main.tex"), .failure(.isEntry))
-        XCTAssertEqual(NewFilePath.resolve(""), .failure(.invalid("path is empty")))
+        XCTAssertEqual(NewFilePath.resolve(""), .failure(.invalid("the name is empty")))
         XCTAssertEqual(NewFilePath.resolve("dir/.tex"), .failure(.invalid("empty file name")))
         XCTAssertEqual(NewFilePath.resolve("refs.bib"), .success("refs.bib"))
         XCTAssertNil(NewFilePath.referenceCommand(for: "refs.bib"), "\\input cannot read one")
@@ -347,12 +347,12 @@ final class ProjectScaffoldTests: XCTestCase {
         XCTAssertEqual(m.project.discoverIncludes().map(\.state), [.open])
         // Refusals: existing, entry, escaping, unsaved root.
         await expect(m.project.newFile("sections/results", insertReference: false), .refused("cannot create sections/results.tex: it is already open"))
-        await expect(m.project.newFile("main", insertReference: false), .refused("cannot create main: main.tex is the entry document"))
-        await expect(m.project.newFile("../x", insertReference: false), .refused("cannot create ../x: path escapes the project root via '..'"))
+        await expect(m.project.newFile("main", insertReference: false), .refused("cannot create main: main.tex is the main file"))
+        await expect(m.project.newFile("../x", insertReference: false), .refused("cannot create ../x: that is outside the project folder"))
         try "x".write(to: root.appendingPathComponent("exists.tex"), atomically: true, encoding: .utf8)
         await expect(m.project.newFile("exists", insertReference: false), .refused("cannot create exists.tex: it already exists (open it instead)"))
         let unsaved = model()
-        await expect(unsaved.project.newFile("a", insertReference: false), .refused("cannot create a.tex: the entry document is not saved, so there is no project root; save it first (⌘S)"))
+        await expect(unsaved.project.newFile("a", insertReference: false), .refused("cannot create a.tex: the main file is not saved yet, so there is no project folder; save it first (⌘S)"))
         unsaved.scaffold.presentNewFile()
         XCTAssertNil(unsaved.scaffold.sheet)
         XCTAssertEqual(unsaved.navigationNote, "Save this document first (⌘S). A new file goes in its folder.")
@@ -370,7 +370,7 @@ final class ProjectScaffoldTests: XCTestCase {
         XCTAssertEqual(m.activePath, "appendix.tex")
         XCTAssertEqual(m.project.listing[1].role, .opened)
         m.scaffold.presentNewFile()
-        XCTAssertFalse(m.scaffold.insertReference, "a non-entry document is active: insert off by default")
+        XCTAssertFalse(m.scaffold.insertReference, "a non-main file is active: insert off by default")
     }
 
     // MARK: missing includes
@@ -391,7 +391,7 @@ final class ProjectScaffoldTests: XCTestCase {
         let nodes = m.project.discoverClosure().nodes
         XCTAssertEqual(nodes.count, 1)
         guard let firstNode = nodes.first else { return XCTFail("expected one node") }
-        XCTAssertEqual(firstNode.state, .unresolvable("no such file under the project root"))
+        XCTAssertEqual(firstNode.state, .unresolvable("no such file under the project folder"))
         // Quick fix on the compiler's diagnostic (deterministic message, source names the document).
         let d = RuntimeV1.Diagnostic(severity: .error, message: "included file not found: looked for 'chapters/two' and 'chapters/two.tex'",
                                      source: .init(path: "main.tex", startByte: 17, endByte: 36), recovery: "skipped the missing include and continued")
@@ -439,12 +439,12 @@ final class ProjectScaffoldTests: XCTestCase {
         XCTAssertEqual(m.documents.map(\.path), ["main.tex", "ch/one.tex", "ch/two.tex"])
         m.project.switchDocument(to: "ch/one.tex")
         // Refused: entry, unsaved edits, existing target, escaping, open target.
-        await expect(m.project.renameDocument("main.tex", to: "x"), .refused("cannot rename main.tex: main.tex is the entry document"))
+        await expect(m.project.renameDocument("main.tex", to: "x"), .refused("cannot rename main.tex: main.tex is the main file"))
         m.updateActiveText("One, edited.\n")
         await expect(m.project.renameDocument("ch/one.tex", to: "ch/uno"), .refused("cannot rename ch/one.tex: ch/one.tex has unsaved edits; save them first (⌘S)"))
         m.updateActiveText("One.\n")
         await expect(m.project.renameDocument("ch/one.tex", to: "ch/two"), .refused("cannot rename ch/one.tex: ch/two.tex is open"))
-        await expect(m.project.renameDocument("ch/one.tex", to: "../one"), .refused("cannot rename ch/one.tex: path escapes the project root via '..'"))
+        await expect(m.project.renameDocument("ch/one.tex", to: "../one"), .refused("cannot rename ch/one.tex: that is outside the project folder"))
         try "taken".write(to: root.appendingPathComponent("ch/taken.tex"), atomically: true, encoding: .utf8)
         await expect(m.project.renameDocument("ch/one.tex", to: "ch/taken"), .refused("cannot rename ch/one.tex: ch/taken.tex already exists"))
         // A referencing document with unsaved edits blocks the rename (its buffer would be rewritten).
@@ -480,7 +480,7 @@ final class ProjectScaffoldTests: XCTestCase {
         let m = model()
         let root = try openProject(m, main: "\\begin{document}\n\\input{extra}\n\\end{document}\n", extra: ["extra.tex": "Extra.\n"])
         _ = await m.project.openDiscoveredIncludes()
-        await expect(m.project.deleteDocument("main.tex"), .refused("cannot delete main.tex: main.tex is the entry document"))
+        await expect(m.project.deleteDocument("main.tex"), .refused("cannot delete main.tex: main.tex is the main file"))
         m.project.switchDocument(to: "extra.tex")
         m.updateActiveText("Extra, edited.\n")
         await expect(m.project.deleteDocument("extra.tex"), .refused("cannot delete extra.tex: extra.tex has unsaved edits; save them first (⌘S)"))
@@ -491,10 +491,10 @@ final class ProjectScaffoldTests: XCTestCase {
         XCTAssertNil(m.scaffold.sheet)
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("extra.tex").path))
         XCTAssertEqual(m.documents.map(\.path), ["main.tex"])
-        XCTAssertEqual(m.project.status, "moved extra.tex to the Trash")
+        XCTAssertEqual(m.project.status, "Moved extra.tex to the Trash.")
         // The reference is now a "missing — create" row.
-        XCTAssertEqual(m.project.discoverClosure().nodes.map(\.state), [.unresolvable("no such file under the project root")])
-        await expect(m.project.deleteDocument("extra.tex"), .refused("cannot delete extra.tex: no such file under the project root"))
+        XCTAssertEqual(m.project.discoverClosure().nodes.map(\.state), [.unresolvable("no such file under the project folder")])
+        await expect(m.project.deleteDocument("extra.tex"), .refused("cannot delete extra.tex: no such file under the project folder"))
     }
 
     // MARK: commands

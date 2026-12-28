@@ -419,27 +419,20 @@ struct TeXMissingBanner: View {
 
     var body: some View {
         if let missing = model.texMissing, !model.texMissingDismissed {
-            HStack(alignment: .firstTextBaseline, spacing: DS.Space.m) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(DS.Colors.severityWarning)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: DS.Space.xs) {
-                    Text(TeXMissing.headline).font(DS.Fonts.secondary.weight(.semibold))
-                    Text(missing.detail).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
+            EditorNotice(icon: "exclamationmark.triangle.fill", iconColor: DS.Colors.severityWarning) {
+                Text(TeXMissing.headline).font(DS.Fonts.secondary.weight(.semibold))
+                Text(missing.detail).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } actions: {
                 if model.texDownloadAvailable {
                     Button("Download") { model.retryTeXDownload() }
                         .ideDefault()
-                        .accessibilityHint("Downloads the TeX files the engine needs, then compiles.")
+                        .accessibilityHint("Downloads the TeX files FlashTeX needs, then compiles.")
                         .accessibilityIdentifier("tex.missing.download")
                 }
                 Button("Dismiss") { model.texMissingDismissed = true }
                     .ideSecondary()
             }
-            .padding(DS.Space.m)
-            .background(DS.Colors.surfaceSecondary)
             .accessibilityElement(children: .contain)
             .accessibilityLabel(TeXMissing.headline + " " + missing.detail)
             .accessibilityIdentifier("tex.missing")
@@ -453,27 +446,20 @@ struct TeXMissingBanner: View {
 struct PreviousEngineNoticeBanner: View {
     @Environment(ShellModel.self) var model
 
-    static let headline = "This document is now typeset with the new engine."
-    static let detail = "It was last typeset with FlashTeX's previous engine, which has been retired. The new engine is compatible with pdfLaTeX, so the pages may differ slightly from before."
+    static let headline = "The pages of this document may differ slightly from before."
+    static let detail = "FlashTeX now typesets it the way pdfLaTeX does. The older way it was last typeset with has been retired."
 
     var body: some View {
         if model.previousEngineNotice {
-            HStack(alignment: .firstTextBaseline, spacing: DS.Space.m) {
-                Image(systemName: "info.circle.fill")
-                    .foregroundStyle(DS.Colors.textSecondary)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: DS.Space.xs) {
-                    Text(Self.headline).font(DS.Fonts.secondary.weight(.semibold))
-                    Text(Self.detail).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
+            EditorNotice(icon: "info.circle.fill", iconColor: DS.Colors.textSecondary) {
+                Text(Self.headline).font(DS.Fonts.secondary.weight(.semibold))
+                Text(Self.detail).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } actions: {
                 Button("Dismiss") { model.previousEngineNotice = false }
                     .ideSecondary()
                     .accessibilityIdentifier("engine.previous.dismiss")
             }
-            .padding(DS.Space.m)
-            .background(DS.Colors.surfaceSecondary)
             .accessibilityElement(children: .contain)
             .accessibilityLabel(Self.headline + " " + Self.detail)
             .accessibilityIdentifier("engine.previous")

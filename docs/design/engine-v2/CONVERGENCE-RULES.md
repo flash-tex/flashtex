@@ -3,14 +3,14 @@
 Status: design record of convergence-test changes built on 2026-12-12 and 2026-12-13.
 Written 2026-12-13 by lane docs-incr from each PR's description, review comments and diff.
 DESIGN.md §5.3 governs; where this note and DESIGN.md disagree, DESIGN.md wins and this
-note is wrong. PRs that had not merged when this was written are described "in PR #N" at
-the head named below. Re-check the code after they land.
+note is wrong. Later rules have their own notes: OBJ-RENUMBER.md, REG-SHIFT.md, RECONVERGE.md
+and AUX-SHIFT.md.
 
-| Mechanism | PR | State on 2026-12-13 | Head read |
+| Mechanism | PR | State | Head read |
 |---|---|---|---|
-| Comparing strings by their text, and names that are never defined | #2851 | open | `8ae653f5ca` |
-| Not re-testing while the object stream is being filled | #2850 | open | `8ee0ac7564` |
-| Going on from the old run's checkpoint inside `\end{document}` | #2859 | open, stacked on #2715 | `9f83f327ad` |
+| Comparing strings by their text, and names that are never defined | #2851 | merged 2026-12-13 | `8ae653f5ca` |
+| Not re-testing while the object stream is being filled | #2850 | merged 2026-12-13 | `8ee0ac7564` |
+| Going on from the old run's checkpoint inside `\end{document}` | #2859 | merged 2026-12-22 | `9f83f327ad` |
 | Tests that assert a restart path run without timed checkpoints | #2866 | merged (`441056730d`) | — |
 | The shipping's glue pointer `g` is dead (§5, added 2026-12-23) | 2026-12-23, `0c8f62aeb` | in this tree | — |
 | The help lines at and above `help_ptr` are dead under the strings rule (§6) | 2026-12-23, `f30774f78` | in this tree | — |
@@ -29,7 +29,7 @@ Every rule below follows DESIGN.md §5.3's standing policy: each new rule ships 
 soundness test that fails without it, and the soundness sweeps (every compile compared
 with a compile from scratch) must stay at 0 bad.
 
-## 1. Strings compared by their text (in PR #2851)
+## 1. Strings compared by their text (#2851)
 
 ### What was wrong (#2835)
 
@@ -96,7 +96,7 @@ tests again later or typesets to the end. A passing test under the rule takes 5�
   That only matters for a document within that many entries of pdfTeX's capacity (500,000
   strings).
 
-## 2. Not re-testing while the object stream is being filled (in PR #2850)
+## 2. Not re-testing while the object stream is being filled (#2850)
 
 ### What was wrong
 
@@ -147,7 +147,7 @@ and the next test. PR #2850 measured no loss on its five scenarios (instructions
 fell 58.5 % and 65.6 % on the two *Infinite Descent* ×2 scenarios where the link mattered,
 and were unchanged on the other three).
 
-## 3. Going on from the old run's checkpoint inside `\end{document}` (in PR #2859)
+## 3. Going on from the old run's checkpoint inside `\end{document}` (#2859)
 
 ### What was wrong
 
@@ -173,7 +173,7 @@ old run's too. So the run goes on from the old run's newest checkpoint inside th
   and the end re-runs.
 - Every lookup the end made gives the same answer now, including for a file the new run
   created before the convergence point.
-- The end reads no file's date.
+- Every file whose date the end reads has the date the old run read, and no run writes it.
 - No file the runs write is open for input at the last page.
 - There is no line shift, no dormant line (READ-TRACK.md) and no changed lookup.
 - The end has no external effect.
@@ -198,11 +198,11 @@ does not cover is what the end reads after the last page: the `.aux` and other f
 lookups and dates. `end_kept` checks exactly those with the same tests the convergence
 test uses for later reads. If every read gives the same bytes and every lookup the same
 answer, the end computes the same states, so the old run's checkpoint inside the end is the
-state the new run would reach. Effects and dates are refused outright, since they cannot be
-shown to repeat.
+state the new run would reach. Effects are refused outright, since they cannot be shown to
+repeat.
 
-This is why the PR is stacked on #2715: once a makeindex run can be kept, the end must not
-read an `.ind` that a new-run command rewrote.
+The rule needs #2715's `rewritten_since_read`: once a makeindex run can be kept, the end must
+not read an `.ind` that a new-run command rewrote.
 
 The PR's review traced `\@testdef`, `\include` sub-`.aux` files (closed before the
 convergence point, or open at it), the `.toc`/`.out` written in the end, `\IfFileExists`
@@ -216,12 +216,6 @@ Any failed condition re-runs the end from the old run's last page checkpoint, as
 
 ### Known gaps (performance only, from the PR's review)
 
-- `o2.in_end` is also set after a run kept by `settle_paused`. There the "end" run covers
-  the rest of the document, so it takes every segment and timed checkpoint on every
-  remaining page and `thin` then merges them away. Suggested: set `in_end` only once the run
-  is past the old run's page count, or add `&& !self.unfinished`.
-- `unfinished` is cleared only on the jump path. After a settle, a complete live run or a
-  cold compile leaves it set, so the next convergence re-runs the end once more. Safe.
 - `end_same` runs on every convergence test before the state comparison, and reads the whole
   `.aux` through `written_same`. It could run only after the state comparison passes.
 
@@ -366,7 +360,7 @@ Every error revert in `gant11` failed this way (measured, engine at `f30774f78`)
   `file_warning` (pdftex.web lines 6214, 15655, 38811, 38846 and 38882; no change file adds
   another).
 - **Where the count goes.** Each checkpoint records it as `ExtRecord::warnings`, which is
-  restored, persisted (S₀ v14, S₁ v5) and remapped at a jump like `errors`.
+  restored, persisted (S₀ and S₁) and remapped at a jump like `errors`.
 - **The jump.** At the jump, `history` takes the new run's value from the convergence point on.
   If that value is `spotless`, it becomes `warning_issued` from the first old checkpoint whose
   warning count exceeds the convergence point's. It becomes `error_message_issued` from the
@@ -382,9 +376,10 @@ future with the new run's value, the value at each later state is therefore the 
 new value and the raises since. The counts record those raises, whatever `history` was in the
 old run.
 
-A recorded span that passed one of the places is not replayed (BOX-MEMO's `Frame::outputs`,
-the intrinsics' `Why::Output`), because each place prints. So a replay cannot skip a count. This
-last point is a belief from reading the callers, not tested.
+Each of the places prints. An intrinsic's recording that prints is given up (`Why::Output`), and
+so is a BOX-MEMO call's, except a span's: its replay writes the recorded text, sets `history` as
+the recording left it and adds the recorded number of warnings (`boxmemo::Said`). So a replay
+cannot skip a count. This last point is a belief from reading the callers, not tested.
 
 ### Its test
 
@@ -506,7 +501,7 @@ lmodern-report 5, tikzcd-shaded-notes 3, framed-tikz-theorems 2.
 | Pages wasted | First difference | Verdict |
 |---:|---|---|
 | 718 | `pdf_char_used` lost a character (on `newline` reverts only: a small alphabet) | converges since LAST-USE |
-| 391 | sparse register `\count294` (pgf's picture counter) | OBJ-RENUMBER.md §8, not built |
+| 391 | sparse register `\count294` (pgf's picture counter) | built since: REG-SHIFT.md |
 | 104 | `pdf_ptr` not covered | real |
 | 96 | `OS_PENDING`: `pdf_ptr` | real |
 | 83 | line shift (known: false) | real |
@@ -580,8 +575,8 @@ sequence's name.
   journal's length, or when a later page's raw PDF shows the character and the display list
   asked whether it had been used. This matters in books: a page number that loses its only 9
   in some font kept every later page of *Infinite Descent* from converging.
-- **`\count294`: real in the sense of OBJ-RENUMBER.md §8.** It is pgf's picture serial, and it
-  was decided earlier not to build it.
+- **`\count294`: real in the sense of OBJ-RENUMBER.md §8.** It is pgf's picture serial.
+  REG-SHIFT.md, built after this survey, converges past it.
 - **The page total in a multi-pass compile ("of 47"): real.**
 - **`save_ptr`: real.**
 - **`help_line`: dead (§6).** **`history` with a spotless new run: handled by counting (§7).**

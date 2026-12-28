@@ -376,7 +376,7 @@ struct ProjectSection: View {
         if !resolved.isEmpty {
             group = SidebarTree.Row(
                 id: "packages:group", icon: "shippingbox", iconColor: DS.Palette.textTertiary, title: "Packages", dimmed: true,
-                tooltip: "Packages resolved from local libraries and the package cache (File › Project › Fetch Missing Packages…)",
+                tooltip: "Packages found in the project's libraries and in FlashTeX's package cache (File › Project › Fetch Missing Packages…)",
                 accessibilityLabel: "Packages, \(resolved.count) resolved file\(resolved.count == 1 ? "" : "s")", selectable: false)
         }
         let packageItems: [ProjectFileTree.Item] = resolved.map { p in
@@ -426,7 +426,7 @@ struct ProjectSection: View {
                 return
             }
             if let row = model.manifest.rows.first(where: { $0.path == path }), let origin = row.origin {
-                model.captureNote = "\(path) is \(origin), outside the project root; it is compiled from there but cannot be opened as a project member"
+                model.captureNote = "\(path) is \(origin), outside the project folder. It is compiled from there, but cannot be opened here"
                 return
             }
             Task { await model.openAndSwitch(path, role: .opened, keepsKeyboard: keepsKeyboard) { model.captureNote = $0 } }
@@ -458,21 +458,21 @@ struct ProjectSection: View {
             // not open. Missing-file rows have nothing to move.
             if id.hasPrefix("closed:"), let path = ProjectTreeMove.path(forRowID: id) {
                 items.append(.divider)
-                items.append(.init(title: "Move to…", action: { model.scaffold.presentMove(path) }))
+                items.append(.init(title: "Move To…", action: { model.scaffold.presentMove(path) }))
                 items += focusItems(path) // EngineV3FocusChapter.swift
             }
             if id.hasPrefix(ProjectFolderFiles.idPrefix) {
                 let path = String(id.dropFirst(ProjectFolderFiles.idPrefix.count))
                 items.append(.divider)
                 if ProjectFolderFiles.opensElsewhere(path) { items.append(.init(title: "Open in Its Own App", action: { openInItsApp(path) })) }
-                items.append(.init(title: "Reveal in Finder", action: { RevealInFinder.reveal(path: path, root: model.project.projectRoot) }))
+                items.append(.init(title: "Show in Finder", action: { RevealInFinder.reveal(path: path, root: model.project.projectRoot) }))
             }
             // Tree mode's folder rows: the folder itself, when it is on disk.
             if id.hasPrefix(ProjectFileTree.folderPrefix) {
                 let folder = String(id.dropFirst(ProjectFileTree.folderPrefix.count))
                 if RevealInFinder.target(path: folder, root: model.project.projectRoot) != nil {
                     items.append(.divider)
-                    items.append(.init(title: "Reveal in Finder", action: { RevealInFinder.reveal(path: folder, root: model.project.projectRoot) }))
+                    items.append(.init(title: "Show in Finder", action: { RevealInFinder.reveal(path: folder, root: model.project.projectRoot) }))
                 }
             }
             return items
@@ -485,13 +485,13 @@ struct ProjectSection: View {
         // file deleted or moved after the menu opened is a no-op, not a crash.
         if RevealInFinder.target(path: path, root: model.project.projectRoot) != nil {
             items.append(.divider)
-            items.append(.init(title: "Reveal in Finder", action: { RevealInFinder.reveal(path: path, root: model.project.projectRoot) }))
+            items.append(.init(title: "Show in Finder", action: { RevealInFinder.reveal(path: path, root: model.project.projectRoot) }))
         }
         if doc.role != .entry {
             items.append(.divider)
             items.append(.init(title: "Rename…", action: { model.scaffold.presentRename(path) }))
-            items.append(.init(title: "Move to…", action: { model.scaffold.presentMove(path) })) // ProjectMove.swift; rows also drag
-            items.append(.init(title: "Delete…", action: { model.scaffold.presentDelete(path) }))
+            items.append(.init(title: "Move To…", action: { model.scaffold.presentMove(path) })) // ProjectMove.swift; rows also drag
+            items.append(.init(title: "Move to Trash…", action: { model.scaffold.presentDelete(path) }))
         }
         items += focusItems(path) // EngineV3FocusChapter.swift
         return items
@@ -518,7 +518,7 @@ struct ProjectSection: View {
                 items.append(.init(title: "Create flashtex.toml…", action: { Task { await model.manifest.createManifestInteractive() } })) // ProjectManifest.swift
             }
             items.append(.divider)
-            items.append(.init(title: "Reveal Project in Finder", action: { RevealInFinder.revealRoot(root) }))
+            items.append(.init(title: "Show Project in Finder", action: { RevealInFinder.revealRoot(root) }))
         }
         return items
     }
@@ -526,13 +526,13 @@ struct ProjectSection: View {
     static func tooltip(for doc: ProjectDocument, kind: DocumentKind?) -> String {
         var parts = [doc.path]
         switch doc.role {
-        case .entry: parts.append("entry document")
+        case .entry: parts.append("main file")
         case .included(let from): parts.append("included from \(from)")
         case .opened: parts.append("opened by path")
         }
         if kind == .bibliography { parts.append("bibliography source (declared)") }
         switch doc.origin {
-        case .buffer: parts.append("buffer")
+        case .buffer: parts.append("not saved to a file yet")
         case .disk: parts.append("read from disk")
         case .virtual(let source): parts.append("read-only, from \(source)")
         }
@@ -542,7 +542,7 @@ struct ProjectSection: View {
 
     static func spoken(for doc: ProjectDocument, kind: DocumentKind?, active: Bool) -> String {
         var s = doc.path
-        if doc.role == .entry { s += ", entry" }
+        if doc.role == .entry { s += ", main file" }
         if kind == .bibliography { s += ", bibliography" }
         if doc.isDirty { s += ", edited" }
         if active { s += ", active" }

@@ -39,7 +39,7 @@ final class DiagnosticsPanelVoiceOverTests: XCTestCase {
         XCTAssertEqual(EditorDiagnostics.spokenSummary((errors: 0, warnings: 2, gaps: 0)), "2 warnings")
         XCTAssertEqual(EditorDiagnostics.spokenSummary((errors: 0, warnings: 0, gaps: 0)), "No problems")
         XCTAssertEqual(EditorDiagnostics.spokenSummary(Self.diagnostics()), "2 errors, 1 warning, 1 not supported")
-        XCTAssertEqual(DiagnosticsListView.listLabel, "Diagnostics")
+        XCTAssertEqual(DiagnosticsListView.listLabel, "Problems")
     }
 
     // MARK: rows
