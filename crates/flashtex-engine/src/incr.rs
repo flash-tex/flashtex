@@ -6920,6 +6920,10 @@ impl Session {
                                 match ok {
                                     Ok(()) => kept.push(f),
                                     Err(e) => {
+                                        if std::env::var_os("FLASHTEX_S1_LADDER_TRACE").is_some() {
+                                            let k = f.head.pages;
+                                            eprintln!("flashtex-host: rung at page {k} not loaded: {e}");
+                                        }
                                         first_why.get_or_insert(e);
                                     }
                                 }
@@ -10241,6 +10245,7 @@ impl Session {
         // (`more_passes`). A restart after S₀ is at S₁ or later, in this
         // process's history, and runs as usual.
         let s1_open = self.s1_open.is_some();
+        let mut from_stored = false;
         if s1_open && r == s0_id {
             let fill = self.s1_filling
                 && edits.is_empty()
@@ -10249,6 +10254,7 @@ impl Session {
                 && patch.is_none();
             if !fill {
                 self.no_tests = true;
+                from_stored = true;
             }
         }
         let find_s = t0.elapsed().as_secs_f64();
@@ -10277,8 +10283,11 @@ impl Session {
         // of S₀'s key (`host::whole_after_arm`), whose file changed: the run
         // restarts where `\document` starts, and keeps the restart above
         // only if it reaches the anchor in the old run's state
-        // (`arm_window`).
-        let arm = if pre_r.is_none() && !self.no_tests {
+        // (`arm_window`). From an S₀ opened from disk there is nothing to
+        // compare with: the run is from the format, and takes S₀ again. (It
+        // went on from S₀, whose key kept the `.aux`'s old length: the next
+        // open refused it and every point stored over it.)
+        let arm = if pre_r.is_none() && (!self.no_tests || from_stored) {
             match self.arm_window(&edits, &changed, bad_lookup) {
                 Ok(a) => a,
                 Err(why) => return self.cold(t0, stop_at, Some(why)),

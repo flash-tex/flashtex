@@ -9225,11 +9225,24 @@ fn bibtex_then_reopen(name: &str, tools_env: impl FnOnce(&Path) -> Vec<(&'static
 /// PDF and log equal a scratch compile's.
 #[test]
 fn a_reopen_after_an_edit_that_changed_the_aux_goes_on_from_s1() {
+    aux_edit_then_reopen("s1aux", false);
+}
+
+/// The same with the edit made after a reopen, whose S₀ and S₁ are the
+/// stored ones: the pass over the changed `.aux` went on from the stored S₀,
+/// whose key kept the old length, and the next reopen compiled the whole
+/// document (Infinite Descent, a section typed: 30 s, 3.5 s without it).
+#[test]
+fn a_second_reopen_after_an_edit_that_changed_the_aux_goes_on_from_s1() {
+    aux_edit_then_reopen("s1aux2", true);
+}
+
+fn aux_edit_then_reopen(name: &str, reopen_first: bool) {
     if find_texlive_bin().is_none() {
         common::no_texlive();
         return;
     }
-    let base = common::fresh_dir("flashtex-host-s1aux");
+    let base = common::fresh_dir(&format!("flashtex-host-{name}"));
     let _ = std::fs::remove_dir_all(&base);
     let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
     std::fs::create_dir_all(&proj).unwrap();
@@ -9239,12 +9252,25 @@ fn a_reopen_after_an_edit_that_changed_the_aux_goes_on_from_s1() {
     std::fs::write(proj.join("side.tex"), &side).unwrap();
     let env = [("FLASHTEX_S0_CACHE", cache.to_str().unwrap())];
     let (tx, notes) = std::sync::mpsc::channel();
-    let host = start_host_lines("s1auxa", &env, Some(tx));
+    let start = |k: &str| start_host_lines(&format!("{name}{k}"), &env, Some(tx.clone()));
+    let mut host = start("a");
     let mut c = Client::connect(&host.1).unwrap();
     let mut view = View::default();
     let mut id = 0;
     for what in ["the open", "the edit"] {
         if what == "the edit" {
+            if reopen_first {
+                let _ = c.bye();
+                drop(host);
+                host = start("r");
+                c = Client::connect(&host.1).unwrap();
+                view = View::default();
+                let mut r = req(1, &proj, &out, "main.tex");
+                r.viewport = Some(S1_VIEW);
+                let done = compile(&mut c, &mut view, &r).done;
+                assert!(done.int_field("s1_pages").is_some(), "S1 not used: {done}");
+                id = 1;
+            }
             // (a title: no label's meaning changes, which would keep the
             // earlier pages' states out of S₁)
             let edited = main.replacen("\\section{Last}", "\\section{Last of all}", 1);
@@ -9264,8 +9290,8 @@ fn a_reopen_after_an_edit_that_changed_the_aux_goes_on_from_s1() {
     }
     let _ = c.bye();
     drop(host);
-    let host = start_host_env("s1auxb", &env);
-    let scratch = start_host("s1auxs");
+    let host = start_host_env(&format!("{name}b"), &env);
+    let scratch = start_host(&format!("{name}s"));
     let mut c = Client::connect(&host.1).unwrap();
     let mut view = View::default();
     let mut r = req(1, &proj, &out, "main.tex");
