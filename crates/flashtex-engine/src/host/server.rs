@@ -1174,10 +1174,7 @@ fn edited_place(req: &Json) -> Option<crate::incr::Place> {
 /// Where a `COMPILE` with one whole buffer changes the text: at the caret,
 /// when the last `ATTEND` put it in that file. The first key in a file the
 /// client had not sent comes so, and names no place itself.
-fn buffer_place(
-    req: &Json,
-    attended: Option<&crate::incr::Place>,
-) -> Option<crate::incr::Place> {
+fn buffer_place(req: &Json, attended: Option<&crate::incr::Place>) -> Option<crate::incr::Place> {
     let some = |k| req.get(k).and_then(Json::as_array).unwrap_or(&[]);
     let ([b], [], Some(crate::incr::Place::Caret { path, .. })) =
         (some("buffers"), some("edits"), attended)
