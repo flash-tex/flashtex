@@ -1190,6 +1190,10 @@ impl Fonts {
         };
         let cff = font.outlines == flashtex_pdf::truetype::Outlines::Cff;
         let upm = font.units_per_em;
+        let ps_name = super::ttsimple::ps_font_name(&program, n.index).map_or_else(
+            || font.postscript_name.clone(),
+            |n| String::from_utf8_lossy(&n).into_owned(),
+        );
         let mut advances = data.advances.clone();
         let vmetrics = (n.flags & XDV_FLAG_VERTICAL != 0).then(|| data.vmetrics(&program, n.index));
         if let Some(a) = vmetrics.as_ref().and_then(|v| v.dvi_advances()) {
@@ -1212,7 +1216,7 @@ impl Fonts {
             ),
             ("variations".into(), Json::Arr(vec![])),
             ("family".into(), Json::Str(family)),
-            ("ps_name".into(), Json::Str(font.postscript_name.clone())),
+            ("ps_name".into(), Json::Str(ps_name.clone())),
             ("file".into(), Json::Str(path.clone())),
             ("program_sha256".into(), Json::Str(hex(&sha))),
             ("program_bytes".into(), Json::Int(program.len() as i64)),
@@ -1225,7 +1229,7 @@ impl Fonts {
                 path,
                 index: n.index,
                 cff,
-                ps_name: font.postscript_name.clone(),
+                ps_name,
                 sha,
             },
         );
