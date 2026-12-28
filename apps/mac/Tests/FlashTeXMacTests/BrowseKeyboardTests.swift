@@ -255,6 +255,19 @@ final class BrowseKeyboardTests: XCTestCase {
         try assertUnchanged("Return in the outline")
     }
 
+    /// Escape in either tree goes back to the text without opening anything.
+    func testEscapeInTheTreesGoesBackToTheText() async throws {
+        for (label, rows) in [("Project tree", 4), ("Outline", 2)] {
+            let outline = try await tree(label, listing: rows)
+            assertKeyboard(in: outline, label)
+            try press(53, "\u{1B}")
+            try await settle()
+            assertKeyboard(in: tv, "Escape in the \(label)")
+            XCTAssertEqual(model.activePath, "main.tex")
+            try assertUnchanged("Escape in the \(label)")
+        }
+    }
+
     // MARK: Go to Symbol
 
     /// The picker as it is used: its sheet, a typed name, ↓ and Return. Two

@@ -985,6 +985,7 @@ final class EngineV3PagesView: NSView {
     override func keyDown(with event: NSEvent) {
         let action = Self.keyAction(keyCode: event.keyCode, modifiers: event.modifierFlags)
         if selectionTakes(event, ignored: action == .ignore) { return }
+        if event.keyCode == 53, action == .pass, let model = session?.model, !model.editorIsHidden { model.returnKeyboardToEditor(); return }
         switch action {
         case .page(let step): pageStep(step)
         case .scroll(let dy): scroll(dx: 0, dy: dy)

@@ -210,6 +210,13 @@ final class EngineV3LinksTests: XCTestCase {
             pages.mouseDown(with: event)
             pages.mouseUp(with: event)
         }
+
+        // Escape gives the keyboard back to the text.
+        let token = model.selection?.token ?? 0
+        pages.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                                           context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53)))
+        XCTAssertEqual(model.selection?.token, token + 1, "Escape asks for the editor")
+        XCTAssertEqual(model.selection?.passive, true, "at its caret, moving nothing")
         let selectionBefore = model.selection
 
         // The URL: opened through the allowlist, no reverse search.
