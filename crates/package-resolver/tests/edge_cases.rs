@@ -173,15 +173,17 @@ fn corrupt_cache_is_not_available_never_served() {
     let root = tmp("corrupt");
     let fake = Fake::new();
     let store = Store::new(&root);
+    // (what the default source gave)
+    let from = "https://mirrors.ctan.org/c/";
     let sty = |t: &str| vec![("c.sty".to_string(), t.as_bytes().to_vec())];
-    store.store("manifest", "1", "u", &sty("a")).unwrap();
+    store.store("manifest", "1", from, &sty("a")).unwrap();
     std::fs::write(root.join("manifest/1").join(MANIFEST_NAME), "not json").unwrap();
-    store.store("tampered", "1", "u", &sty("a")).unwrap();
+    store.store("tampered", "1", from, &sty("a")).unwrap();
     std::fs::write(root.join("tampered/1/c.sty"), "changed").unwrap();
-    store.store("vanished", "1", "u", &sty("a")).unwrap();
+    store.store("vanished", "1", from, &sty("a")).unwrap();
     std::fs::remove_file(root.join("vanished/1/c.sty")).unwrap();
     store
-        .store("binary", "1", "u", &[("c.sty".into(), vec![0xff, 0xfe])])
+        .store("binary", "1", from, &[("c.sty".into(), vec![0xff, 0xfe])])
         .unwrap();
     let resolver = Resolver::new(&root, &fake);
     for (name, needle) in [

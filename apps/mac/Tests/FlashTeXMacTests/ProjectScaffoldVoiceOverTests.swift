@@ -25,15 +25,14 @@ final class ProjectScaffoldVoiceOverTests: XCTestCase {
         }
     }
 
-    /// The Template picker wires each option to that rule (source-level pin:
+    /// The choice of template wires each picture to that rule (source-level pin:
     /// the live AX tree is unavailable without an assistive client).
-    func testTemplatePickerWiresEachOptionToItsAccessibilityLabel() throws {
-        let source = try String(contentsOf: Self.sources.appendingPathComponent("FlashTeXMac/ProjectScaffoldViews.swift"), encoding: .utf8)
-        let picker = try XCTUnwrap(source.range(of: "Picker(\"Template\""))
-        let row = source[picker.lowerBound...]
-        let end = row.range(of: ".pickerStyle(.radioGroup)")?.upperBound ?? row.endIndex
-        let pickerSource = row[..<end]
-        XCTAssertTrue(pickerSource.contains("ForEach(ProjectTemplate.allCases)"), "every template is an option")
-        XCTAssertTrue(pickerSource.contains(".accessibilityLabel($0.accessibilityLabel)"), "each option speaks name + description")
+    func testTemplateChoiceWiresEachOptionToItsAccessibilityLabel() throws {
+        let sheet = try String(contentsOf: Self.sources.appendingPathComponent("FlashTeXMac/ProjectScaffoldViews.swift"), encoding: .utf8)
+        XCTAssertTrue(sheet.contains("TemplateChoice(template: $state.template)"), "New Project shows this choice")
+        let source = try String(contentsOf: Self.sources.appendingPathComponent("FlashTeXMac/TemplatePicture.swift"), encoding: .utf8)
+        XCTAssertTrue(source.contains("ForEach(ProjectTemplate.allCases) { choice in"), "every template is an option")
+        XCTAssertTrue(source.contains(".accessibilityLabel(choice.accessibilityLabel)"), "each option speaks name + description")
+        XCTAssertTrue(source.contains(".accessibilityAddTraits(chosen ? .isSelected : [])"), "and whether it is the one chosen")
     }
 }
