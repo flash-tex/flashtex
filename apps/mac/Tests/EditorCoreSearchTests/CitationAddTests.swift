@@ -53,7 +53,7 @@ final class CitationAddTests: XCTestCase {
         XCTAssertTrue(declaredMissing.toCreateIsDeclared)
 
         let none = CA.targets(in: [Source(path: "main.tex", text: "\\bibliography{../outside}")])
-        XCTAssertEqual(none.toCreate, "refs.bib", "never above the project root")
+        XCTAssertEqual(none.toCreate, "refs.bib", "never above the project folder")
         XCTAssertFalse(none.toCreateIsDeclared)
         XCTAssertEqual(CA.declarationAdvice(for: "refs.bib"),
                        "The document does not name refs.bib yet: add \\bibliographystyle{plain} and \\bibliography{refs} where the references should appear (BibTeX), or \\addbibresource{refs.bib} in the preamble and \\printbibliography (biblatex).")

@@ -139,6 +139,14 @@ extension ShellModel {
         return editor.lastDocumentID == id
     }
 
+    /// Before a document goes away: what an input method has half typed in the
+    /// editor is typed, as the editor shows it, so it counts as an edit.
+    func commitComposition() {
+        guard let tv = editorLink.editor?.textView, tv.hasMarkedText() else { return }
+        tv.unmarkText()
+        tv.inputContext?.discardMarkedText()
+    }
+
     /// Runs `action` once nothing is being composed in the document at `path`.
     func afterComposition(in path: String, _ action: @escaping @MainActor () -> Void) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in

@@ -154,7 +154,7 @@ final class EditorDiagnosticsVoiceOverTests: XCTestCase {
         while Date() < deadline, co.marks.marks.count != 2 { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertEqual(co.marks.marks.count, 2)
         XCTAssertEqual(tv.diagnosticMarks().count, 2, "the view reads the painter's marks")
-        XCTAssertEqual(tv.accessibilityHelp(), "Moving the selection announces the line and column, and any diagnostic under the insertion point.")
+        XCTAssertEqual(tv.accessibilityHelp(), "Moving the selection announces the line and column, and any problem under the insertion point.")
         var spoken: [String] = []
         co.announce = { spoken.append($0) }
 
@@ -200,7 +200,7 @@ final class EditorDiagnosticsVoiceOverTests: XCTestCase {
 
         // The Diagnostics rotor of the hosted view reads the same marks.
         let rotors = tv.accessibilityCustomRotors()
-        let rotor = try XCTUnwrap(rotors.first { $0.label == "Diagnostics" })
+        let rotor = try XCTUnwrap(rotors.first { $0.label == "Problems" })
         let params = NSAccessibilityCustomRotor.SearchParameters()
         params.searchDirection = .next
         params.filterString = ""

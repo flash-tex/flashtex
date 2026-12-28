@@ -115,7 +115,7 @@ final class DirtySnapshotsTests: XCTestCase {
         let helper = try requireRealHelper()
         let dir = try tempDir("entry")
         let store = privateStore(dir)
-        let url = dir.appendingPathComponent("paper.tex") // not main.tex: the entry document keeps its real name
+        let url = dir.appendingPathComponent("paper.tex") // not main.tex: the main file keeps its real name
         try "v1\n".write(to: url, atomically: true, encoding: .utf8)
 
         let model = ShellModel()
@@ -170,7 +170,7 @@ final class DirtySnapshotsTests: XCTestCase {
         XCTAssertEqual(model2.files.offeredSnapshots.map(\.text), ["v1 edited\n"])
         XCTAssertTrue(model2.captureNote?.contains("unsaved text from before is available") == true, model2.captureNote ?? "")
         let offered = try XCTUnwrap(model2.files.offeredSnapshots.first)
-        XCTAssertTrue(offered.summary.contains("paper.tex") && offered.summary.contains("10 bytes"), offered.summary)
+        XCTAssertTrue(offered.summary.contains("paper.tex") && offered.summary.contains("unsaved text"), offered.summary)
 
         // Restore is refused over unsaved edits, then applied as a dirty buffer
         // against the current disk text (never written).
@@ -341,6 +341,6 @@ final class DirtySnapshotsTests: XCTestCase {
 private extension DirtySnapshotStore {
     func summaryIsReadable(for url: URL) -> Bool {
         guard let s = read(for: url) else { return false }
-        return s.summary.contains(url.lastPathComponent) && s.summary.contains("bytes")
+        return s.summary.contains(url.lastPathComponent) && s.summary.contains("unsaved text")
     }
 }

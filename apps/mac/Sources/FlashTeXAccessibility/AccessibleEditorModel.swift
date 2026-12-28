@@ -65,7 +65,7 @@ public struct AccessibleEditorModel: Equatable {
             switch self {
             case .headings: return "Headings"
             case .environments: return "Environments"
-            case .diagnostics: return "Diagnostics"
+            case .diagnostics: return "Problems"
             case .captures: return "Captures"
             }
         }
@@ -174,7 +174,7 @@ public struct AccessibleEditorModel: Equatable {
         var s = "Line \(line.number) of \(lines.count), column \(col): \(body)"
         let diags = diagnostics(inLine: line)
         if !diags.isEmpty {
-            s += " — \(diags.count) diagnostic\(diags.count == 1 ? "" : "s") on this line"
+            s += " — \(diags.count) problem\(diags.count == 1 ? "" : "s") on this line"
         }
         return s
     }

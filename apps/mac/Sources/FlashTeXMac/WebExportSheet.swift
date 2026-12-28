@@ -137,11 +137,11 @@ final class WebExportState {
         let main = EngineV3Session.mainFile(model: model)
         let mode = EngineV3Session.mode(model, main: main).mode
         guard let cli = cliOverride ?? EngineV3.locateCLI() else {
-            phase = .failed("The flashtex command line was not found (FlashTeX.app/Contents/Helpers/flashtex).")
+            phase = .failed("Part of this copy of FlashTeX is missing. Reinstalling FlashTeX brings it back.")
             return
         }
         guard let host = hostOverride ?? EngineV3.locateHost(mode: mode) else {
-            phase = .failed("The engine host was not found, so the paper cannot be typeset.")
+            phase = .failed("Part of this copy of FlashTeX is missing. Reinstalling FlashTeX brings it back.")
             return
         }
         var made: CompareRun?
@@ -183,7 +183,7 @@ final class WebExportState {
         guard generation == self.generation else { return }
         run = nil
         if result.signaled {
-            phase = .failed("flashtex web stopped unexpectedly (signal \(result.status)).")
+            phase = .failed("The export stopped unexpectedly (signal \(result.status)). Try again.")
             return
         }
         // (1 with a file: LaTeX reported errors, and they are in the remarks)

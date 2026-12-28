@@ -78,7 +78,7 @@ final class ProjectFontsTests: XCTestCase {
         let bare = ShellModel()
         bare.projectFonts.present()
         XCTAssertFalse(bare.projectFonts.shown)
-        XCTAssertTrue(bare.navigationNote?.contains("Save the entry document first") == true, bare.navigationNote ?? "")
+        XCTAssertTrue(bare.navigationNote?.contains("Save the main file first") == true, bare.navigationNote ?? "")
 
         let model = try project()
         model.manifest.reader = { root, _ in .success(self.payload(root: root, fonts: ["text": "Georgia", "sans": "Inter"])) }

@@ -229,6 +229,13 @@ impl Globals {
         }
     }
 
+    /// Another engine goes on for the same client: the source map's names,
+    /// which the client has, are `to`'s from here on.
+    pub fn hand_names(&mut self, to: &mut Globals) {
+        to.host.numbered = self.host.numbered.clone();
+        self.host.dl.hand_names(&mut to.host.dl);
+    }
+
     /// The state's part of a page checkpoint.
     pub fn lines_at(&self) -> At {
         let mut marks = self.pack_begin_line.unsigned_abs();
