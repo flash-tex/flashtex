@@ -1005,6 +1005,9 @@ struct Obs {
     /// that way took, which is what the next key saves by it.
     aimed: std::time::Instant,
     settle_until: Option<std::time::Instant>,
+    /// The pages shipped by which it has to: `SETTLE_PAGES` on, one more
+    /// where a stored rung comes then.
+    settle_to: usize,
     /// Newer work that found the run settling is looked for again then
     /// (`ask_again`).
     asks_again: bool,
@@ -5937,10 +5940,10 @@ impl Obs {
                 .is_none_or(|t| std::time::Instant::now() < t)
     }
 
-    /// The run has had its `SETTLE_PAGES` after the page typed on.
+    /// The run has had its pages after the page typed on (`settle_to`).
     fn settled_in_vain(&self) -> bool {
         self.shown
-            .is_none_or(|n| self.new_pages.len() >= n + SETTLE_PAGES)
+            .is_none_or(|_| self.new_pages.len() >= self.settle_to)
     }
 
     /// Protect the run to the page typed on at `focus`. `old`: the old
@@ -6019,7 +6022,16 @@ impl Obs {
             self.reached = Some(self.new_pages.len() - 1);
         }
         if changed || painted > self.painted_before {
-            self.shown = Some(self.new_pages.len());
+            let n = self.new_pages.len();
+            self.shown = Some(n);
+            self.settle_to = n + SETTLE_PAGES;
+            // (after a reopen only the stored rungs can be converged with:
+            // one that comes right after these pages is tested as well)
+            if !self.keep_rungs.is_empty()
+                && (self.old_pages.get(n + SETTLE_PAGES - 1)).is_some_and(|p| p.ckpt.is_some())
+            {
+                self.settle_to += 1;
+            }
             self.settle_until =
                 Some(std::time::Instant::now() + self.aimed.elapsed().max(SETTLE_LEAST));
             self.awaiting.set(false);
@@ -12076,6 +12088,7 @@ impl Session {
             focus_from: 0,
             aimed: Instant::now(),
             settle_until: None,
+            settle_to: 0,
             asks_again: false,
             reached: None,
             painted_before: 0,
