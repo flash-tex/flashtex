@@ -1792,11 +1792,20 @@ impl Engine {
                 .set_user_edit(cause.is_none() && has_edits(&req));
             // (the last edit is where the user types)
             let last = req.get("edits").and_then(Json::as_array);
+            let last = last.and_then(|a| a.last()).and_then(|e| {
+                let at = u64::try_from(e.int_field("offset")?).ok()?;
+                Some((e.str_field("path")?.to_string(), at))
+            });
+            // (a whole buffer names no place: where the server found it to be)
+            let typed = conn.typed.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            let place = match (&last, typed) {
+                (None, Some(incr::Place::Caret { path, offset })) if has_edits(&req) => {
+                    Some((path, offset))
+                }
+                _ => last,
+            };
             doc.session
-                .set_focus(last.and_then(|a| a.last()).and_then(|e| {
-                    let at = u64::try_from(e.int_field("offset")?).ok()?;
-                    Some((e.str_field("path")?, at))
-                }));
+                .set_focus(place.as_ref().map(|(p, at)| (p.as_str(), *at)));
             let live = self.live.clone();
             doc.session
                 .set_on_provisional(Some(std::rc::Rc::new(move |waits: Option<usize>| {
