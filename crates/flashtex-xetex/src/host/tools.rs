@@ -363,6 +363,13 @@ fn bbls_of_log(log: &str) -> Vec<String> {
     v
 }
 
+/// Whether the log says the run opened `file` (`(DIR/doc.sty`; TeX breaks a
+/// long line anywhere).
+fn log_names(log: &[u8], file: &str) -> bool {
+    let text = String::from_utf8_lossy(log).replace(['\n', '\r'], "");
+    text.contains(&format!("/{file}"))
+}
+
 fn rules(job: &Job) -> Vec<Rule> {
     let out = &job.output_dir;
     let jn = &job.jobname;
@@ -421,8 +428,39 @@ fn rules(job: &Job) -> Vec<Rule> {
     // none of its `\glossaryentry` lines and would leave an empty file.
     let made_by_glossaries: Vec<String> = gls.iter().flat_map(|g| g.outputs.clone()).collect();
     let glossary_makes = |f: &str| made_by_glossaries.iter().any(|o| o == f);
+    // LaTeX's doc package (a `.dtx` file): its index and changes, with its
+    // styles, as the pdfTeX host makes them (`external::uses_doc`)
+    let (doc, glossaries) = read_output(job, &format!("{jn}.log"))
+        .map(|d| (log_names(&d, "doc.sty"), log_names(&d, "glossaries.sty")))
+        .unwrap_or_default();
+    let styled = |ist: &str, input: &str, made: &str, log: &str| {
+        let d = external::read(&out.join(format!("{jn}.{input}")))?;
+        Some(Rule {
+            tool: "makeindex",
+            file: format!("{jn}.{input}"),
+            state: sha256(&d),
+            outputs: vec![format!("{jn}.{made}")],
+            log: format!("{jn}.{log}"),
+            missing: vec![],
+            argv: vec![
+                format!("{jn}.{input}"),
+                "-s".into(),
+                ist.into(),
+                "-o".into(),
+                format!("{jn}.{made}"),
+                "-t".into(),
+                format!("{jn}.{log}"),
+            ],
+            refused: None,
+        })
+    };
+    if doc && !glossaries {
+        v.extend(styled("gglo.ist", "glo", "gls", "glg"));
+    }
     v.extend(gls);
-    if let Some(d) = external::read(&out.join(format!("{jn}.idx")))
+    if doc && !glossary_makes(&format!("{jn}.ind")) {
+        v.extend(styled("gind.ist", "idx", "ind", "ilg"));
+    } else if let Some(d) = external::read(&out.join(format!("{jn}.idx")))
         .filter(|_| !glossary_makes(&format!("{jn}.ind")))
     {
         v.push(Rule {
@@ -437,27 +475,8 @@ fn rules(job: &Job) -> Vec<Rule> {
         });
     }
     // nomencl, as latexmk's `nomenclature_latexmkrc` makes it
-    if let Some(d) = external::read(&out.join(format!("{jn}.nlo")))
-        .filter(|_| !glossary_makes(&format!("{jn}.nls")))
-    {
-        v.push(Rule {
-            tool: "makeindex",
-            file: format!("{jn}.nlo"),
-            state: sha256(&d),
-            outputs: vec![format!("{jn}.nls")],
-            log: format!("{jn}.nlg"),
-            missing: vec![],
-            argv: vec![
-                format!("{jn}.nlo"),
-                "-s".into(),
-                "nomencl.ist".into(),
-                "-o".into(),
-                format!("{jn}.nls"),
-                "-t".into(),
-                format!("{jn}.nlg"),
-            ],
-            refused: None,
-        });
+    if !glossary_makes(&format!("{jn}.nls")) {
+        v.extend(styled("nomencl.ist", "nlo", "nls", "nlg"));
     }
     v
 }

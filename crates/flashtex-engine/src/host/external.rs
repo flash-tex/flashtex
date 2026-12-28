@@ -23,7 +23,10 @@
 //!   the rest, so its `.bbl` is a function of them and of the files.
 //! * **makeindex** for each `.idx` the run wrote: `makeindex -o X.ind X.idx`,
 //!   unless the document made and read that index itself (imakeidx's
-//!   `\write18`, [`made_by_the_run`]).
+//!   `\write18`, [`made_by_the_run`]). With the doc package (a `.dtx`
+//!   file) it runs with doc's style, `gind.ist`, and for its list of changes
+//!   `makeindex X.glo -s gglo.ist -o X.gls` (latexmk has no rule for these;
+//!   `l3build doc` runs them, [`uses_doc`]).
 //! * **nomencl and glossaries**, as the custom rules latexmk ships for them
 //!   (TeX Live 2026 `example_rcfiles/nomenclature_latexmkrc`,
 //!   `glossaries_latexmkrc`): for each `X.nls` the run read or looked for
@@ -132,6 +135,11 @@ pub enum Tool {
     /// bib2gls on glossaries-extra's `\glsxtr@resource`: not run (a Java
     /// program FlashTeX does not have), only reported.
     Bib2gls,
+    /// makeindex on the index of the doc package (`.dtx` files) with its
+    /// `gind.ist`.
+    DocIndex,
+    /// makeindex on doc's `\changes`, `X.glo`, with its `gglo.ist`.
+    DocChanges,
 }
 
 impl Tool {
@@ -139,7 +147,7 @@ impl Tool {
         match self {
             Tool::Bibtex => "bibtex",
             Tool::Biber => "biber",
-            Tool::Makeindex | Tool::Nomencl => "makeindex",
+            Tool::Makeindex | Tool::Nomencl | Tool::DocIndex | Tool::DocChanges => "makeindex",
             Tool::Makeglossaries => "makeglossaries",
             Tool::Pythontex => "pythontex",
             Tool::Bib2gls => "bib2gls",
@@ -152,9 +160,9 @@ impl Tool {
     fn outputs(self) -> (&'static str, &'static str) {
         match self {
             Tool::Bibtex | Tool::Biber => ("bbl", "blg"),
-            Tool::Makeindex => ("ind", "ilg"),
+            Tool::Makeindex | Tool::DocIndex => ("ind", "ilg"),
             Tool::Nomencl => ("nls", "nlg"),
-            Tool::Makeglossaries => ("gls", "glg"),
+            Tool::Makeglossaries | Tool::DocChanges => ("gls", "glg"),
             Tool::Pythontex => ("pytxmcr", "plg"),
             Tool::Bib2gls => ("glstex", "glg"),
         }
@@ -194,7 +202,9 @@ impl Programs {
         match t {
             Tool::Bibtex => self.bibtex.as_ref(),
             Tool::Biber => self.biber.as_ref(),
-            Tool::Makeindex | Tool::Nomencl => self.makeindex.as_ref(),
+            Tool::Makeindex | Tool::Nomencl | Tool::DocIndex | Tool::DocChanges => {
+                self.makeindex.as_ref()
+            }
             Tool::Makeglossaries => self.makeglossaries.as_ref(),
             Tool::Pythontex | Tool::Bib2gls => None,
         }
@@ -207,9 +217,11 @@ impl Programs {
     fn in_process(t: Tool) -> bool {
         match t {
             #[cfg(feature = "makeindex")]
-            Tool::Makeindex | Tool::Nomencl | Tool::Makeglossaries => {
-                crate::makeindex::in_process()
-            }
+            Tool::Makeindex
+            | Tool::Nomencl
+            | Tool::DocIndex
+            | Tool::DocChanges
+            | Tool::Makeglossaries => crate::makeindex::in_process(),
             #[cfg(feature = "bibtex")]
             Tool::Bibtex => crate::bibtex::in_process(),
             _ => false,
@@ -251,7 +263,7 @@ impl Programs {
                          TeX Live's program (install TeX Live to use biblatex with biber)"
                     }
                     Tool::Bibtex => "FLASHTEX_BIBTEX=external asks for TeX Live's bibtex",
-                    Tool::Makeindex | Tool::Nomencl => {
+                    Tool::Makeindex | Tool::Nomencl | Tool::DocIndex | Tool::DocChanges => {
                         "FLASHTEX_MAKEINDEX=external asks for TeX Live's makeindex"
                     }
                     Tool::Makeglossaries => {
@@ -313,6 +325,8 @@ crate::codec_enum!(Tool {
     Makeglossaries,
     Pythontex,
     Bib2gls,
+    DocIndex,
+    DocChanges,
 });
 crate::codec_struct!(RuleKey { tool, base });
 crate::codec_struct!(Rule {
@@ -366,9 +380,9 @@ impl RuleKey {
         let ext = match self.tool {
             Tool::Bibtex => "aux",
             Tool::Biber => "bcf",
-            Tool::Makeindex => "idx",
+            Tool::Makeindex | Tool::DocIndex => "idx",
             Tool::Nomencl => "nlo",
-            Tool::Makeglossaries => "glo",
+            Tool::Makeglossaries | Tool::DocChanges => "glo",
             Tool::Pythontex => "pytxcode",
             Tool::Bib2gls => "aux",
         };
@@ -723,6 +737,22 @@ fn made_by_the_run(j: &ReadLog, out: &Path, base: &str, idx: &[u8]) -> bool {
         })
 }
 
+/// Whether the run read the package `file` (`doc.sty`).
+fn read_package(j: &ReadLog, file: &str) -> bool {
+    j.files
+        .iter()
+        .any(|f| Path::new(&f.path).file_name().is_some_and(|n| n == file))
+}
+
+/// Whether the document is typeset with LaTeX's doc package, as a `.dtx`
+/// file is: its index and its list of changes are for makeindex with
+/// `gind.ist` and `gglo.ist` (doc.sty's own instructions, and what
+/// `l3build doc` runs). Its entries are `level>key=text`, which the default
+/// style reads as other text: LaTeX then stops in the `.ind` (`array.dtx`).
+fn uses_doc(j: &ReadLog) -> bool {
+    read_package(j, "doc.sty")
+}
+
 /// What the tools may need after a compile of `jobname` whose output
 /// directory is `out` (relative paths are the project's), from the run's
 /// journal: the files it wrote and the `.bbl` files it read or looked for.
@@ -811,6 +841,7 @@ pub fn snapshot(root: &Path, out: &Path, jobname: &str, journal: Option<&ReadLog
             });
         }
     }
+    let doc = uses_doc(j);
     for w in &written {
         let Some(base) = w.strip_suffix(".idx") else {
             continue;
@@ -820,7 +851,7 @@ pub fn snapshot(root: &Path, out: &Path, jobname: &str, journal: Option<&ReadLog
                 continue;
             }
             let key = RuleKey {
-                tool: Tool::Makeindex,
+                tool: if doc { Tool::DocIndex } else { Tool::Makeindex },
                 base: base.to_string(),
             };
             rules.push(Rule::single(key, d.clone(), vec![(w.clone(), d)]));
@@ -845,11 +876,16 @@ pub fn snapshot(root: &Path, out: &Path, jobname: &str, journal: Option<&ReadLog
         })
         .collect();
     let mut glossary_bases: Vec<String> = vec![];
+    let changes_or_glossary = if doc && !read_package(j, "glossaries.sty") {
+        Tool::DocChanges
+    } else {
+        Tool::Makeglossaries
+    };
     for n in &looked {
         let (base, src_ext, tool) = if let Some(b) = n.strip_suffix(".nls") {
             (b, "nlo", Tool::Nomencl)
         } else if let Some(b) = n.strip_suffix(".gls") {
-            (b, "glo", Tool::Makeglossaries)
+            (b, "glo", changes_or_glossary)
         } else if let Some(b) = n.strip_suffix(".acr") {
             (b, "acn", Tool::Makeglossaries)
         } else {
@@ -859,7 +895,7 @@ pub fn snapshot(root: &Path, out: &Path, jobname: &str, journal: Option<&ReadLog
         if !written.contains(&src) {
             continue;
         }
-        if tool == Tool::Nomencl {
+        if tool != Tool::Makeglossaries {
             if rules
                 .iter()
                 .any(|r| r.key.tool == tool && r.key.base == base)
@@ -909,7 +945,7 @@ pub fn snapshot(root: &Path, out: &Path, jobname: &str, journal: Option<&ReadLog
             // `\glossaryentry` lines and writes an empty file, and the two
             // rules would overwrite each other's output every round.
             rules.retain(|x| {
-                !(matches!(x.key.tool, Tool::Nomencl | Tool::Makeindex)
+                !(matches!(x.key.tool, Tool::Nomencl | Tool::Makeindex | Tool::DocIndex)
                     && x.made.iter().any(|m| r.made.contains(m)))
             });
             rules.push(r);
@@ -1511,7 +1547,7 @@ impl Job {
                     .arg(&scratch)
                     .arg(scratch.join(r.key.source()));
             }
-            Tool::Makeindex | Tool::Nomencl => {
+            Tool::Makeindex | Tool::Nomencl | Tool::DocIndex | Tool::DocChanges => {
                 cmd.args(makeindex_args(r.key.tool, base));
             }
             Tool::Pythontex | Tool::Bib2gls => {} // never run (`PYTHONTEX_REFUSED`)
@@ -1593,6 +1629,8 @@ impl Job {
             Tool::Biber => biber_messages(&log_text),
             Tool::Makeindex
             | Tool::Nomencl
+            | Tool::DocIndex
+            | Tool::DocChanges
             | Tool::Makeglossaries
             | Tool::Pythontex
             | Tool::Bib2gls => makeindex_messages(&log_text),
@@ -1770,7 +1808,7 @@ impl Job {
         let base = &r.key.base;
         match r.key.tool {
             #[cfg(feature = "makeindex")]
-            Tool::Makeindex | Tool::Nomencl => {
+            Tool::Makeindex | Tool::Nomencl | Tool::DocIndex | Tool::DocChanges => {
                 let args: Vec<Vec<u8>> = makeindex_args(r.key.tool, base)
                     .into_iter()
                     .map(String::into_bytes)
@@ -1851,18 +1889,24 @@ pub const XINDY_REFUSED: &str = "FlashTeX does not run xindy for a glossary: its
 
 /// makeindex's arguments for a rule on `base`: `-o X.ind X.idx` as latexmk
 /// runs it, or nomencl's `X.nlo -s nomencl.ist -o X.nls -t X.nlg`
-/// (latexmk's `nomenclature_latexmkrc`).
+/// (latexmk's `nomenclature_latexmkrc`), and the same way with doc's styles
+/// ([`uses_doc`]).
 fn makeindex_args(tool: Tool, base: &str) -> Vec<String> {
-    match tool {
-        Tool::Nomencl => vec![
-            format!("{base}.nlo"),
+    let styled = |ist: &str, input: &str, made: &str, log: &str| {
+        vec![
+            format!("{base}.{input}"),
             "-s".into(),
-            "nomencl.ist".into(),
+            ist.into(),
             "-o".into(),
-            format!("{base}.nls"),
+            format!("{base}.{made}"),
             "-t".into(),
-            format!("{base}.nlg"),
-        ],
+            format!("{base}.{log}"),
+        ]
+    };
+    match tool {
+        Tool::Nomencl => styled("nomencl.ist", "nlo", "nls", "nlg"),
+        Tool::DocIndex => styled("gind.ist", "idx", "ind", "ilg"),
+        Tool::DocChanges => styled("gglo.ist", "glo", "gls", "glg"),
         _ => vec!["-o".into(), format!("{base}.ind"), format!("{base}.idx")],
     }
 }

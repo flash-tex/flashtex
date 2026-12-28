@@ -2331,6 +2331,65 @@ Speed $v$\nomenclature{$v$}{speed} and time $t$\nomenclature{$t$}{time}.
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// LaTeX's doc package (every `.dtx` file): its index and list of changes
+/// are made with its own styles, as `l3build doc` runs makeindex. The
+/// default style read `level>key=text` as other text, and LaTeX stopped in
+/// the index it made of `array.dtx`: no PDF.
+#[test]
+fn a_dtx_files_index_and_changes_have_docs_styles() {
+    let Some(bin) = tex_bin() else {
+        eprintln!("skipped: no TeX Live");
+        return;
+    };
+    let host = start_host("docindex", &[]);
+    let d = scratch("docindex");
+    std::fs::write(
+        d.join("main.tex"),
+        r"\documentclass{ltxdoc}
+\EnableCrossrefs\CodelineIndex\RecordChanges
+\begin{document}
+\changes{v1.0}{2026/01/01}{First version}
+\DescribeMacro{\one} \DescribeEnv{two} Text \verb|x&y|\SpecialUsageIndex{\three}.
+\begin{macro}{\four}\changes{v1.1}{2026/02/01}{New}
+\end{macro}
+\PrintChanges
+\PrintIndex
+\end{document}
+",
+    )
+    .unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let cy = cycle(&mut c, &req(1, &d, "auto"));
+    let ran = |f: &str| {
+        cy.events("run")
+            .iter()
+            .any(|r| r.str_field("file") == Some(f))
+    };
+    assert!(ran("main.idx") && ran("main.glo"), "{cy:?}");
+    let out = d.join("out");
+    for (ist, input, made) in [("gind.ist", "idx", "ind"), ("gglo.ist", "glo", "gls")] {
+        let by_hand = format!("by-hand.{made}");
+        let ok = Command::new(bin.join("makeindex"))
+            .args(["-q", "-s", ist, "-o", &by_hand, "-t", "by-hand.log"])
+            .arg(format!("main.{input}"))
+            .current_dir(&out)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let ours = std::fs::read(out.join(format!("main.{made}"))).unwrap();
+        assert_eq!(
+            ours,
+            std::fs::read(out.join(&by_hand)).unwrap(),
+            "main.{made}"
+        );
+        assert!(ours.len() > 200, "main.{made}");
+    }
+    // an unchanged compile runs nothing
+    let cy = cycle(&mut c, &req(2, &d, "auto"));
+    assert!(cy.events("run").is_empty(), "{cy:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// The glossaries package, as latexmk's `glossaries_latexmkrc` makes it:
 /// TeX Live's makeglossaries makes every glossary (here the main one and
 /// the acronyms) in one run, then a compile prints them.
