@@ -756,15 +756,26 @@ impl<M: Metrics> Builder<'_, M> {
         let key = (ident.to_string(), page.unwrap_or(1), pagebox.unwrap_or(0));
         let known = self.doc.mps_colors.get(&key).cloned();
         let colors = known.clone().unwrap_or_else(|| self.grab_colors());
-        let (pdf, mps) = match postscript_as_pdf(path, self.doc.filter_version(), colors.clone()) {
+        let version = self.doc.filter_version();
+        let (pdf, mps) = match postscript_as_pdf(path, version, colors.clone()) {
             Err(Picture::Text) => {
                 let data = std::fs::read(path).map_err(|e| format!("cannot read {path}: {e}"))?;
-                let id = self
-                    .mps_form(form, &data)
-                    .map_err(|e| format!("MetaPost picture {path}: {e}"))?;
-                self.grabbing_ended();
-                self.dpx_cw = Some(self.cur_ref().sup.color_writes.len());
-                return Ok(Named::Form(id));
+                // (one that failed once is not tried again)
+                let drawn = match known {
+                    None => self.mps_form(form, &data),
+                    Some(_) => Err("it cannot be drawn".into()),
+                };
+                match drawn {
+                    Ok(id) => {
+                        self.grabbing_ended();
+                        self.dpx_cw = Some(self.cur_ref().sup.color_writes.len());
+                        return Ok(Named::Form(id));
+                    }
+                    // "Try again with the distiller."
+                    Err(e) => super::eps::convert(path, version)
+                        .map(|p| (p, true))
+                        .map_err(|c| format!("MetaPost picture {path}: {e}\n{c}"))?,
+                }
             }
             Err(Picture::Failed(e)) => return Err(e),
             Ok(p) => p,
@@ -2956,7 +2967,8 @@ enum Picture {
 /// [`super::mpost`], drawn in `fill` and `stroke`) as the converted PDF's
 /// path; any other picture's path as it is. With whether it is MetaPost.
 /// A MetaPost picture that needs more than that interpreter, which has no
-/// fonts, is [`Picture::Text`].
+/// fonts, is [`Picture::Text`]: [`Builder::mps_form`] draws it, or else
+/// Ghostscript (MetaPost's `prologues:=2` with a reencoded font).
 fn postscript_as_pdf(
     path: &str,
     version: (u32, u32),
