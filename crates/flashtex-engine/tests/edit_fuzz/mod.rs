@@ -1222,6 +1222,17 @@ fn fuzz_step(
     if real && done > 1 && rng.chance(15) {
         return FuzzStep::Revert { to: done - 2 };
     }
+    if std::env::var_os("FLASHTEX_FUZZ_INTERLEAVE").is_some() {
+        if CUT.with(|c| c.replace(false)) && done > 1 {
+            return FuzzStep::Revert { to: done - 2 };
+        }
+        if rng.chance(15) {
+            if let Some(s) = fuzz_cut_step(rng, texts, main) {
+                CUT.with(|c| c.set(true));
+                return s;
+            }
+        }
+    }
     if done > 1 && rng.chance(12) {
         return FuzzStep::Revert {
             to: rng.below(done),
@@ -1533,6 +1544,44 @@ thread_local! {
     /// FLASHTEX_FUZZ_BIAS: the last step took a source file away; the next
     /// puts it back, often (a `git checkout` of another branch and back).
     static GONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+thread_local! {
+    /// The last step was [`fuzz_cut_step`]'s: the next takes it back.
+    static CUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// FLASHTEX_FUZZ_INTERLEAVE: some paragraphs cut, for the next step to put
+/// back while the compile without them runs. The pages are then the ones
+/// before the cut, and so must be the lines they name (#3407, #3416). `None`: no
+/// run of paragraphs that opens what it closes.
+fn fuzz_cut_step(rng: &mut Rng, texts: &[(String, String)], main: &str) -> Option<FuzzStep> {
+    let (file, text) = &texts[rng.below(texts.len())];
+    if file.ends_with(".bib") {
+        return None;
+    }
+    let body = match text.find("\\begin{document}") {
+        Some(i) => i,
+        None if file == main => return None,
+        None => 0,
+    };
+    let ends: Vec<usize> = text[body..]
+        .match_indices("\n\n")
+        .map(|(i, _)| body + i)
+        .collect();
+    (0..20).find_map(|_| {
+        let first = rng.below(ends.len().max(1));
+        let last = first + 1 + rng.below(8);
+        let (at, end) = (*ends.get(first)?, *ends.get(last)?);
+        let cut = &text[at..end];
+        (balanced(cut) && !cut.contains("\\end{document}")).then(|| FuzzStep::Splice {
+            file: file.clone(),
+            at,
+            delete: end - at,
+            insert: String::new(),
+            wire: true,
+        })
+    })
 }
 
 /// FLASHTEX_FUZZ_BIAS's steps, a third of the time (`None`: not this time,
@@ -2486,9 +2535,9 @@ fn fuzz_replay(
         let mut history = vec![read_all()];
         // FLASHTEX_FUZZ_INTERLEAVE: most COMPILE edits followed by
         // another are sent with it before the first's DONE (after 0-2 of its
-        // pages), as fast typing sends them: the first is stopped or runs
-        // out, and only the second is compared (not with tools: a cycle's
-        // follow-up compiles would interleave too)
+        // pages), as fast typing sends them (or an undo): the first is
+        // stopped or runs out, and only the second is compared (not with
+        // tools: a cycle's follow-up compiles would interleave too)
         let interleave = (std::env::var_os("FLASHTEX_FUZZ_INTERLEAVE").is_some()
             || INTERLEAVE.with(|c| c.get()))
             && !tools;
@@ -2608,7 +2657,7 @@ fn fuzz_replay(
             // (the next may be a change on disk, as a file saved while a
             // compile runs: the stopped run's inputs, #2611)
             let next_ok = match steps.get(k + 1) {
-                Some(FuzzStep::Splice { wire: true, .. }) => true,
+                Some(FuzzStep::Splice { wire: true, .. } | FuzzStep::Revert { .. }) => true,
                 Some(FuzzStep::Splice { .. } | FuzzStep::Files { .. }) => k % 2 == 0,
                 _ => false,
             };

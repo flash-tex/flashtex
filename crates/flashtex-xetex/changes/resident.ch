@@ -1,5 +1,5 @@
 % changes/resident.ch -- the restart point of a resident engine (lane
-% XETEX-INCR; docs/design/xetex/INCREMENTAL.md section 5 step 2, DESIGN.md
+% XETEX-INCR; docs/design/xetex/INCREMENTAL.md section 2, DESIGN.md
 % section 5.1).
 %
 % The Unicode host runs the engine in its own process (src/resident.rs),

@@ -258,6 +258,9 @@ struct FontsFor {
 }
 type FontsAsked = (crate::fswatch::Asked, FontsFor);
 
+/// A file's text, and the line of each of its spans there.
+type LinesBefore = (Arc<Vec<u8>>, Vec<(u32, u32)>);
+
 /// An encoding's glyph names, by code.
 type GlyphNames = Arc<Vec<Vec<u8>>>;
 
@@ -325,7 +328,7 @@ struct State {
     /// By file id: the text of a file at the last compile that ran to its
     /// end, and the line of each of its spans there, once an edit has moved
     /// them (`follow_text`).
-    lines_before: HashMap<u32, (std::sync::Arc<Vec<u8>>, Vec<(u32, u32)>)>,
+    lines_before: HashMap<u32, LinesBefore>,
     /// The last page or form emitted at each index, with what it was made
     /// from (`Memo`): a stream shipped again from the same inputs -- a
     /// document's next `.aux` pass, the unchanged pages a restart re-runs --
@@ -1857,34 +1860,37 @@ pub fn catch_up(name: &str, now: &std::sync::Arc<Vec<u8>>) {
     if std::sync::Arc::ptr_eq(&had, now) || had.as_slice() == now.as_slice() {
         return;
     }
-    follow_text(&path, &had, now, crate::host::line_change(&had, now));
+    follow_text(&path, &had, now, None);
 }
 
 /// The spans of the file at `path` go from the lines of `old` to those of
-/// `new`, by `change` ([`move_lines`]'s lines). Back at the text of the last
-/// compile that ran to its end, each is on its line there again: a file cut
-/// and put back on disk before a run read it is no change to that run, which
-/// keeps its pages. The spans of the cut lines stayed where they were, so
-/// moving them by the lines put back would send them past their own.
+/// `new`: by `edit` ([`move_lines`]'s lines), the one edit between them, or
+/// where that is not known (`None`: the file as another program left it) by
+/// what differs. The pages kept are the last complete compile's, so then its
+/// spans go by what differs from its text wherever that places them: a file
+/// cut and put back on disk before a run read it is no change to that run.
+/// (The spans of the cut lines stayed where they were, so moving them by the
+/// lines put back would send them past their own.)
 pub fn follow_text(
     path: &str,
     old: &std::sync::Arc<Vec<u8>>,
     new: &std::sync::Arc<Vec<u8>>,
-    change: (u32, u32, u32),
+    edit: Option<(u32, u32, u32)>,
 ) {
     let file = |st: &State| st.file_paths.iter().position(|p| p == path);
+    let (from, old_end, new_end) = edit.unwrap_or_else(|| crate::host::line_change(old, new));
     // (as many lines as before: every span stays on its line)
-    if change.1 != change.2 {
+    if old_end != new_end {
         with(|st| {
             if let Some(f) = file(st).map(|i| i as u32 + 1) {
                 st.keep_lines(f, old);
             }
         });
     }
-    move_lines(path, change.0, change.1, change.2);
+    move_lines(path, from, old_end, new_end);
     with(|st| {
         if let Some(f) = file(st).map(|i| i as u32 + 1) {
-            st.put_lines_back(f, new);
+            st.place_kept_lines(f, new, edit.is_none());
         }
     });
     set_span_text(path, new.clone());
@@ -1946,17 +1952,27 @@ impl State {
         });
     }
 
-    /// File `f`'s spans on the lines `keep_lines` found, if `now` is the
-    /// text it found them in. (The ones made since stay where they are.)
-    fn put_lines_back(&mut self, f: u32, now: &[u8]) {
+    /// The spans `keep_lines` found in file `f`, on their lines there if
+    /// `now` is that text again. Else, with `differs`, each on a line that
+    /// `now` still has goes to it; those inside what differs stay where the
+    /// moves since put them, as do the spans made since.
+    fn place_kept_lines(&mut self, f: u32, now: &[u8], differs: bool) {
         let Some((text, lines)) = self.lines_before.get(&f) else {
             return;
         };
-        if text.as_slice() != now {
+        let (from, old_end, new_end) = if text.as_slice() == now {
+            (u32::MAX, u32::MAX, u32::MAX)
+        } else if differs {
+            crate::host::line_change(text, now)
+        } else {
             return;
-        }
+        };
         for &(id, line) in lines {
-            self.spans[id as usize - 1].1 = line;
+            if line < from {
+                self.spans[id as usize - 1].1 = line;
+            } else if line >= old_end {
+                self.spans[id as usize - 1].1 = line - old_end + new_end;
+            }
         }
         self.span_ids.clear_from(f, 0);
         for id in 1..=self.spans.len() as u32 {
@@ -2096,16 +2112,14 @@ fn vouch_for_fonts() -> Option<String> {
         return None;
     }
     let recording = crate::fswatch::record();
-    let Some((mut memo, mut type3, mut type3_encs)) = with(|st| {
+    let (mut memo, mut type3, mut type3_encs) = with(|st| {
         st.compile += 1;
         (
             std::mem::take(&mut st.font_memo),
             std::mem::take(&mut st.type3_files),
             std::mem::take(&mut st.type3_encs),
         )
-    }) else {
-        return None;
-    };
+    })?;
     if memo.len() > FONT_MEMO_MAX {
         memo.clear();
     }
@@ -5635,19 +5649,40 @@ mod tests {
             ..Peer::default()
         };
         peer.sources_for(&spans);
-        follow_text(path, &all, &cut, (2, 5, 2));
+        follow_text(path, &all, &cut, Some((2, 5, 2)));
         assert_eq!(lines(), [1, 2, 3, 4, 2]);
         let made = with(|st| st.span_id(1, 2)).unwrap();
         assert_eq!(made, spans[4], "the last line's span");
-        follow_text(path, &cut, &all, (2, 2, 5));
+        follow_text(path, &cut, &all, Some((2, 2, 5)));
         assert_eq!(lines(), [1, 2, 3, 4, 5]);
         assert!(!peer.moved().is_empty());
         assert!(peer.spans.iter().all(|(&s, &at)| at == (1, s)));
         // (a compile without the lines ran to its end: its pages are kept)
-        follow_text(path, &all, &cut, (2, 5, 2));
+        follow_text(path, &all, &cut, Some((2, 5, 2)));
         compile_ended();
-        follow_text(path, &cut, &all, (2, 2, 5));
+        follow_text(path, &cut, &all, Some((2, 2, 5)));
         assert_eq!(span_location(spans[4]), Some((1, 5)));
+        DL.with(|d| *d.borrow_mut() = None);
+    }
+
+    /// A line added near the top, then the file on disk without it but with
+    /// another line changed: the lines between the two did not move.
+    #[test]
+    fn spans_between_two_changes_on_disk_stay_on_their_lines() {
+        DL.with(|d| *d.borrow_mut() = Some(Box::new(State::new())));
+        let text = |t: &str| std::sync::Arc::new(t.as_bytes().to_vec());
+        let path = "/p/main.tex";
+        let spans: Vec<u32> = with(|st| {
+            let f = st.file_id(path.as_bytes());
+            (1..=5).map(|line| st.span_id(f, line)).collect()
+        })
+        .unwrap();
+        let added = text("a\nnew\nb\nc\nd\ne\n");
+        follow_text(path, &text("a\nb\nc\nd\ne\n"), &added, Some((2, 2, 3)));
+        follow_text(path, &added, &text("a\nb\nc\nD\ne\n"), None);
+        for line in [1, 2, 3, 5] {
+            assert_eq!(span_location(spans[line as usize - 1]), Some((1, line)));
+        }
         DL.with(|d| *d.borrow_mut() = None);
     }
 

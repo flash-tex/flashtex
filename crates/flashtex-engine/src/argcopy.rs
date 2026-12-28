@@ -119,9 +119,8 @@ impl Globals {
     fn token_stops(&self, x: &Token, most: i32, cells: bool) -> bool {
         let c = self.eqtb.view::<EQTB>()[(x.cs - 1) as usize].hh_b0();
         let seen = self.rs_seen.view::<{ EQTB + 1 }>()[x.cs as usize];
-        let cs = (c > most)
-            | (self.rs_on & !seen)
-            | (cells & (c >= k::tab_mark) & (c <= k::car_ret));
+        let cs =
+            (c > most) | (self.rs_on & !seen) | (cells & (k::tab_mark..=k::car_ret).contains(&c));
         let char = (x.cmd == k::out_param) | (cells & (x.cmd == k::tab_mark));
         (x.is_cs & cs) | (!x.is_cs & char)
     }
@@ -180,10 +179,7 @@ impl Globals {
             return p;
         }
         self.copy_run(p, i32::MAX - 1, |_, t, x| {
-            x.is_cs
-                | (t < k::right_brace_limit)
-                | (x.cmd == k::tab_mark)
-                | (x.cmd == k::out_param)
+            x.is_cs | (t < k::right_brace_limit) | (x.cmd == k::tab_mark) | (x.cmd == k::out_param)
         })
     }
 
@@ -229,7 +225,7 @@ impl Globals {
             // (`tab_mark`, and `car_ret`, which is `out_param`, are rare
             // here: `get_next` sees what each of them is)
             if (c >= k::outer_call)
-                | ((c >= k::tab_mark) & (c <= k::car_ret))
+                | (k::tab_mark..=k::car_ret).contains(&c)
                 | (ends & (level == 0))
                 | (x.is_cs & !(unread | seen[x.cs as usize]))
             {
