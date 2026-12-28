@@ -8,6 +8,8 @@
 //!   coordinates, with its `%%BoundingBox` as the form's box. The form is
 //!   handed to the image loader as a one-page PDF whose page is that box
 //!   and that content ([`form`]).
+//!   A picture with text is drawn by the page builder instead, which has
+//!   the document's fonts ([`super::psinline`]).
 //! - Inline PostScript, the `ps:` and `" ` specials (spc_dvips.c's
 //!   `mps_exec_inline`), drawn into the page with the page's own graphics
 //!   state ([`super::psinline`]).
@@ -17,10 +19,7 @@
 //! (`def`'s procedures, `dup`, `load`, ...) is an unknown token, which
 //! stops the interpretation as it stops dvipdfmx's.
 //!
-//! Not here: text (`show` after a `setfont`, which needs dvipdfmx's
-//! fonts), `startTexFig`/`endTexFig`, and font names as operands
-//! (`is_fontname`): each is an error, as an unknown token is. A MetaPost
-//! picture using them is refused, as before.
+//! Not here: `startTexFig`/`endTexFig`, an error as an unknown token is.
 
 use super::pdfdev::p_dtoa;
 use super::pdfobj::{Dict, Obj, Parser};
@@ -113,6 +112,9 @@ pub struct Draw {
     linecap: i32,
     linejoin: i32,
     miterlimit: f64,
+    /// mpost.c's `CURRENT_FONT()`, which `gsave` and `grestore` save and
+    /// restore too: its name and size (bp).
+    font: Option<(Vec<u8>, f64)>,
 }
 
 impl Default for Draw {
@@ -125,6 +127,7 @@ impl Default for Draw {
             linecap: 0,
             linejoin: 0,
             miterlimit: 10.0,
+            font: None,
         }
     }
 }
@@ -360,6 +363,22 @@ pub(super) trait Device {
     fn grestore(&mut self) -> bool;
     /// `pdf_dev_concat`'s ` M cm` (`b`) and its CTM concatenated with `m`.
     fn cm(&mut self, b: &[u8], m: [f64; 6]);
+    /// `is_fontname`: a font map entry or a TFM file has this name.
+    fn is_font(&mut self, _name: &[u8]) -> bool {
+        false
+    }
+    /// `pdf_dev_set_string` of `s` at (`x`, `y`) in the font `name` at
+    /// `size` bp: the width (`tfm_string_width`), bp.
+    fn show(
+        &mut self,
+        _name: &[u8],
+        _size: f64,
+        _s: &[u8],
+        _x: f64,
+        _y: f64,
+    ) -> Result<f64, String> {
+        Err("no fonts here".into())
+    }
 }
 
 /// `pdf_dev_concat`: ` M cm` unless the identity; the path and the current
@@ -689,10 +708,27 @@ impl<D: Device + ?Sized> Ps<'_, D> {
             b"idtransform" => self.dtransform(true),
             b"findfont" => self.findfont(),
             b"scalefont" => self.scalefont(),
-            b"setfont" => Err("setfont: dvipdfmx's fonts are not used by this interpreter".into()),
-            // (no font is ever set here: `CURRENT_FONT()` is undefined)
-            b"currentfont" => Err("Currentfont undefined...".into()),
-            b"show" => Err("Currentfont not set.".into()),
+            b"setfont" => {
+                let font = self.font_operand().ok_or("setfont: not a font")?;
+                self.dev.draw().font = Some(font);
+                Ok(())
+            }
+            b"currentfont" => {
+                let font = self.dev.draw().font.clone();
+                let (name, size) = font.ok_or("Currentfont undefined...")?;
+                self.push_font(name, size)
+            }
+            b"show" => {
+                let font = self.dev.draw().font.clone();
+                let (name, size) = font.ok_or("Currentfont not set.")?;
+                let Some(Val::Obj(Obj::Str(s))) = self.stack.pop() else {
+                    return Err("show: not a string".into());
+                };
+                let [x, y] = self.dev.draw().cp;
+                let w = self.dev.show(&name, size, &s, x, y)?;
+                self.dev.draw().moveto(x + w, y);
+                Ok(())
+            }
             b"stringwidth" => Err("stringwidth not supported".into()),
             b"fshow" => self.run(b"exch findfont exch scalefont setfont show"),
             b"startTexFig" | b"endTexFig" => Err("TeX figures (startTexFig) not supported".into()),
@@ -705,6 +741,7 @@ impl<D: Device + ?Sized> Ps<'_, D> {
                 self.stack.pop();
                 Ok(())
             }
+            _ if self.dev.is_font(token) => self.push(Val::Obj(Obj::Name(token.to_vec()))),
             _ => Err(format!(
                 "Unknown token \"{}\"",
                 String::from_utf8_lossy(token)
@@ -765,26 +802,33 @@ impl<D: Device + ?Sized> Ps<'_, D> {
             Some(Val::Obj(Obj::Str(s) | Obj::Name(s))) => s,
             _ => return Err("findfont: not a name".into()),
         };
+        self.push_font(name, 1.0)
+    }
+
+    fn push_font(&mut self, name: Vec<u8>, scale: f64) -> R {
         let mut d = Dict::default();
         d.set(b"Type", Obj::Name(b"Font".to_vec()));
         d.set(b"FontName", Obj::Name(name));
-        d.set(b"FontScale", Obj::num(1.0, PREC_MAX));
+        d.set(b"FontScale", Obj::num(scale, PREC_MAX));
         self.push(Val::Obj(Obj::Dict(d)))
+    }
+
+    /// The font dictionary on the stack (`is_fontdict`): name and scale.
+    fn font_operand(&mut self) -> Option<(Vec<u8>, f64)> {
+        let Some(Val::Obj(Obj::Dict(d))) = self.stack.pop() else {
+            return None;
+        };
+        d.get(b"Type")
+            .filter(|t| t.as_name() == Some(&b"Font"[..]))?;
+        let name = d.get(b"FontName").and_then(Obj::as_name)?.to_vec();
+        Some((name, d.get(b"FontScale").and_then(Obj::as_num)?))
     }
 
     /// `do_scalefont`: the dictionary's scale multiplied.
     fn scalefont(&mut self) -> R {
         let [scale] = self.nums()?;
-        let Some(Val::Obj(Obj::Dict(mut d))) = self.stack.pop() else {
-            return Err("scalefont: not a font".into());
-        };
-        let font = d.get(b"Type").and_then(Obj::as_name) == Some(b"Font".as_slice())
-            && d.get(b"FontName").and_then(Obj::as_name).is_some();
-        let Some(s) = d.get(b"FontScale").and_then(Obj::as_num).filter(|_| font) else {
-            return Err("scalefont: not a font".into());
-        };
-        d.set(b"FontScale", Obj::num(s * scale, PREC_MAX));
-        self.push(Val::Obj(Obj::Dict(d)))
+        let (name, s) = self.font_operand().ok_or("scalefont: not a font")?;
+        self.push_font(name, s * scale)
     }
 
     /// `mps_exec_inline`: the current point moved to (`x`, `y`), the
@@ -1033,13 +1077,18 @@ fn skip_prolog(s: &[u8]) -> usize {
     0
 }
 
+/// A picture's box and the PostScript to interpret.
+pub(super) fn picture(data: &[u8]) -> Result<([f64; 4], &[u8]), String> {
+    let (bbox, _) = scan_bbox(data)
+        .ok_or("Error occured while scanning MetaPost file headers: Could not find BoundingBox.")?;
+    Ok((bbox, &data[skip_prolog(data)..]))
+}
+
 /// `mps_include_page`: the form's box (the picture's `%%BoundingBox`) and
 /// content, which begins with the colour stack's top (`fill`, `stroke`,
 /// `pdf_doc_begin_grabbing`'s `pdf_dev_reset_color(1)`).
 pub fn form(data: &[u8], fill: &[f64], stroke: &[f64]) -> Result<([f64; 4], Vec<u8>), String> {
-    let (bbox, _) = scan_bbox(data)
-        .ok_or("Error occured while scanning MetaPost file headers: Could not find BoundingBox.")?;
-    let body = &data[skip_prolog(data)..];
+    let (bbox, body) = picture(data)?;
     let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
     let mut dev = Form {
         out: Vec::new(),
@@ -1153,7 +1202,7 @@ mod tests {
     }
 
     #[test]
-    fn text_is_refused() {
+    fn text_needs_the_document_s_fonts() {
         let mps = b"%!PS\n%%BoundingBox: 0 0 1 1\n%%EndProlog\n(a) cmr10 9.96 fshow\n";
         assert!(form(mps, &[0.0], &[0.0]).is_err());
     }

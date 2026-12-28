@@ -1287,18 +1287,15 @@ impl Globals {
         // `find_input` confines it (FLASHTEX_CONFINE_READS: the name's rule,
         // and what was found, followed through links, inside an allowed
         // root); the resolver's lookups below confine themselves.
-        if let Some(dir) = run().output_directory {
-            if !s.starts_with('/') && flashtex_engine::system::input_name_confined_ok(&s) {
-                let p = format!("{dir}/{s}");
-                if Path::new(&p).is_file()
-                    && flashtex_engine::system::confined_found_ok(&s, &p, format, false)
-                {
-                    // the read journal's entry, as the pdfTeX engine's
-                    // `find_input` notes its shortcut (a lookup notes
-                    // what it finds)
-                    flashtex_engine::system::note_file(&p);
-                    found = Some(p);
-                }
+        if flashtex_engine::system::output_directory().is_some()
+            && flashtex_engine::system::input_name_confined_ok(&s)
+        {
+            if let Some(p) = flashtex_engine::system::in_output_directory(&s, format) {
+                // the read journal's entry, as the pdfTeX engine's
+                // `find_input` notes its shortcut (a lookup notes
+                // what it finds)
+                flashtex_engine::system::note_file(&p);
+                found = Some(p);
             }
         }
         let (found, searched) = match found {
@@ -2137,8 +2134,24 @@ impl Globals {
             if b == 0 {
                 break;
             }
-            self.print_char(b as i32);
+            self.print_c_char(b);
         }
+    }
+
+    /// `printchar` of a C string's `char`, which is signed: a byte above
+    /// 127 is a negative number, below " ", so it prints as `^^` and the
+    /// byte 64 above it.
+    pub(crate) fn print_c_char(&mut self, b: u8) {
+        let to_string = self.selector > crate::generated::consts::pseudo;
+        if b < 128 || to_string || self.doing_special {
+            return self.print_char(b as i32);
+        }
+        if (self.eight_bit_p as i32) == 0 {
+            self.print_raw_char(b'^' as i32, true);
+            self.print_raw_char(b'^' as i32, true);
+            return self.print_raw_char(b.wrapping_add(64) as i32, true);
+        }
+        self.print_raw_char(b as i32, true);
     }
 
     /// texmfmp.c's `loadpoolstrings` (tex-binpool.ch): the pool's strings,

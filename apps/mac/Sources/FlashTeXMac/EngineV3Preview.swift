@@ -136,7 +136,7 @@ enum PreviewCompileEnd {
     @MainActor static func text(_ session: EngineV3Session) -> String? {
         guard !session.compiling else { return nil }
         let note = session.statusNote
-        if note == EngineV3Session.userStoppedNote { return "The compile was stopped. Press \u{2318}B to compile again." }
+        if note == EngineV3Session.userStoppedNote { return "The compile was stopped." }
         if note.hasPrefix("stopped · ") { return EngineV3DiagPresent.plainQuotes(session.firstError ?? note) }
         guard note.hasPrefix("error: ") else { return nil } // "error: <code> <message>"
         let message = note.split(separator: " ", maxSplits: 2).dropFirst(2).first ?? ""
@@ -209,7 +209,12 @@ private struct PreviewV3Notice: View {
                         Button("Try Again") { model.compileCommand() }
                     }
                 case .ended(let note):
-                    Text(note).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    HStack(spacing: DS.Space.m) {
+                        Text(note).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                        Button("Compile Again") { model.compileCommand() }
+                            .help("Compile the document again (\u{2318}B)")
+                            .accessibilityIdentifier("engine-v3.compile-again")
+                    }
                 case nil:
                     EmptyView()
                 }

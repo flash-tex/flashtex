@@ -170,7 +170,7 @@ final class LinkedRenameLargeDocumentTests: XCTestCase {
         // lists), so the last keystroke's pre-edit name `itemiz` still does not.
         XCTAssertEqual(co.linkedPairScans - scans, 0, "no pair scan while typing a new name")
         print(String(format: "new environment name on %d K UTF-16: worst keystroke %.2f ms main-thread CPU", ns.length / 1000, costs.max() ?? 0))
-        XCTAssertLessThan(costs.max() ?? 0, 30)
+        TimingBudget.assertWithin(costs.max() ?? 0, 30, "worst keystroke of a new environment name, main-thread CPU")
     }
 
     func testMayLinkIsANecessaryCondition() {

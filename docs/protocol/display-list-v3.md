@@ -1261,7 +1261,7 @@ demand later) the host prints progress lines
 | `halt_on_error` | no | (capability `halt-on-error`; an older host ignores the field) `true`: `-halt-on-error`, TeX stops at the first error (a client's strict mode); default `false`: nonstopmode, recovering as pdflatex does. Another job: the resident document is replaced |
 | `includeonly` | no | (capability `includeonly`; an older host ignores the field) `["chapters/03", …]`: LaTeX's own `\includeonly`, a chapter focus. The first line becomes `\AtBeginDocument{\includeonly{chapters/03,…}}\input MAIN` (MAIN quoted when it holds a space): `\includeonly` runs in the `begindocument` hook, after the `.aux` is read and before any `\include`, which gives what it gives in the preamble (the same pages, content streams and `.aux` under pdflatex) while its file-name lookup (the chapter's `\pdffilesize`) stays out of S₀'s key, so an edit in the focused chapter restarts at S₀, not from the format; `\input` without a brace is the primitive, so MAIN is read as a bare first line reads it. Only the named `\include`s are typeset; the others' page numbers and references come from their `.aux` files in `output_dir`. Each name is as the document's `\include` writes it: relative, inside `root`, without `,` `{` `}` `\` `%` `#` `"` or a control character; an empty array is refused. Another job: the resident document is replaced, with its own stored S₀. Clients give a focused job its own `output_dir`, started from the whole document's auxiliary files, so the whole document's `.aux` is not rewritten by focused runs |
 | `output_dir` | no | where the PDF, log and auxiliary files go (default: a per-connection temporary directory). A client creates the folders `\include`d files sit in (`chapters/` for `\include{chapters/03}`) here, as latexmk does: pdfTeX cannot create them |
-| `jobname` | no | default: the main file's name |
+| `jobname` | no | default: the main file's name without its extension, as `pdflatex MAIN` has it (`job_name`, `crates/display-list-v3/src/job.rs`) |
 | `have_fonts` | no | font keys (hex) the client holds (§5.1) |
 | `font_formats` | no | host capability `font-formats`: the font formats beyond `type1` and `none` whose programs the client takes: any of `truetype`, `opentype`, `type3` (§5.1); default none |
 | `incremental` | no | 3.1: `true` keeps the pages and resource ids of this connection's earlier compiles of the document: the host sends only pages that changed, and `PAGES` (default `false`: every page, every compile, as in 3.0) |
@@ -1493,10 +1493,12 @@ tools made, and asks again when it is done).
   missing, or the program is not available (biber with no TeX Live:
   "biber is not available: no TeX Live is installed, …"). Said once per state of its
   sources.
-- `"event": "settled"`: `{"ran", "rounds", "limit"?}` — the client's
+- `"event": "settled"`: `{"ran", "rounds", "skipped"?, "limit"?}` — the client's
   compile and its follow-ups are done as far as tools go (sent once per
   cycle, also when no tool was needed): `ran`, whether any program ran;
-  `rounds`, the follow-up compiles; `limit`, stopped after 5 rounds.
+  `rounds`, the follow-up compiles; `skipped`, how many programs a `skip` was
+  said of that still holds (0: take its note down); `limit`, stopped after 5
+  rounds.
 
 ### 6.5 `CANCEL`, `BYE`
 
@@ -1649,6 +1651,9 @@ names the kind of problem, never its instance.
     first run are not reported.
   - `tex/missing-character`: "Missing character: There is no X in font Y!", shown
     on the terminal when `\tracinglostchars` > 1.
+- **A third, 2026-12-28:** `tex/group-never-closed`, "This { is never closed.", a
+  warning on a `{` of the project still open as TeX ends. TeX itself only lists it
+  ("### simple group (level 1) entered at line 13 ({)").
 - **Five codes replace slugs** the rule above used to produce:
 
   | Before | Now |
