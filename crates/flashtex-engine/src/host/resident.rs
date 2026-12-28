@@ -2865,6 +2865,15 @@ impl Engine {
         };
         let mut kept = std::mem::take(&mut doc.ladder);
         let touched = doc.session.take_touched_from();
+        // (nor does a rung, or S₁, stored before an edit in a file it had
+        // read: `incr::Session::read_since_s0`)
+        let files = doc.session.take_touched_files();
+        if let Some(l) = &doc.s1_last {
+            let id = doc.session.page_checkpoint(l.page);
+            if id.is_none_or(|id| doc.session.read_since_s0(id, &files)) {
+                doc.s1_last = None;
+            }
+        }
         let same_s0 = s0_data.is_some() && doc.s1_last_s0 == s0_data;
         // (a rung's state is the run's page checkpoint at its page now,
         // whatever its id: a reopen's fills take those afresh, `incr::
@@ -2876,7 +2885,7 @@ impl Engine {
                 && same_s0
                 && *k <= total
                 && *k <= touched
-                && now.is_some()
+                && now.is_some_and(|id| !doc.session.read_since_s0(id, &files))
                 && map_there(*m)
                 && super::s1::rung_path(&p1, *k).is_file();
             if !holds {
