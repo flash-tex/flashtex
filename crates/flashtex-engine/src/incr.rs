@@ -6231,6 +6231,9 @@ pub struct Session {
     /// 0 for a cold run, a restart before S₀ or an S₁ load; `usize::MAX`
     /// none): the S₁ ladder keeps the rungs up to it.
     touched_from: usize,
+    /// The files found changed since [`Session::take_touched_files`]
+    /// (`changes`).
+    touched_files: Vec<String>,
     /// PDF file position corrections of checkpoints inherited from an old
     /// run at a convergence, applied after a restore: each convergence's
     /// (`Step`) composed into one per checkpoint (`Reloc`).
@@ -6615,6 +6618,7 @@ impl Session {
             unfinished: false,
             cursor: 0,
             touched_from: 0,
+            touched_files: vec![],
             reloc: HashMap::new(),
             seen_memo: SeenMemo::default(),
             recon: None,
@@ -7201,6 +7205,7 @@ impl Session {
         // (lane REOPEN-2: the stored files hold the states loaded, which
         // a save keeps until a run reaches them: `loaded_s1`)
         self.touched_from = usize::MAX;
+        self.touched_files.clear();
         let s0 = self.s0.as_ref().map(|s| s.id).ok_or("no S0")?;
         let last = fs.len().checked_sub(1).ok_or("no S1")?;
         let mut rungs: Vec<(CheckpointId, usize)> = Vec::with_capacity(fs.len());
@@ -7575,6 +7580,32 @@ impl Session {
     /// convergence patches (`reloc`) only those it inherits after it.
     pub fn take_touched_from(&mut self) -> usize {
         std::mem::replace(&mut self.touched_from, usize::MAX)
+    }
+
+    /// The files found changed since the last call, and start again.
+    pub fn take_touched_files(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.touched_files)
+    }
+
+    /// Whether the run read one of `files` between S₀ and checkpoint `id`.
+    /// A stored S₁ or rung is keyed by those reads, and LaTeX's `\\input`
+    /// takes the file's length before it opens it: a chapter's, by all of
+    /// it. An edit further down leaves the checkpoint as it was
+    /// (`crate::revalidate`), but no new process knows that: stored before
+    /// the edit, it is refused.
+    pub fn read_since_s0(&mut self, id: CheckpointId, files: &[String]) -> bool {
+        if files.is_empty() {
+            return false;
+        }
+        let s0 = self.s0.as_ref().map(|s| s.id);
+        let (Some(s0), Some(j), Some(g)) = (s0, self.journal.as_ref(), self.g.as_mut()) else {
+            return true;
+        };
+        let mut reads = |id| g.record_of(id).map(|r| r.reads.0.min(j.files.len()));
+        match (reads(s0), reads(id)) {
+            (Ok(a), Ok(b)) => (j.files[a.min(b)..b].iter()).any(|f| files.contains(&f.path)),
+            _ => true,
+        }
     }
 
     /// Lane REOPEN-2: the stored S₁ or ladder rungs the open loaded, each
@@ -11099,6 +11130,11 @@ impl Session {
                 } else {
                     f.hash = hash128(&n);
                 }
+            }
+        }
+        for p in &changed {
+            if !self.touched_files.contains(p) {
+                self.touched_files.push(p.clone());
             }
         }
         // Lookups after S₀ (the key checked those before it).
