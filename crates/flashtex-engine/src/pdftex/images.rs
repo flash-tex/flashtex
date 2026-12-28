@@ -1039,7 +1039,7 @@ pub fn interpolates(attr: &[u8]) -> bool {
         .any(|w| w[0] == b"Interpolate" && w[1] == b"true")
 }
 
-/// A persisted checkpoint (`host::Session::save_s0`) carries the image
+/// A persisted checkpoint (S₀, S₁ or a rung: `crate::host`) carries the image
 /// table as `dumpimagemeta` dumps it into a format, with what a copy of the
 /// table carries besides (`crate::checkpoint`): every entry's fields (a
 /// freed one's too), its type's keys, the readers' state, the included PDF

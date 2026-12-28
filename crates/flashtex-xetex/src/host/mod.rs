@@ -6,23 +6,23 @@
 //! a mode switch starts the other program (owner, Q10).
 //!
 //! **The engine is resident** (`inproc`, `crate::resident`): each run of a
-//! `COMPILE` runs the engine on an engine thread of this process, from the
-//! state kept where the format is loaded (the first run loads it), so a
-//! compile does not wait for a process start, kpathsea's start-up or the
-//! format's undump; and an edit after the preamble runs from S₀, the state
-//! at the document's start (`crate::ckpt`), so it re-runs only the body
-//! (`DONE.mode` `incremental`, `DONE.starts` each pass's start). Its pages
-//! stream to the client as they are shipped. A
+//! `COMPILE` but an export's runs the engine on an engine thread of this
+//! process, from the state kept where the format is loaded (the first run
+//! loads it), so a compile does not wait for a process start, kpathsea's
+//! start-up or the format's undump. An edit after the preamble runs from the
+//! last page before it whose state is kept, or from S₀, the state at the
+//! document's start (`crate::ckpt`; `DONE.mode` `incremental`, `DONE.starts`
+//! each pass's start), and only until its state is the last run's again
+//! (`crate::conv`). Its pages stream to the client as they are shipped. A
 //! run that changed the `.aux` (or another file LaTeX reads back) is
 //! followed by another, up to five passes, each pass's pages replacing the
 //! previous (spec §6.4); then the external tools (`tools`) and their
 //! follow-up compiles. `DONE.pdf` is FlashTeX's own PDF, written from the
-//! display list (PLAN.md §3.2). `FLASHTEX_UNICODE_INPROCESS=0` runs each run
-//! as a child process of this program invoked as `xelatex` instead (as the
-//! pdfTeX host's export runs), the next one started ahead with the format
-//! loaded (`spare`). The incremental engine of Classic (S₀, checkpoints,
-//! convergence; docs/design/xetex/INCREMENTAL.md) builds on the resident
-//! one. Classic's `flashtex-host` is not changed by this program.
+//! display list (PLAN.md §3.2). An export runs as a child process of this
+//! program invoked as `xelatex` (as the pdfTeX host's export runs).
+//! `FLASHTEX_UNICODE_INPROCESS=0` runs every run so, the next one started
+//! ahead with the format loaded (`spare`). Classic's `flashtex-host` is not
+//! changed by this program.
 //!
 //! The formats are FlashTeX's own (`format`), built from the user's TeX
 //! Live as fmtutil builds them and cached.
@@ -1034,19 +1034,19 @@ fn started(out: &Out, job: &Job, exe: &Path, keep: bool, cause: Option<&str>) {
     send_json(out, kind::STARTED, &Json::Obj(f));
 }
 
+/// The pages last reported for each document (root, PDF path) of a
+/// connection (`done`).
+type Shown = HashMap<(PathBuf, PathBuf), u32>;
+
 /// The compile's `DONE`. Its `pages` is the document's page count as the
 /// client should now show it, as the Classic host's (`resident.rs`): a
 /// compile that ended (`ok`, `error`) sets it; one that `failed` (no run,
 /// or the engine thread died, #2130) keeps the pages last reported, or
 /// more if it sent more, so the preview keeps the last good pages instead
-/// of none. `typeset_pages` is what this compile typeset. `shown` holds
-/// the last reported count of each document of the connection (its root
-/// and PDF: a client that compiles two documents on one connection keeps
-/// each one's pages, never the other's).
-/// The pages last reported for each document (root, PDF path) of a
-/// connection (`done`).
-type Shown = HashMap<(PathBuf, PathBuf), u32>;
-
+/// of none. `typeset_pages` is this compile's own count, whatever `pages`
+/// keeps. `shown` holds the last reported count of each document of the
+/// connection (its root and PDF: a client that compiles two documents on one
+/// connection keeps each one's pages, never the other's).
 #[allow(clippy::too_many_arguments)]
 fn done(
     out: &Out,
@@ -1110,8 +1110,8 @@ fn done(
         ("log".to_string(), js(log.to_string_lossy().into_owned())),
         (
             "mode".to_string(),
-            // a compile whose first run went on from S₀ re-ran only the
-            // document's body
+            // a compile whose first run went on from S₀ or a page re-ran
+            // only the document's body, or part of it
             js(if job.settle {
                 flashtex_engine::host::SETTLED_EXPORT
             } else if job.export {
