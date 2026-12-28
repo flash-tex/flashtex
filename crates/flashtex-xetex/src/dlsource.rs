@@ -4,8 +4,8 @@
 //! pdfTeX engine's (`crates/flashtex-engine/src/displaylist/mod.rs`:
 //! `dl_new_node`, `dl_here`, the spans), for XeTeX: the hooks of
 //! `changes/displaylist.ch` call the routines here; they do nothing unless
-//! a display list was asked for (`FLASHTEX_DISPLAY_LIST`) and never change
-//! a variable of TeX's.
+//! a display list was asked for (`FLASHTEX_DISPLAY_LIST`, or a resident
+//! run's host: [`DlSource::set_on`]) and never change a variable of TeX's.
 //!
 //! * As a node is allocated, its source position goes into a side table
 //!   indexed like `mem`: the span (file, line) of the innermost open file's
@@ -74,7 +74,8 @@ pub struct Marker {
 /// The source map's state (a field of the engine's `Host`).
 #[derive(Default)]
 pub struct DlSource {
-    /// Whether a display list is written (decided at the first node).
+    /// Whether a display list is written (set by a resident run's host,
+    /// [`DlSource::set_on`], else decided at the first node).
     on: Option<bool>,
     /// The position of the node at each `mem` location.
     side: Side,
@@ -471,7 +472,7 @@ impl DlSource {
     }
 
     /// The state at a checkpoint (`state.rs`'s `Globals::checkpoint`): the
-    /// side table shared chunk by chunk (copied on the next write to each),
+    /// side table's groups and leaves shared (copied on the next write to each),
     /// the files and spans by their number (they only grow), the rest
     /// copied.
     pub fn snapshot(&mut self) -> DlSnap {
@@ -1092,8 +1093,9 @@ impl Globals {
     }
 }
 
-/// An input level reading a file line (not a token list, not the terminal
-/// or a pseudo file).
+/// An input level reading a line of a file or of a `\scantokens` pseudo file
+/// (`name` 18 or 19), not a token list or the terminal. A pseudo file has no
+/// name in `full_source_filename_stack`, so `dl_here` gives it no position.
 fn is_file(r: &in_state_record) -> bool {
     r.state_field != token_list && r.name_field > 17
 }

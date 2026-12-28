@@ -1,5 +1,5 @@
-% changes/boxmemo.ch -- BOX-MEMO: guarded replay of macro calls that typeset
-% only what they throw away (docs/design/engine-v2/BOX-MEMO.md, lane
+% changes/boxmemo.ch -- BOX-MEMO: remembered boxes and pictures, guarded replay
+% of macro calls and environments (docs/design/engine-v2/BOX-MEMO.md, lane
 % P6-INFDESC-PAGE). Applied last; its @x lines match the text the earlier
 % change files leave.
 %
@@ -47,9 +47,9 @@
 %   is \.{\\outer}, a \.\# or an alignment tab, or an \.{\\if} or \.{\\fi}
 %   (BOX-MEMO.md \S17).
 %
-% * |bm_font_version|, |bm_hyph_version|: a fresh number whenever a loaded
-%   font's parameters or the hyphenation exceptions change, so that a key
-%   naming a version names one state of those arrays. A font made
+% * |bm_font_version|, |bm_hyph_version|: another number whenever a loaded
+%   font's parameters (the same change gives the same number) or the hyphenation
+%   exceptions (always a fresh one) change, so a key names one state of them. A font made
 %   (|read_font_info|, pdfTeX's expanded, letter-spaced and copied fonts)
 %   at a number where another font was made before, in another timeline of
 %   the incremental engine, is a change too (|flashtex_bm_font_new|, which
