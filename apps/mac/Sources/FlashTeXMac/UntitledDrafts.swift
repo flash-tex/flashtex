@@ -148,7 +148,7 @@ extension ShellModel {
         guard untitledDrafts.write(UntitledDraft(id: untitledDraftID, owner: EngineV3.instanceOwner, text: draft.text, savedAt: draft.savedAt)) else { return true }
         untitledDrafts.remove(draft.id)
         let when = DateFormatter.localizedString(from: draft.savedAt, dateStyle: .medium, timeStyle: .short)
-        captureNote = "Recovered \(draft.text.utf8.count) bytes of unsaved untitled text from \(when) (FlashTeX did not quit normally). Save it with ⌘S."
+        captureNote = "Recovered the unsaved text of an untitled document from \(when), when FlashTeX did not quit normally. Save it with ⌘S."
         FlashTeXLog.write("drafts: recovered untitled draft \(draft.id) (\(draft.text.utf8.count) bytes)")
         return true
     }

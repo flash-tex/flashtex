@@ -91,6 +91,6 @@ final class DiskChangeReloadTests: XCTestCase {
         while model.activeText != "theirs\n", Date().timeIntervalSince(start) < 5 { try await Task.sleep(nanoseconds: 20_000_000) }
         XCTAssertEqual(model.activeText, "theirs\n")
         XCTAssertNil(model.activeDiskConflict)
-        XCTAssertEqual(model.recoverableBuffer?.text, "mine\n", "Edit › Restore Discarded Buffer")
+        XCTAssertEqual(model.recoverableBuffer?.text, "mine\n", "Edit › Restore Discarded Text")
     }
 }

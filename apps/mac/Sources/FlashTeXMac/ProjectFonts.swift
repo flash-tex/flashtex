@@ -145,7 +145,7 @@ final class ProjectFontsState {
     /// The menu / palette command: opens the sheet on the current table.
     func present() {
         guard model.project.projectRoot != nil else {
-            model.navigationNote = "Save the entry document first (⌘S): the project fonts are written to flashtex.toml next to it."
+            model.navigationNote = "Save the main file first (⌘S): the project fonts are written to flashtex.toml next to it."
             return
         }
         note = nil
@@ -179,7 +179,7 @@ final class ProjectFontsState {
     @discardableResult
     func apply() async -> Outcome {
         guard let root = model.project.projectRoot else {
-            return note(.refused("the entry document is not saved, so there is no project root"))
+            return note(.refused("the main file is not saved yet, so there is no project folder"))
         }
         if selection.isClassDefault, !model.manifest.exists {
             shown = false

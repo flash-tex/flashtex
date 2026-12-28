@@ -7,8 +7,9 @@ import XCTest
 @MainActor
 final class TextSafetyTests: XCTestCase {
     private var root = URL(fileURLWithPath: "/")
-    /// What the app keeps for itself: snapshots and versions.
+    /// What the app keeps for itself: snapshots, versions, engine copies.
     private var kept: URL { root.deletingLastPathComponent().appendingPathComponent(root.lastPathComponent + "-kept") }
+    private var env = EnvironmentOverride()
     private var main: URL { root.appendingPathComponent("main.tex") }
     private var one: URL { root.appendingPathComponent("ch/one.tex") }
     private let source = "\\begin{document}\\input{ch/one}\\end{document}\n"
@@ -21,6 +22,7 @@ final class TextSafetyTests: XCTestCase {
         try source.write(to: main, atomically: true, encoding: .utf8)
         try "One.\n".write(to: one, atomically: true, encoding: .utf8)
         VersionHistoryRecorder.shared.directoryOverride = kept.appendingPathComponent("versions")
+        env.set("FLASHTEX_V3_CACHE", kept.appendingPathComponent("engine").path)
         EditorPreferences.shared.autosave = true
     }
 
@@ -28,6 +30,7 @@ final class TextSafetyTests: XCTestCase {
         chmod(root.path, 0o755)
         VersionHistoryRecorder.shared.directoryOverride = nil
         EditorPreferences.shared.autosave = autosave
+        env.restore()
         try? FileManager.default.removeItem(at: root)
         try? FileManager.default.removeItem(at: kept)
     }
@@ -133,5 +136,26 @@ final class TextSafetyTests: XCTestCase {
         XCTAssertEqual(model.activeText, "One.\n")
         XCTAssertTrue(model.project.isDirty("ch/one.tex"), "to be saved")
         model.files.detachHelper()
+    }
+
+    /// A chapters folder that was a link becomes a real folder while the
+    /// project is open (a branch is checked out): the engine's copy still
+    /// linked to it, and closing a chapter's tab deleted the user's file.
+    func testClosingAChapterNeverTouchesTheProjectsFile() throws {
+        let fm = FileManager.default
+        let project = root.appendingPathComponent("linked"), folder = project.appendingPathComponent("parts")
+        try fm.createDirectory(at: project.appendingPathComponent("real"), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: folder.path, withDestinationPath: "real")
+        let copy = EngineV3Mirror(source: project, session: 9_800 + Int.random(in: 0 ..< 100))
+        defer { try? fm.removeItem(at: copy.base) }
+        copy.clear()
+        _ = copy.sync(except: [])
+        try fm.removeItem(at: folder)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let part = folder.appendingPathComponent("a.tex")
+        try "On disk.\n".write(to: part, atomically: true, encoding: .utf8)
+        copy.relink("parts/a.tex")
+        XCTAssertEqual(try? disk(part), "On disk.\n")
+        XCTAssertEqual(try? disk(copy.root.appendingPathComponent("parts/a.tex")), "On disk.\n")
     }
 }

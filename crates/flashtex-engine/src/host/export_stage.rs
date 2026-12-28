@@ -85,9 +85,40 @@ pub fn stage(out: &Path, staging: &Path, jobname: &str) -> std::io::Result<()> {
     copy_tree(out, staging, &skip, true)
 }
 
+/// The PDF an export wrote at `pdf`, if it is there to its end (`%%EOF`).
+/// The engine writes it page by page, so one that crashed, was killed or met
+/// a full disk leaves the first part of a PDF: a client given that would put
+/// it in place of the user's last good one.
+pub fn whole_pdf(pdf: PathBuf) -> Option<PathBuf> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(&pdf).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(1024))).ok()?;
+    let mut end = Vec::new();
+    f.read_to_end(&mut end).ok()?;
+    end.windows(5).any(|w| w == b"%%EOF").then_some(pdf)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Half a PDF (the engine was killed) is no PDF.
+    #[test]
+    fn half_a_pdf_is_not_an_exports_pdf() {
+        let dir = std::env::temp_dir().join(format!("flashtex-whole-pdf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf = dir.join("main.pdf");
+        let mut whole = b"%PDF-1.7\n".to_vec();
+        whole.resize(5000, b'x');
+        whole.extend(b"\nstartxref\n4000\n%%EOF\n");
+        assert_eq!(whole_pdf(pdf.clone()), None); // none written
+        for (bytes, ok) in [(&whole[..], true), (&whole[..4000], false), (&[], false)] {
+            std::fs::write(&pdf, bytes).unwrap();
+            assert_eq!(whole_pdf(pdf.clone()).is_some(), ok);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// The staging directory is `<out>.export` beside the output directory
     /// (a relative one taken from the project), none for the project
