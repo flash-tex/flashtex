@@ -757,16 +757,81 @@ final class ProjectDocuments {
     /// closure without reading them (the engine host reads them itself,
     /// through the project copy's links), so an outside change recompiles
     /// the preview.
+    ///
+    /// The files are found on `ShellChrome.closureQueue`: finding them reads
+    /// and scans every unopened chapter, which froze the window at each open,
+    /// ⌘B, closed tab and outside change of a book. One pass runs at a time;
+    /// asked for meanwhile, it runs once more with what is open then.
     func armImplicitWatchers() {
         armMemberWatchers()
-        guard let root = projectRoot else { rearmImplicitWatchers([:], keepMissing: false); return }
-        let open = Set(model.documents.map(\.path))
-        var urls: [String: URL] = [:]
-        for path in discoverClosure().paths where !open.contains(path) {
-            if case .file(let url) = Self.rootedFile(path, under: root) { urls[path] = url }
+        guard projectRoot != nil else { stopImplicitWatchers(); return }
+        implicitPassWanted = true
+        startImplicitPass()
+    }
+
+    @ObservationIgnored private var implicitPassWanted = false
+    @ObservationIgnored private var implicitPassRunning = false
+    /// Changes when the watchers are stopped: a pass still out changes nothing.
+    @ObservationIgnored private var implicitPassGeneration = 0
+    /// Whether a pass that finds the files to watch is out (tests).
+    var findingImplicitFiles: Bool { implicitPassRunning }
+
+    private func startImplicitPass() {
+        guard implicitPassWanted, !implicitPassRunning else { return }
+        implicitPassWanted = false
+        implicitPassRunning = true
+        let inputs = closureInputs(), generation = implicitPassGeneration, asked = Date()
+        ShellChrome.closureQueue.async { [weak self] in
+            let urls = Self.implicitFiles(inputs)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.implicitPassRunning = false
+                    if generation == self.implicitPassGeneration, inputs.root == self.projectRoot, inputs.entryPath == self.entryPath {
+                        let added = self.rearmImplicitWatchers(urls.filter { !self.isOpen($0.key) })
+                        self.recompileIfChanged(added, since: asked)
+                    }
+                    self.startImplicitPass()
+                }
+            }
         }
-        addBibliographies(declaredIn: model.documents.map(\.text), open: open, root: root, to: &urls)
-        rearmImplicitWatchers(urls)
+    }
+
+    /// The unopened files to watch: the include closure and the
+    /// bibliographies the open documents declare. Any thread.
+    nonisolated private static func implicitFiles(_ inputs: DiscoveryInputs) -> [String: URL] {
+        guard let root = inputs.root else { return [:] }
+        var urls: [String: URL] = [:]
+        for path in discoverClosure(inputs).paths where !inputs.isOpen(path) {
+            if case .file(let url) = rootedFile(path, under: root) { urls[path] = url }
+        }
+        addBibliographies(declaredIn: Array(inputs.texts.values), open: Set(inputs.texts.keys), root: root, to: &urls)
+        return urls
+    }
+
+    /// A file written after its watcher was asked for and before it was
+    /// watching: the compile may have read the old text.
+    private func recompileIfChanged(_ urls: [URL], since asked: Date) {
+        guard !urls.isEmpty else { return }
+        let generation = implicitPassGeneration
+        ShellChrome.closureQueue.async { [weak self] in
+            let changed = urls.contains {
+                ((try? FileManager.default.attributesOfItem(atPath: $0.path))?[.modificationDate] as? Date).map { $0 > asked } ?? false
+            }
+            guard changed else { return }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, generation == self.implicitPassGeneration else { return }
+                    self.scheduleImplicitRecompile()
+                }
+            }
+        }
+    }
+
+    private func stopImplicitWatchers() {
+        implicitPassGeneration &+= 1
+        implicitPassWanted = false
+        rearmImplicitWatchers([:], keepMissing: false)
     }
 
     /// The `.bib` files `texts` declare (`\bibliography{refs}`,
@@ -774,11 +839,11 @@ final class ProjectDocuments {
     /// (#2716): an outside edit of the bibliography recompiles, and the
     /// host reruns bibtex, as an edit of an unopened include does. Only
     /// the include tree was watched, so a changed `.bib` waited for ⌘B.
-    private func addBibliographies(declaredIn texts: [String], open: Set<String>, root: URL, to urls: inout [String: URL]) {
+    nonisolated private static func addBibliographies(declaredIn texts: [String], open: Set<String>, root: URL, to urls: inout [String: URL]) {
         for text in texts {
             for name in BibScanner.declaredBibliographies(in: text) {
                 guard let path = try? ProjectIncludes.normalize(name), !open.contains(path), urls[path] == nil,
-                      case .file(let url) = Self.rootedFile(path, under: root) else { continue }
+                      case .file(let url) = rootedFile(path, under: root) else { continue }
                 urls[path] = url
             }
         }
@@ -790,7 +855,7 @@ final class ProjectDocuments {
     var implicitWaitingPaths: [String] { implicitWatchers.filter { $0.value.isWaitingForTheFile }.keys.sorted() }
 
     func implicitClosureDocuments() -> [ImplicitDocument] {
-        guard let root = projectRoot else { rearmImplicitWatchers([:], keepMissing: false); return [] }
+        guard let root = projectRoot else { stopImplicitWatchers(); return [] }
         let closure = discoverClosure()
         let open = Set(model.documents.map(\.path))
         var out: [ImplicitDocument] = []
@@ -804,7 +869,7 @@ final class ProjectDocuments {
                   let text = String(exactUTF8: data) else { continue }
             out.append(ImplicitDocument(path: path, text: text))
         }
-        addBibliographies(declaredIn: model.documents.map(\.text) + out.map(\.text), open: open, root: root, to: &urls)
+        Self.addBibliographies(declaredIn: model.documents.map(\.text) + out.map(\.text), open: open, root: root, to: &urls)
         rearmImplicitWatchers(urls)
         // The package inputs (ProjectManifest.swift): the root's own
         // `.sty`/`.cls` files and the manifest's `texinputs`, after the
@@ -827,7 +892,7 @@ final class ProjectDocuments {
     /// The window closed (#2717): no unopened include, no open member, and
     /// no image the engine read (#2828), is watched any more.
     func stopWatching() {
-        rearmImplicitWatchers([:], keepMissing: false)
+        stopImplicitWatchers()
         armMemberWatchers()
         watchGraphics([])
     }
@@ -848,7 +913,10 @@ final class ProjectDocuments {
     /// preview kept the compile's "file not found" error and ignored later
     /// edits of that file until ⌘B (#2815). It recompiles when the file
     /// comes back, and the next pass after that keeps it or stops it.
-    private func rearmImplicitWatchers(_ current: [String: URL], keepMissing: Bool = true) {
+    /// The files newly watched.
+    @discardableResult
+    private func rearmImplicitWatchers(_ current: [String: URL], keepMissing: Bool = true) -> [URL] {
+        var added: [URL] = []
         for path in implicitWatchers.keys where current[path] == nil {
             if keepMissing, implicitWatchers[path]?.isWaitingForTheFile == true { continue }
             implicitWatchers.removeValue(forKey: path)?.stop()
@@ -863,16 +931,35 @@ final class ProjectDocuments {
             }
             watcher.watch(url)
             implicitWatchers[path] = watcher
+            added.append(url)
+        }
+        return added
+    }
+
+    /// An implicit document changed on disk: recompile.
+    private func scheduleImplicitRecompile() {
+        guard model.autoCompile, model.canCompile else { return }
+        recompileSoon()
+    }
+
+    /// A `git checkout` changes many files, each reported by its own
+    /// watcher: one compile starts for all that are reported within
+    /// `recompileDelay`. (One per file read the project's folder again each time.)
+    private func recompileSoon() {
+        guard !recompileScheduled else { return }
+        recompileScheduled = true
+        let generation = implicitPassGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.recompileDelay) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.recompileScheduled = false
+                if generation == self.implicitPassGeneration { self.model.implicitFilesChanged() }
+            }
         }
     }
 
-    /// An implicit document changed on disk: recompile. Several implicit
-    /// files touched together (a `git checkout`, a build script) coalesce in
-    /// the engine, where a newer compile supersedes the running one.
-    private func scheduleImplicitRecompile() {
-        guard model.autoCompile, model.canCompile else { return }
-        model.implicitFilesChanged()
-    }
+    @ObservationIgnored private var recompileScheduled = false
+    private static let recompileDelay = 0.05
 
     // MARK: image files the engine read (#2828)
 
@@ -1217,7 +1304,7 @@ final class ProjectDocuments {
         status = "reloaded \(path): it changed on disk and had no unsaved edits"
         model.captureNote = "Reloaded \(path): it changed on disk and had no unsaved edits."
         FlashTeXLog.write("project: " + status)
-        if model.activePath != path { model.implicitFilesChanged() } // the active one compiles as an edit
+        if model.activePath != path { recompileSoon() } // the active one compiles as an edit
         return true
     }
 

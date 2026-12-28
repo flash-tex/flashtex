@@ -189,7 +189,9 @@ final class ProjectScaffoldState {
             if !places.isEmpty {
                 // Every file that loads it, once each.
                 var files = [from]
-                for n in model.project.discoverClosure().missing where n.missingPath == fix.path && !files.contains(n.from) { files.append(n.from) }
+                let inputs = model.project.closureInputs() // (every chapter is read: off the main thread)
+                let closure = await Task.detached { ProjectDocuments.discoverClosure(inputs) }.value
+                for n in closure.missing where n.missingPath == fix.path && !files.contains(n.from) { files.append(n.from) }
                 note = nil
                 sheet = .missingFile(fix, places: places, from: files)
                 return
