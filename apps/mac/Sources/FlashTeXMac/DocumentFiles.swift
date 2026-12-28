@@ -2345,7 +2345,10 @@ extension ShellModel {
             engineDocumentSaved(from: before, manifest: settings) // EngineChoice.swift: Save As / first save reads the new project's manifest, records the file
             savedText = text
             noteSaveConfirmation("Saved \(url.lastPathComponent)" + (recreated ? " (recreated; it had been deleted on disk)" : ""), for: url)
-            if let before, before.standardizedFileURL != url.standardizedFileURL { noteFilesNaming(before, afterSavingAs: url) }
+            if let before, before.standardizedFileURL != url.standardizedFileURL {
+                noteFilesNaming(before, afterSavingAs: url)
+                dirtySnapshots.removeRunning(for: before) // its text is in `url` now
+            }
             bridgeSourceSaved(url: url, text: text)
             bridgeEntryMoved(from: before, entry: entry)
             snapshotSaved(url: url, text: text)

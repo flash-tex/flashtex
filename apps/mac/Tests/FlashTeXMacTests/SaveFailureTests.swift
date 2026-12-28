@@ -106,8 +106,8 @@ final class SaveFailureTests: XCTestCase {
             XCTAssertEqual(Set(model.unsavedAfterFailure.map(\.why)), ["The file is read-only."])
             XCTAssertEqual(SaveFailure.lock(main), "the file is read-only")
             XCTAssertEqual(model.activeText, source + "% mine\n")
-            XCTAssertEqual(model.dirtySnapshots.read(for: main)?.text, source + "% mine\n", "a copy survives a crash")
-            XCTAssertEqual(model.dirtySnapshots.read(for: one)?.text, "One, mine.\n")
+            XCTAssertEqual(model.dirtySnapshots.read(for: main, running: true)?.text, source + "% mine\n", "a copy survives a crash")
+            XCTAssertEqual(model.dirtySnapshots.read(for: one, running: true)?.text, "One, mine.\n")
 
             chmod(main.path, 0o644)
             chmod(one.path, 0o644)
@@ -118,6 +118,7 @@ final class SaveFailureTests: XCTestCase {
             XCTAssertEqual(try disk("main.tex"), source + "% mine, more\n")
             XCTAssertEqual(try disk("ch/one.tex"), "One, mine.\n")
             XCTAssertNil(model.dirtySnapshots.read(for: main), "saved: nothing left to offer")
+            XCTAssertNil(model.dirtySnapshots.read(for: main, running: true))
             model.files.detachHelper()
             try source.write(to: main, atomically: true, encoding: .utf8)
             try "One.\n".write(to: one, atomically: true, encoding: .utf8)
