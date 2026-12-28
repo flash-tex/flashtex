@@ -222,7 +222,7 @@ final class RenameSymbolTests: XCTestCase {
         let clicks = (0 ..< 2).map { _ in Task { await m.applyRenameSymbol() } }
         for click in clicks { await click.value }
         XCTAssertEqual(m.documents[1].text, "\\ref{sec:second}")
-        XCTAssertEqual(m.navigationNote, "Rename sec:a to sec:second: 2 of 2 buffers applied (⌘Z undoes it in each document).")
+        XCTAssertEqual(m.navigationNote, "Rename sec:a to sec:second: 2 of 2 files changed (⌘Z undoes it in each one).")
     }
 
     /// The project's text changed after Plan (Live Share, a file on disk):
