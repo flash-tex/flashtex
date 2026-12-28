@@ -407,24 +407,57 @@ static HINTED: (std::sync::Mutex<()>, std::sync::Condvar) =
 static LOOK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const LOOK_AFTER: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// Engine time without a checkpoint after which newer work ends a run, at
-/// least and at most: between them, a quarter more than the longest time a
-/// run of this process went without one and then came to it ([`SLOWEST`]: a
-/// document typeset once has shown how long its pages take, up to 2.4 s for
-/// one of `\ce` formulas). A healthy run given up all the same, for a page
-/// slower than any before, starts again with the next key, so each time in a
-/// row ([`GIVEN_UP`]) it gets twice as long, up to [`LONGEST_S`].
-const LONG_RUN_S: (f64, f64) = (0.2, 3.0);
+/// Engine time without a page (before S₀: without a checkpoint) after which
+/// newer work ends a run, at least and at most: between them, a quarter more
+/// than the longest time a run of this process took over a page
+/// ([`SLOWEST`]: up to 2.4 s for one of `\ce` formulas), the most while none
+/// is known. The checkpoints on the way to a page do not count: an
+/// environment without its `\end` took hundreds while it read the rest of a
+/// book into one box, and none could stop the run, which had not come to the
+/// page typed on.
+const LONG_PAGE_S: (f64, f64) = (0.2, 3.0);
 
-/// The app ends a host that was silent for a minute of processor time.
+/// The same for a run from the format until its first checkpoint, late in
+/// the preamble.
+const LONG_START_S: (f64, f64) = (1.0, 9.0);
+
+/// A page slower than any before is given up too, and starts again with the
+/// next key: every so many runs given up in a row ([`GIVEN_UP`]), one gets
+/// [`LONG_PAGE_S`]'s most, twice that the next time, and so on up to
+/// [`LONGEST_S`] (the app ends a host that was silent for a minute of
+/// processor time).
+const PATIENT_EACH: u32 = 8;
 const LONGEST_S: f64 = 40.0;
 
-/// The longest time between two checkpoints of a run so far, in
-/// microseconds of engine time.
+/// The longest time over a page, and to a first checkpoint, in microseconds
+/// of engine time (0: none yet).
 static SLOWEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SLOWEST_START: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Runs given up in a row, none reaching a checkpoint in between.
+/// Runs given up in a row, none getting past the page the last one was given
+/// up on ([`GIVEN_UP_AT`], the pages it had shipped).
 static GIVEN_UP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static GIVEN_UP_AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How long a run may go on.
+fn long_run_s(from_start: bool) -> f64 {
+    use std::sync::atomic::Ordering::Relaxed;
+    let (known, (least, most)) = if from_start {
+        (&SLOWEST_START, LONG_START_S)
+    } else {
+        (&SLOWEST, LONG_PAGE_S)
+    };
+    let once = match known.load(Relaxed) {
+        0 => most,
+        us => (1.25 * us as f64 / 1e6).clamp(least, most),
+    };
+    let n = GIVEN_UP.load(Relaxed);
+    if n % PATIENT_EACH == PATIENT_EACH - 1 {
+        (most * f64::from(1u32 << (n / PATIENT_EACH).min(6))).min(LONGEST_S)
+    } else {
+        once
+    }
+}
 
 /// Set [`LOOK`] in a while (one timer at a time).
 fn look_later() {
@@ -757,8 +790,9 @@ pub struct Layer {
     pub timed_at_objects: bool,
     /// When the last checkpoint was taken.
     pub last_checkpoint: Option<std::time::Instant>,
-    /// The thread's CPU time then, or when the run started.
-    pub last_checkpoint_cpu: f64,
+    /// The thread's CPU time when the last page was shipped (before S₀: when
+    /// the last checkpoint was taken), or when the run started.
+    pub last_page_cpu: f64,
     /// Whether this run has taken a checkpoint or started from one.
     pub has_checkpoint: bool,
     /// The run was left in the middle of a command, for newer work
@@ -2942,8 +2976,8 @@ impl Globals {
         LOOK.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Leave a run that has gone too long without a checkpoint while newer
-    /// work waits ([`LONG_RUN_S`]). It is left in the middle of a command, so
+    /// Leave a run that has gone too long without a page while newer
+    /// work waits ([`long_run_s`]). It is left in the middle of a command, so
     /// nothing goes on from here: `Layer::given_up`.
     #[cold]
     #[inline(never)]
@@ -2953,29 +2987,42 @@ impl Globals {
         let Some(l) = self.layer_ref().filter(|l| l.observer.is_some()) else {
             return;
         };
-        // (a run from the format has no checkpoint until late in the
-        // preamble, however long its packages take)
-        let once = if l.has_checkpoint {
-            let slowest = SLOWEST.load(Relaxed) as f64 / 1e6;
-            (1.25 * slowest).clamp(LONG_RUN_S.0, LONG_RUN_S.1)
-        } else {
-            3.0 * LONG_RUN_S.1
-        };
-        let limit = (once * f64::from(1u32 << GIVEN_UP.load(Relaxed).min(8))).min(LONGEST_S);
-        let ran = crate::os::thread_cpu_s() - l.last_checkpoint_cpu;
+        let limit = long_run_s(!l.has_checkpoint);
+        let ran = crate::os::thread_cpu_s() - l.last_page_cpu;
         if ran < limit {
             look_later();
             return;
         }
-        if l.observer.as_ref().is_some_and(|o| o.newer_waits()) {
+        if let Some(o) = l.observer.as_ref().filter(|o| o.newer_waits()) {
             GIVEN_UP.fetch_add(1, Relaxed);
+            GIVEN_UP_AT.store(o.shipped(), Relaxed);
             if std::env::var_os("FLASHTEX_INCR_DEBUG").is_some() {
                 eprintln!(
-                    "[ckpt] {ran:.2} s without a checkpoint, limit {limit:.2}: left for newer work"
+                    "[ckpt] {ran:.2} s without a page, limit {limit:.2}: left for newer work"
                 );
             }
             self.layer().given_up = true;
             std::panic::resume_unwind(Box::new(StopRun));
+        }
+    }
+
+    /// The run has shipped a page, or taken a checkpoint before S₀: its time
+    /// (`flashtex_end_long_run`) starts again.
+    fn note_progress(&mut self, page: bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let l = self.layer();
+        let now = crate::os::thread_cpu_s();
+        let took = ((now - l.last_page_cpu).max(0.0) * 1e6) as u64;
+        let from_start = !std::mem::replace(&mut l.has_checkpoint, true);
+        l.last_page_cpu = now;
+        if from_start {
+            SLOWEST_START.fetch_max(took, Relaxed);
+        } else if page {
+            SLOWEST.fetch_max(took, Relaxed);
+        }
+        let shipped = l.observer.as_ref().map_or(0, |o| o.shipped());
+        if page && shipped >= GIVEN_UP_AT.load(Relaxed) {
+            GIVEN_UP.store(0, Relaxed);
         }
     }
 
@@ -3047,7 +3094,10 @@ impl Globals {
                     self.take_s0_point();
                 }
             }
-            REQ_SHIPOUT => self.hook_checkpoint(Point::Shipout),
+            REQ_SHIPOUT => {
+                self.note_progress(true);
+                self.hook_checkpoint(Point::Shipout)
+            }
             // (asked for before a BOX-MEMO span began: still asked for, and
             // taken at the first command after the span, where a replay of
             // the span, which runs no command, leaves it asked for too)
@@ -3224,6 +3274,7 @@ impl Globals {
                 }
             }
             REQ_NOTE_SHIPOUT => {
+                self.note_progress(true);
                 let l = self.layer();
                 let t = l.run_started.map_or(0.0, |s| s.elapsed().as_secs_f64());
                 l.shipout_times.push(t);
@@ -3349,14 +3400,10 @@ impl Globals {
                     .retain(|(i, _)| Some(*i) == s0 || Some(*i) == aux);
                 l.seconds += t.elapsed().as_secs_f64();
                 l.last_checkpoint = Some(std::time::Instant::now());
-                let now = crate::os::thread_cpu_s();
-                if l.has_checkpoint {
-                    let took = (now - l.last_checkpoint_cpu).max(0.0) * 1e6;
-                    SLOWEST.fetch_max(took as u64, std::sync::atomic::Ordering::Relaxed);
+                if l.s0.is_none() || why == Point::BeginDocument {
+                    self.note_progress(false);
                 }
-                l.last_checkpoint_cpu = now;
-                l.has_checkpoint = true;
-                GIVEN_UP.store(0, std::sync::atomic::Ordering::Relaxed);
+                let l = self.layer();
                 l.lines_at_checkpoint = l.lines;
                 if why == Point::BeginDocument && l.stop_at_s0 {
                     std::panic::resume_unwind(Box::new(system::EngineExit(-1)));
@@ -3726,7 +3773,7 @@ impl Globals {
         let l = self.layer();
         l.run_started = Some(std::time::Instant::now());
         l.last_checkpoint = l.run_started;
-        l.last_checkpoint_cpu = crate::os::thread_cpu_s();
+        l.last_page_cpu = crate::os::thread_cpu_s();
         l.given_up = false;
         l.timed_held_at = None;
         l.shipout_times.clear();
