@@ -18,6 +18,8 @@ struct EditorNavigationState: Equatable {
         }
     }
     var renamePlan: EditorNavigation.RenamePlan?
+    /// Apply is at work: a second click does nothing.
+    var renameApplying = false
     var renameStatus = ""
     var wrapShown = false
     var wrapCommandShown = false
@@ -185,13 +187,14 @@ extension ShellModel {
     /// then the files of the `\input`/`\include` tree that are not open,
     /// read from disk. Renaming the open tabs alone left every `\ref` in an
     /// unopened chapter pointing at a label that no longer exists.
-    private func renameScope() -> (documents: [(path: String, text: String)], unopened: Set<String>) {
-        let open = renameDocuments
-        guard let root = project.projectRoot else { return (open, []) }
+    /// Called off the main thread: a book is read and scanned here.
+    nonisolated private static func renameScope(open: [(path: String, text: String)], _ inputs: ProjectDocuments.DiscoveryInputs)
+        -> (documents: [(path: String, text: String)], unopened: Set<String>) {
+        guard let root = inputs.root else { return (open, []) }
         let openPaths = Set(open.map(\.path))
         var out = open
         var unopened = Set<String>()
-        for path in project.discoverClosure().paths where !openPaths.contains(path) && !unopened.contains(path) {
+        for path in ProjectDocuments.discoverClosure(inputs).paths where !openPaths.contains(path) && !unopened.contains(path) {
             guard case .file(let url) = ProjectDocuments.rootedFile(path, under: root),
                   let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
                   (attrs[.size] as? Int ?? 0) <= ProjectIncludes.maxDocumentBytes,
@@ -202,25 +205,43 @@ extension ShellModel {
         return (out, unopened)
     }
 
+    private enum RenamePlanning: @unchecked Sendable { case plan(EditorNavigation.RenamePlan), exists, unused }
+
+    nonisolated private static func planRename(_ symbol: EditorNavigation.Symbol, to name: String, open: [(path: String, text: String)],
+                                               _ inputs: ProjectDocuments.DiscoveryInputs) -> RenamePlanning {
+        let target: EditorNavigation.Symbol = { if case .label = symbol { return .label(name) } else { return .command(name) } }()
+        let scope = renameScope(open: open, inputs)
+        if scope.documents.contains(where: { !EditorNavigation.occurrences(of: target, in: $0.text as NSString).isEmpty }) { return .exists }
+        guard var plan = EditorNavigation.renamePlan(symbol, to: name, in: scope.documents) else { return .unused }
+        plan.unopened = plan.documents.compactMap { scope.unopened.contains($0.path) ? $0.path : nil }
+        let planned = Set(plan.documents.map(\.path))
+        plan.texts = Dictionary(scope.documents.filter { planned.contains($0.path) }.map { ($0.path, $0.text) }, uniquingKeysWith: { first, _ in first })
+        return .plan(plan)
+    }
+
     /// Plans the rename over the open documents and the rest of the
-    /// include tree (nothing is changed).
-    func planRenameSymbol() {
+    /// include tree (nothing is changed). The files are read and scanned off
+    /// the main thread; a name typed meanwhile drops the plan.
+    func planRenameSymbol() async {
         guard let symbol = editorNavigation.renameSymbol else { return }
         let newName = editorNavigation.renameNewName.trimmingCharacters(in: .whitespaces)
         if let why = EditorNavigation.nameProblem(newName, for: symbol) { editorNavigation.renameStatus = "Refused: \(why)."; editorNavigation.renamePlan = nil; return }
         let normalized = newName.hasPrefix("\\") ? String(newName.dropFirst()) : newName
         let unchanged: Bool = { if case .command(let n) = symbol { return n == normalized }; if case .label(let k) = symbol { return k == normalized }; return false }()
         if unchanged { editorNavigation.renameStatus = "The new name is the current name."; editorNavigation.renamePlan = nil; return }
-        let target: EditorNavigation.Symbol = { if case .label = symbol { return .label(normalized) } else { return .command(normalized) } }()
-        let scope = renameScope()
-        let collision = scope.documents.contains { !EditorNavigation.occurrences(of: target, in: $0.text as NSString).isEmpty }
-        if collision { editorNavigation.renameStatus = "Refused: \(target.displayName) already exists in the project."; editorNavigation.renamePlan = nil; return }
-        guard var plan = EditorNavigation.renamePlan(symbol, to: normalized, in: scope.documents) else {
+        let open = renameDocuments, inputs = project.closureInputs()
+        let planning = await Task.detached(priority: .userInitiated) { Self.planRename(symbol, to: normalized, open: open, inputs) }.value
+        guard editorNavigation.renameSymbol == symbol,
+              editorNavigation.renameNewName.trimmingCharacters(in: .whitespaces) == newName else { return }
+        let plan: EditorNavigation.RenamePlan
+        switch planning {
+        case .plan(let made): plan = made
+        case .exists:
+            let shown: EditorNavigation.Symbol = { if case .label = symbol { return .label(normalized) } else { return .command(normalized) } }()
+            editorNavigation.renameStatus = "Refused: \(shown.displayName) already exists in the project."; editorNavigation.renamePlan = nil; return
+        case .unused:
             editorNavigation.renameStatus = "No occurrence of \(symbol.displayName) in the project."; editorNavigation.renamePlan = nil; return
         }
-        plan.unopened = plan.documents.compactMap { scope.unopened.contains($0.path) ? $0.path : nil }
-        let planned = Set(plan.documents.map(\.path))
-        plan.texts = Dictionary(scope.documents.filter { planned.contains($0.path) }.map { ($0.path, $0.text) }, uniquingKeysWith: { first, _ in first })
         editorNavigation.renamePlan = plan
         let opens = plan.unopened.isEmpty ? "" : "; \(plan.unopened.count) of the files \(plan.unopened.count == 1 ? "is" : "are") not open and will open as tabs (\(plan.unopened.joined(separator: ", ")))"
         editorNavigation.renameStatus = "Proposal: \(plan.summary) — one undoable edit per open document\(opens). Nothing is changed until you click Apply."
@@ -231,8 +252,10 @@ extension ShellModel {
     /// planned again first: when the project no longer gives the plan on
     /// screen, the new one is shown and nothing is changed.
     func applyRenameSymbol() async {
-        guard let reviewed = editorNavigation.renamePlan else { return }
-        planRenameSymbol()
+        guard let reviewed = editorNavigation.renamePlan, !editorNavigation.renameApplying else { return } // (a second click)
+        editorNavigation.renameApplying = true
+        defer { editorNavigation.renameApplying = false }
+        await planRenameSymbol()
         guard let plan = editorNavigation.renamePlan else { return } // refused now; the status says why
         guard plan == reviewed else {
             editorNavigation.renameStatus = "The project changed since the plan, so nothing was renamed. Check the new plan. " + editorNavigation.renameStatus
@@ -571,7 +594,7 @@ struct RenameSymbolSheet: View {
                     .textFieldStyle(.roundedBorder).font(.body.monospaced())
                     .focused($focused)
                     .accessibilityLabel("New name")
-                    .onSubmit { if state.renamePlan == nil { model.planRenameSymbol() } else { Task { await model.applyRenameSymbol() } } }
+                    .onSubmit { Task { if state.renamePlan == nil { await model.planRenameSymbol() } else { await model.applyRenameSymbol() } } }
                     .onKeyPress(.escape) { model.editorNavigation.renameShown = false; return .handled }
             }
             if let plan = state.renamePlan {
@@ -592,7 +615,7 @@ struct RenameSymbolSheet: View {
             HStack {
                 Spacer()
                 Button("Cancel") { model.editorNavigation.renameShown = false }.keyboardShortcut(.cancelAction)
-                Button("Plan Rename") { model.planRenameSymbol() }
+                Button("Plan Rename") { Task { await model.planRenameSymbol() } }
                 Button("Apply") { Task { await model.applyRenameSymbol() } }
                     .keyboardShortcut(.defaultAction)
                     .disabled(state.renamePlan == nil)
