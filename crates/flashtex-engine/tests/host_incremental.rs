@@ -31,6 +31,8 @@ mod edit_fuzz;
 
 use edit_fuzz::{compile, copy_dir, describe_difference, resolve, Outcome, View};
 
+#[path = "host_incremental/damaged_stores.rs"]
+mod damaged_stores;
 #[path = "host_incremental/srcmap_audit.rs"]
 mod srcmap_audit;
 use flashtex_display_list::client::{Client, CompileRequest, Edit, Event};
@@ -7973,13 +7975,21 @@ fn stored_magic(d: &[u8]) -> (usize, Vec<u8>) {
     (16, d[16..16 + n].to_vec())
 }
 
+/// The seal at the end of a stored file changed here (`persist::Sealed`).
+fn seal_again(d: &mut [u8]) {
+    let end = d.len() - flashtex_engine::persist::SEAL;
+    let [a, b] = flashtex_engine::persist::hash128(&d[..end]);
+    d[end..end + 8].copy_from_slice(&a.to_le_bytes());
+    d[end + 8..].copy_from_slice(&b.to_le_bytes());
+}
+
 /// The magic of the version before `m` (`flashtex S0 v14` → `v13`), as
-/// long as `m`, so that the rest of the file's layout holds.
+/// long as `m` (`v10` → `v09`), so that the rest of the file's layout holds.
 fn earlier_magic(m: &[u8]) -> Vec<u8> {
     let s = std::str::from_utf8(m).unwrap();
     let at = s.rfind(" v").unwrap() + 2;
     let v: u32 = s[at..].parse().unwrap();
-    let e = format!("{}{}", &s[..at], v - 1);
+    let e = format!("{}{:02$}", &s[..at], v - 1, s.len() - at);
     assert_eq!(
         e.len(),
         s.len(),
@@ -8186,7 +8196,7 @@ fn a_reopen_from_a_stored_s1_equals_a_scratch_compile() {
             Some("is not the one S1 was taken with"),
         ),
         (S1Change::Build, false, Some("another engine build")),
-        (S1Change::S1Short, false, Some("S1 file truncated")),
+        (S1Change::S1Short, false, Some("S1 file damaged")),
         (S1Change::S1Magic, false, Some("not an S1 file")),
         (S1Change::S1Older, false, Some("not an S1 file")),
     ];
@@ -8252,8 +8262,10 @@ fn a_reopen_from_a_stored_s1_equals_a_scratch_compile() {
                 // the key's build, after the header length, the magic, the
                 // font map's hash and the S₀ tag (`host::s1::Head`)
                 let mut d = std::fs::read(&s1_file).unwrap();
-                let at = 8 + 8 + b"flashtex S1 v3".len() + 16 + 16;
+                let at = 8 + 8 + s1_magic.len() + 16 + 16;
                 d[at] ^= 1;
+                // (another build's file, not a damaged one)
+                seal_again(&mut d);
                 std::fs::write(&s1_file, d).unwrap();
             }
             S1Change::S1Short => {
@@ -8743,6 +8755,7 @@ fn with_absent_chunks_filled(f: &[u8], fill: impl Fn(u32) -> bool) -> (Vec<u8>, 
     o.extend_from_slice(&h);
     o.resize((8 + h.len()).next_multiple_of(PAGE), 0);
     o.extend_from_slice(&data);
+    seal_again(&mut o);
     (o, more)
 }
 
@@ -9570,6 +9583,7 @@ fn a_reopen_refuses_s1_over_another_s0_file() {
     let mut b = std::fs::read(&s0).unwrap();
     let hlen = u64::from_le_bytes(b[..8].try_into().unwrap()) as usize;
     b[8 + hlen - 16] ^= 1;
+    seal_again(&mut b);
     std::fs::write(&s0, &b).unwrap();
     let cache_env = [("FLASHTEX_S0_CACHE", cache.to_str().unwrap())];
     let host = start_host_env("s1ob", &cache_env);
