@@ -133,8 +133,8 @@ Here level *j* is the innermost input level that reads a file. Two further condi
 
 Everything else must pass the ordinary test unchanged: the C parts, the files, the reads, the
 words (with its dead words and line shift) and the structural comparison. Level *j*'s `start`,
-`loc`, state, index and name must be equal. If the edit moves lines (a line shift is active), the
-rule does not apply.
+`loc`, state, index and name must be equal. In Classic, if the edit moves lines (a line shift is
+active), the rule does not apply.
 
 **The jump point *k′*.** This is the old run's last page checkpoint after *k* such that, between
 *k* and *k′*, the old run:
@@ -164,11 +164,11 @@ to page 6 and typeset the 13 pages after it, where main converges at page 8 (§1
 old checkpoint *k′* is restored, and the run goes on live from there. Before it goes on, the new
 run's values of the dormant words are written into the restored state, and into every old
 checkpoint from *k* to *k′* that the jump keeps. So is every other buffer word of the new
-run's line from `loc` up to its `first` (§5.2 says why). `Arena::or_from` already writes a word
-into a range of kept states this way; the rule adds a `set_from` beside it, which writes all the
-words in one pass over the logs. The host records of those checkpoints get the new stream record.
+run's line from `loc` up to its `first` (§5.2 says why). `Arena::set_from` writes all the words in
+one pass over the logs. The host records of those checkpoints get the new stream record.
 
-The run is **not converged**: it re-typesets from *k′* to the end, as a barrier's re-run does.
+The run is **not converged**: it re-typesets from *k′* to the end, and does not test convergence
+again as it does after other barriers (RECONVERGE.md §3).
 The test only proves that the pages from *k* to *k′* are the new run's pages.
 
 ### 5.2 Why it is sound
@@ -322,8 +322,9 @@ within the 1 % target.
   replays put nodes in other places. Its dormant test then needs the structural walk:
   82 words on c1-lipsum, 6.7 ms. With `FLASHTEX_BOXMEMO=off` it compares word for word. The
   keystroke after it compares word for word too.
-- **Line shifting.** The rule is off when the edit moves lines. A newline typed before
-  `\end{document}` therefore still takes the long path. Composing the two is later work.
+- **Line shifting.** In Classic the rule is off when the edit moves lines, so a newline typed
+  before `\end{document}` still takes the long path. The Unicode engine's test has no such
+  condition.
 - **REVALIDATE and MIDLINE.**
   - REVALIDATE ignores a read that left nothing behind, between a restart point and the next
     page. This rule ignores data that is not read before a later page.
@@ -438,9 +439,9 @@ differ.
   leaves both tables share. An entry that differs is then compared by place, as the walk
   compares it.
 
-This holds only where the live run numbers its spans as the old run did at the checkpoint
-(`numbered_like`, the jump's own condition). The test never adds "converged": where the tables
-differ, or more than 256 entries differ, it walks as before.
+A span or file keeps its number for as long as the engine lives, so equal entries name the same
+place in both runs. The test never adds "converged": where the tables differ, or more than 256
+entries differ, it walks as before.
 
 **An equal token is not compared.** In the convergence walk of both engines (`Iso::check`), a
 token at the same address in both states whose word is the same in both is paired with itself
@@ -488,9 +489,9 @@ from their XDV as before.
 **Two cheaper steps in every compile:**
 - the forwarder reads a page's item opcodes without decoding it (`page::item_ops`), and decodes
   only a page that uses an item the client did not accept;
-- `Arena::set_from` and `or_from` pack again only the deltas they edit (`Log::edit_chunk`), not
-  every delta of each log; the chunk maps of the convergence test hash with a multiply and a
-  fold (`ChunkHasher`).
+- the arena's rewrites of kept states (`Arena::rewrite_span`: `set_from` and the others) pack
+  again only the deltas they edit (`Log::edit_chunk`), not every delta of each log; the chunk
+  maps of the convergence test hash with a multiply and a fold (`ChunkHasher`).
 
 **Measured:** b4 end 194.9 M → 151.7 M; b5 end 339.2 M → 135.8 M; EDITPOINT and Classic rows
 equal or lower; cold compiles within ±0.004 % (Classic) and −0.9 % to +0.04 % (Unicode, the

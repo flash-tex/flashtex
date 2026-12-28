@@ -23,8 +23,8 @@ at S₀, and its keystrokes lost their gain (edited page p50 104 ms).
 
 Let **P0** be the restart point the ordinary test finds.
 
-- **P1** is the old run's first page checkpoint after P0. It must lie within
-  `revalidate::MAX_PAGES` = 2 pages of P0.
+- **P1** is the first of these that serves: the old run's read points after P0 (§6.2), then its
+  first page checkpoint after P0, which must lie within `revalidate::MAX_PAGES` = 2 pages of P0.
 - **The window** is the reads the old run made between P0 and P1. They are the only part of the
   read journal the rule may set aside.
 - **P2** is the newest checkpoint after P1 that meets both conditions:
@@ -33,11 +33,14 @@ Let **P0** be the restart point the ordinary test finds.
   - every stream it has open on a changed file is still before that file's change
     (`streams_before_edits`).
 
-  P2 must be at least one page past P1; otherwise there is nothing to gain.
+  P2 must be after P1, and at least one page past it when P1 is a page checkpoint; otherwise
+  there is nothing to gain.
 
-The run restarts at P0, as before. At page P1 (its shipout checkpoint) it compares itself with
-the old run's checkpoint P1, which the restore at P0 detached into the pending branch. The
-comparison has two parts.
+The restart at P2 may meet another read that holds it back, and then has a window of its own, up
+to `revalidate::MAX_CHAIN` = 4 in one compile.
+
+The run restarts at P0, as before. At P1 it compares itself with the old run's checkpoint P1,
+which the restore at P0 detached into the pending branch. The comparison has two parts.
 
 1. **Everything outside the engine's state** (`revalidate::same_since`):
    - every input stream at the same offset with the same lookahead, and every stream on a changed
@@ -260,7 +263,9 @@ Three ways reach such a read, each measured against scratch runs:
     words, `rover`. It marks the old run's records and end (`Globals::taint_pending`,
     `carry_garbage`), which the compile goes on from;
   - a BOX-MEMO replay (`bm_replay`);
-  - nothing else. One-word memory (`hi_mem_min` on) is left out, because a one-word node is
+  - a `\setbox n=\copy n` that keeps its list (`flashtex_box_self`).
+
+  One-word memory (`hi_mem_min` on) is left out, because a one-word node is
     written whole when it is made.
 - **The read.** changes/checkpoint.ch makes `do_dest`'s three `matrixused` calls
   `flashtex_dest_matrixused`. When a matrix is in effect, that call counts the read
@@ -347,7 +352,9 @@ restarts at P2 at once, sends the edited page, and makes the comparison when its
 complete, before the compile is reported done (`Session::owed`, `compare_owed`). It does so only
 where all of these hold (`Session::trusts`); otherwise the comparison comes first, as before:
 
+- the compile is in its first pass;
 - P1 is a read point (§6.2) with no page between P0 and P1, so no shipped page is in question;
+- P1's kept state has no correction of `.aux` meanings waiting (AUX-SHIFT.md §5);
 - the edit changes no file's line count (§7 takes the window's lines from the comparison);
 - the window read no file that this pass takes as an earlier run read it;
 - no other window's comparison is still owed.
