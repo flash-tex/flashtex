@@ -44,6 +44,9 @@ struct DirtySnapshot: Codable, Equatable, Identifiable {
     var diskSha256: String?
     var savedAt: Date
     var reason: String
+    /// A running copy: the hash of the text kept a moment before for the same
+    /// open document, which this one replaces.
+    var replaces: String?
 
     var url: URL { URL(fileURLWithPath: file) }
     var id: String { DirtySnapshotStore.key(for: url) + "-" + SourceDigest.sha256Hex(text) }
@@ -324,10 +327,10 @@ extension ShellModel {
     /// running copy, off the main thread (a file that cannot be changed comes
     /// here at every typing pause). A save removes it (`snapshotSaved`).
     func keepUnsavedText(_ text: String, at url: URL, reason: String = "it could not be saved") {
-        let now = Date()
+        let now = Date(), before = dirtySnapshots.live[url.standardizedFileURL]
         dirtySnapshots.writeRunning(for: url) {
             DirtySnapshot(file: url.standardizedFileURL.path, text: text, diskSha256: Self.diskText(at: url).map { SourceDigest.sha256Hex($0) },
-                          savedAt: now, reason: reason)
+                          savedAt: now, reason: reason, replaces: before.map { SourceDigest.sha256Hex($0) })
         }
     }
 
@@ -417,6 +420,9 @@ extension ShellModel {
                 dirtySnapshots.remove(for: url, running: true)
             } else if let kept, kept.savedAt > running.savedAt {
                 _ = dirtySnapshots.setAside(for: url, running: true)
+            } else if let kept, running.replaces == SourceDigest.sha256Hex(kept.text) {
+                noteVersion(url: url, text: kept.text, replacing: true)
+                _ = dirtySnapshots.promoteRunning(for: url)
             } else if kept == nil || dirtySnapshots.setAside(for: url) {
                 _ = dirtySnapshots.promoteRunning(for: url)
             }

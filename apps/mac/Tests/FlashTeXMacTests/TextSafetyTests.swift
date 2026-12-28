@@ -181,7 +181,7 @@ final class TextSafetyTests: XCTestCase {
         afterOff.flushPendingAutosave(inBackground: true)
         crash(afterOff)
         let afterConflict = try await launch(chapter: true)
-        XCTAssertEqual(offered(afterConflict), ["One, two, three.\n"])
+        XCTAssertEqual(offered(afterConflict), ["One, two, three.\n", "One, mine.\n"], "one text of the open document, and the one on offer before")
         XCTAssertEqual(try disk(one), "Theirs.\n")
     }
 
