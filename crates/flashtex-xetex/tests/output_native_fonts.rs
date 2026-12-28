@@ -99,3 +99,22 @@ fn a_file_names_bytes_print_as_xetex_prints_them() {
         String::from_utf8_lossy(&log)
     );
 }
+
+/// Core Text gives XeTeX no font for the names of the system's own faces
+/// (their PostScript names start with a dot), so `System Font` is not
+/// loadable. AquaKana's PostScript name has no dot: it is found by that
+/// name, though not by its full name `.Aqua Kana`.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_systems_own_faces_are_not_found_by_name() {
+    let Some((log, ..)) = compile(
+        "hidden",
+        "\\font\\a=\".Aqua Kana\" \\font\\b=\"System Font\" \\font\\c=\"AquaKana\"
+\\immediate\\write16{\\ifx\\a\\nullfont A\\fi\\ifx\\b\\nullfont B\\fi\\ifx\\c\\nullfont C\\fi.}
+\\shipout\\hbox{}",
+    ) else {
+        return;
+    };
+    let log = String::from_utf8_lossy(&log);
+    assert!(log.contains("\nAB.\n"), "{log}");
+}
