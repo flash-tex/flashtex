@@ -38,6 +38,7 @@ crates/flashtex-engine/src/capacity.rs ON 1 config
 crates/flashtex-engine/src/capacity.rs REPLAYS 1 session
 crates/flashtex-engine/src/capacity.rs RERUN_NEAR 1 session
 crates/flashtex-engine/src/capacity.rs RERUN_OWED 1 session
+crates/flashtex-engine/src/capacity.rs UNSET 1 session
 crates/flashtex-engine/src/checkpoint.rs HINTED 1 session
 crates/flashtex-engine/src/checkpoint.rs N 1 session
 crates/flashtex-engine/src/checkpoint.rs PREEMPT_HINT 1 session
