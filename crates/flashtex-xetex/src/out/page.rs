@@ -1123,9 +1123,11 @@ impl<'a, M: Metrics> Builder<'a, M> {
                     );
                 }
                 253 | 254 => {
+                    let mut text = Vec::new();
                     if op == 254 {
-                        let l = rd(&mut i, 2)? as usize;
-                        i += 2 * l;
+                        for _ in 0..rd(&mut i, 2)? {
+                            text.push(rd(&mut i, 2)? as u16);
+                        }
                     }
                     let w = rds(&mut i, 4)?;
                     let n = rd(&mut i, 2)? as usize;
@@ -1141,9 +1143,15 @@ impl<'a, M: Metrics> Builder<'a, M> {
                     }
                     // `pdf_dev_begin_actualtext` and its end leave the
                     // text object
-                    self.after_special |= op == 254;
+                    if op == 254 {
+                        self.after_special = true;
+                        self.write_bytes(begin_actualtext(&text));
+                    }
                     self.set_glyphs(&xy, &gids);
-                    self.after_special |= op == 254;
+                    if op == 254 {
+                        self.after_special = true;
+                        self.write_bytes(b" EMC".to_vec());
+                    }
                     // dvi.c's `do_glyphs`: `dvi_right(width)`
                     self.right(w);
                 }
@@ -1152,6 +1160,24 @@ impl<'a, M: Metrics> Builder<'a, M> {
             }
         }
         Ok(())
+    }
+
+    /// `bytes` in the page's content here, outside a text object. (Lost at
+    /// another `\mag` than 1000, and in a form.)
+    fn write_bytes(&mut self, bytes: Vec<u8>) {
+        if self.mag != 1000 {
+            return;
+        }
+        let s = self.cur();
+        let at = s.dl.items.len();
+        let cw = s.sup.color_writes.len();
+        s.sup.dpx.push(super::doc::DpxOut {
+            start: at,
+            end: at,
+            cw,
+            bytes,
+            reset_fonts: false,
+        });
     }
 
     // ---- glyphs and rules -------------------------------------------------
@@ -1302,6 +1328,29 @@ impl<'a, M: Metrics> Builder<'a, M> {
             // dvi.c's `dvi_set`: `dvi_right(width)`
             self.right(dw);
         }
+    }
+
+    /// `pdf_dev_set_string` for PostScript's `show`: the characters `s` of
+    /// `font` from the point (`x`, `y`) of the form being drawn, or of the
+    /// page. The width by the TFM file, for a size of 1.
+    pub(super) fn set_string(&mut self, font: FontRef, s: &[u8], x: i32, y: i32) -> f64 {
+        let (r, f) = (self.r, self.font);
+        let (ox, oy) = self.coord_top();
+        let d = super::pdfdev::dvi2pts();
+        self.r.h = (ox.to_f64() / d).round() as i32 + x;
+        self.r.v = -(oy.to_f64() / d).round() as i32 - y;
+        self.font = Some(font);
+        self.after_special = true;
+        let tfm = self.doc.fonts.font(font).and_then(|l| l.tfm.clone());
+        let mut width = 0.0;
+        for &c in s {
+            self.set_char(u32::from(c), true);
+            let w = tfm.as_ref().and_then(|t| t.fw_width(i32::from(c)));
+            width += f64::from(w.unwrap_or(0)) / f64::from(1 << 20);
+        }
+        self.after_special = true;
+        (self.r, self.font) = (r, f);
+        width
     }
 
     /// vf.c's `vf_set_char`: character `ch` of virtual font `vf` (its
@@ -2582,41 +2631,60 @@ fn strtol0(w: &[u8]) -> Option<i64> {
 /// page's `pdf:pagesize` specials (XeTeX's own `pdf:pagesize default`
 /// starts every page without `\pdfpagewidth`), where a `papersize`
 /// special also sets the paper for the pages after it. The first page is
-/// scanned once more before the document, with its `pdf:pagesize`
-/// setting the paper itself.
+/// scanned once, before the document, and its specials set the paper
+/// itself. A page with `landscape` is turned on its side when none was
+/// before; on the first page, that is the paper.
 fn page_size(doc: &mut Doc, bytes: &[u8], page_no: u32, mag: i32) -> (Fx, Fx) {
     use super::special::{paper_of, PaperOp};
-    let ops: Vec<PaperOp> = super::special::scan_specials(bytes)
-        .flat_map(|s| paper_of(s, mag))
-        .collect();
+    let ops = super::special::scan_specials(bytes).flat_map(|s| paper_of(s, mag));
     let mut paper = doc
         .paper
         .or(doc.default_paper)
         .unwrap_or((Fx(612 * ONE), Fx(792 * ONE)));
-    if page_no == 1 {
-        for op in &ops {
-            match *op {
-                PaperOp::Width(w) => paper.0 = w,
-                PaperOp::Height(h) => paper.1 = h,
-                PaperOp::Default => {}
-                PaperOp::Paper(w, h) => paper = (w, h),
-            }
-        }
-    }
     let mut size = paper;
+    let mut landscape = doc.landscape;
     for op in ops {
         match op {
             PaperOp::Width(w) => size.0 = w,
             PaperOp::Height(h) => size.1 = h,
-            PaperOp::Default => size = paper,
+            PaperOp::Default if page_no == 1 => {}
+            PaperOp::Default => (size, landscape) = (paper, doc.landscape),
             PaperOp::Paper(w, h) => {
                 paper = (w, h);
                 size = paper;
             }
+            PaperOp::Landscape => landscape = true,
         }
     }
-    doc.paper = Some(paper);
+    if landscape != doc.landscape {
+        size = (size.1, size.0);
+        doc.landscape = landscape;
+    }
+    doc.paper = Some(if page_no == 1 { size } else { paper });
     size
+}
+
+/// pdfdev.c's `pdf_dev_begin_actualtext`: a marked-content sequence whose
+/// `/ActualText` is a word as typed (`\XeTeXgenerateactualtext`), in
+/// PDFDocEncoding if its characters are the same there, else UTF-16.
+fn begin_actualtext(text: &[u16]) -> Vec<u8> {
+    let mut out = b"\n/Span << /ActualText (".to_vec();
+    let doc_encoding = text.iter().all(|c| matches!(c, 0..=0x7f | 0xa1..=0xff));
+    if !doc_encoding {
+        out.extend(b"\xfe\xff");
+    }
+    for c in text {
+        let [high, low] = c.to_be_bytes();
+        for b in (!doc_encoding).then_some(high).into_iter().chain([low]) {
+            match b {
+                b'(' | b')' | b'\\' => out.extend([b'\\', b]),
+                0..=0x1f => out.extend(format!("\\{b:03o}").bytes()),
+                _ => out.push(b),
+            }
+        }
+    }
+    out.extend(b") >> BDC");
+    out
 }
 
 /// The corners of a box `w` wide from `x` and from `y0` up to `y1` (bp

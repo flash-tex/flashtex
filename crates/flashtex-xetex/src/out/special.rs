@@ -110,12 +110,15 @@ pub enum PaperOp {
     /// `papersize=W,H` (also `pdf:papersize`, `x:papersize`): the paper,
     /// for this page and the pages after it.
     Paper(Fx, Fx),
+    /// `landscape`: from this page on, the first time, the page on its side.
+    Landscape,
 }
 
 /// The paper operations of special `s`, in order (none if it is not a
 /// paper special). As `scan_special`: `pdf:pagesize` takes the keywords
 /// `width`, `height` and `default` (and the offsets, not kept), stopping
-/// at what is not a C identifier; `papersize` (in any namespace) takes
+/// at what is not a C identifier; `landscape` and `papersize` may be in
+/// any namespace; `papersize` takes
 /// two lengths, `=` and a comma optional, quoted or not. `pdf:pagesize`'s
 /// lengths are magnified by `\mag` (`*wd = tmp * dvi_tell_mag()`, a `true`
 /// length divided by it first: `dpx_util_read_length(&tmp,
@@ -151,7 +154,9 @@ pub fn paper_of(s: &[u8], mag: i32) -> Vec<PaperOp> {
     }
     p.skip_white();
     let mut ops = Vec::new();
-    if ns_pdf && q == b"pagesize" {
+    if q == b"landscape" {
+        ops.push(PaperOp::Landscape);
+    } else if ns_pdf && q == b"pagesize" {
         let m = mag as f64 / 1000.0;
         p.mag = m;
         while let Some(k) = ident(&mut p) {
@@ -401,11 +406,14 @@ pub fn read_color(p: &mut Parser) -> Option<Col> {
     read_color_exact(p).map(rounded)
 }
 
-/// [`read_color`]'s colour as given, not rounded.
+/// [`read_color`]'s colour as given, not rounded. One with a value outside
+/// 0 to 1 is black: pdf_color_rgbcolor and its like refuse it, which
+/// spc_read_color_color does not look at, and the colour stays what it was
+/// made as (color.sty's `\definecolor{x}{rgb}{255,0,0}`).
 fn read_color_exact(p: &mut Parser) -> Option<Col> {
     let w = p.word()?.to_vec();
     let nums =
-        |p: &mut Parser, n: usize| -> Option<Vec<f64>> { (0..n).map(|_| p.number()).collect() };
+        |p: &mut Parser, n: usize| -> Option<Vec<f64>> { (0..n).map(|_| read_number(p)).collect() };
     let c = match w.as_slice() {
         b"rgb" => Col(nums(p, 3)?),
         b"cmyk" => Col(nums(p, 4)?),
@@ -416,7 +424,17 @@ fn read_color_exact(p: &mut Parser) -> Option<Col> {
         }
         _ => named_color(&w)?,
     };
-    Some(c)
+    let valid = c.0.iter().all(|v| (0.0..=1.0).contains(v));
+    Some(if valid { c } else { Col::black() })
+}
+
+/// One number of spc_util.c's `spc_util_read_numbers`.
+fn read_number(p: &mut Parser) -> Option<f64> {
+    let (v, end) = parse_float_decimal(p.s, skip_blank(p.s, p.i));
+    if v.is_some() {
+        p.i = end;
+    }
+    v
 }
 
 /// A colour special's colour: [`read_color`]'s, or a spot colour
@@ -424,18 +442,19 @@ fn read_color_exact(p: &mut Parser) -> Option<Col> {
 /// tint standing in for it in the display list.
 fn read_color_or_spot(p: &mut Parser) -> Option<(Col, Option<super::doc::Spot>)> {
     let at = p.i;
-    if let Some(Paint::Spot(name, tint)) = read_spot(p) {
-        if !(0.0..=1.0).contains(&tint) {
-            return None;
+    match read_spot(p) {
+        Some(Paint::Spot(name, tint)) => Some((rounded(Col(vec![1.0 - tint])), Some((name, tint)))),
+        Some(Paint::Device(c) | Paint::Typed(c)) => Some((Col(c), None)),
+        None => {
+            p.i = at;
+            read_color(p).map(|c| (c, None))
         }
-        return Some((rounded(Col(vec![1.0 - tint])), Some((name, tint))));
     }
-    p.i = at;
-    read_color(p).map(|c| (c, None))
 }
 
 /// `spot NAME TINT`, a spot colour of a `background` special (spc_util.c's
-/// spc_read_color_color; `NAME` a C identifier, `parse_c_ident`).
+/// spc_read_color_color; `NAME` a C identifier, `parse_c_ident`); black for
+/// a tint outside 0 to 1, as in [`read_color_exact`].
 fn read_spot(p: &mut Parser) -> Option<Paint> {
     if p.word()? != b"spot" {
         return None;
@@ -445,8 +464,12 @@ fn read_spot(p: &mut Parser) -> Option<Paint> {
     if name.is_empty() || name[0].is_ascii_digit() || !name.iter().all(ident) {
         return None;
     }
-    let tint = p.number()?;
-    Some(Paint::Spot(name, tint))
+    let tint = read_number(p)?;
+    Some(if (0.0..=1.0).contains(&tint) {
+        Paint::Spot(name, tint)
+    } else {
+        Paint::Device(Col::black().0)
+    })
 }
 
 /// A colour of a `pdf:` special (spc_util.c's spc_read_color_pdf): one,
@@ -715,29 +738,48 @@ impl<M: Metrics> Builder<'_, M> {
     /// (`pdf_ximage_findresource`), drawn in the colour its first load
     /// grabbed (`mps_include_page`), and that load ends dvipdfmx's
     /// grabbing on the page ([`Self::grabbing_ended`]) before the
-    /// picture is placed.
+    /// picture is placed; one with text is a form of this document's
+    /// ([`Self::mps_form`]). `dict`: the entries the special gives the image.
     fn load_picture(
         &mut self,
         ident: &str,
         path: &str,
         page: Option<i32>,
         pagebox: Option<i32>,
-    ) -> Result<u32, String> {
+        dict: Option<Dict>,
+    ) -> Result<Named, String> {
+        // (a name no special can write)
+        let form = [b"\0mps ", ident.as_bytes()].concat();
+        if let Some(form) = self.doc.named.get(&form) {
+            return Ok(form.clone());
+        }
         let key = (ident.to_string(), page.unwrap_or(1), pagebox.unwrap_or(0));
         let known = self.doc.mps_colors.get(&key).cloned();
         let colors = known.clone().unwrap_or_else(|| self.grab_colors());
-        let (pdf, mps) = postscript_as_pdf(path, self.doc.filter_version(), colors.clone())?;
-        let id = self
-            .doc
-            .images
-            .load(ident, &pdf, page.unwrap_or(1), pagebox.unwrap_or(0))?;
+        let (pdf, mps) = match postscript_as_pdf(path, self.doc.filter_version(), colors.clone()) {
+            Err(Picture::Text) => {
+                let data = std::fs::read(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+                let id = self
+                    .mps_form(form, &data)
+                    .map_err(|e| format!("MetaPost picture {path}: {e}"))?;
+                self.grabbing_ended();
+                self.dpx_cw = Some(self.cur_ref().sup.color_writes.len());
+                return Ok(Named::Form(id));
+            }
+            Err(Picture::Failed(e)) => return Err(e),
+            Ok(p) => p,
+        };
+        let id =
+            self.doc
+                .images
+                .load(ident, &pdf, page.unwrap_or(1), pagebox.unwrap_or(0), dict)?;
         if mps && known.is_none() {
             self.doc.mps_colors.insert(key, colors);
             self.grabbing_ended();
             // (written before the picture is placed)
             self.dpx_cw = Some(self.cur_ref().sup.color_writes.len());
         }
-        Ok(id)
+        Ok(Named::Image(id))
     }
 
     /// `pdf_doc_end_grabbing` (`pdf:exobj`, a MetaPost picture's load):
@@ -827,7 +869,7 @@ impl<M: Metrics> Builder<'_, M> {
             self.html_special(r);
         } else if let Some(r) = t.strip_prefix(b"dvipdfmx:") {
             self.dvipdfmx_special(r);
-        } else if t.starts_with(b"papersize=") {
+        } else if t.starts_with(b"papersize=") || t.starts_with(b"landscape") {
             // read before the page (papersize) or configuration flags
         } else if t.starts_with(b"src:") {
             // source specials: no output
@@ -1018,8 +1060,68 @@ impl<M: Metrics> Builder<'_, M> {
                 let line = trim(p.rest()).to_vec();
                 self.doc.fonts.map_line(&line);
             }
+            b"fontmapfile" => self.map_file(&p),
             b"backgroundcolor" => self.set_pdf_background(&mut p),
+            b"papersize" => {} // read before the page
+            b"renderingmode" => self.rendering_mode(&p),
+            b"initoverlay" | b"clipoverlay" => {
+                let name = trim(p.rest());
+                if name.is_empty() {
+                    self.doc.diag(format!("bad `x:{}'", lossy(r)));
+                } else if cmd == b"initoverlay" {
+                    self.doc.overlay = name.to_vec();
+                } else {
+                    self.clip_overlay(name);
+                }
+            }
             _ => self.doc.unknown_special(&format!("x:{}", lossy(&cmd))),
+        }
+    }
+
+    /// `x:renderingmode N [OPERATORS]` (`spc_handler_xtx_renderingmode`):
+    /// ` N Tr` and the operators, written as they are.
+    fn rendering_mode(&mut self, p: &Parser) {
+        let (n, end) = parse_float_decimal(p.s, skip_blank(p.s, p.i));
+        let Some(n) = n.map(|n| n as i32) else {
+            self.doc.diag("x:renderingmode without a number".into());
+            return;
+        };
+        if !(0..=7).contains(&n) {
+            self.doc.diag(format!("Invalid text rendering mode {n}."));
+            return;
+        }
+        let mut ops = format!(" {n} Tr").into_bytes();
+        let rest = trim(&p.s[end..]);
+        if !rest.is_empty() {
+            ops.push(b' ');
+            ops.extend_from_slice(rest);
+        }
+        self.dpx(&ops);
+        self.literal(&ops);
+    }
+
+    /// `x:clipoverlay NAME` (`spc_handler_xtx_clipoverlay`): what follows
+    /// is seen only if NAME is `all` or the overlay `x:initoverlay` named
+    /// (each compared as a prefix); an empty clip hides it otherwise.
+    fn clip_overlay(&mut self, name: &[u8]) {
+        if self.cur().dev_restore() {
+            self.dpx(b" Q");
+        }
+        self.dpx_gsave();
+        if !name.starts_with(&self.doc.overlay) && !name.starts_with(b"all") {
+            let ops = b" 0 0 m W n";
+            self.dpx(ops);
+            self.literal(ops);
+        }
+    }
+
+    /// `pdf:mapfile`, `x:fontmapfile`.
+    fn map_file(&mut self, p: &Parser) {
+        if trim(p.rest()).is_empty() {
+            return;
+        }
+        if let Err(e) = self.doc.fonts.map_file(p.rest()) {
+            self.doc.diag(e);
         }
     }
 
@@ -1140,7 +1242,7 @@ impl<M: Metrics> Builder<'_, M> {
             // ` ` and the operators, written as they are
             // (spc_handler_pdfm_code); `pdf:page:` and `pdf:direct:` are
             // spc_pdfm.c's pdft_compat_handlers for the same
-            b"code" | b"direct" | b"page:" | b"direct:" => {
+            b"code" | b"page:" | b"direct:" => {
                 if !p.at_end() {
                     let ops = p.rest();
                     self.dpx(b" ");
@@ -1413,7 +1515,11 @@ impl<M: Metrics> Builder<'_, M> {
                     open = !r[..close].contains(&b'-');
                     p.i += (close + 1).min(r.len());
                 }
-                let level = p.number().unwrap_or(1.0) as i32;
+                let Some(level) = p.number().map(|n| n as i32) else {
+                    self.doc
+                        .diag("Missing number for outline item depth.".into());
+                    return;
+                };
                 let Some(Obj::Dict(d)) = p.object() else {
                     self.doc
                         .diag(format!("pdf:outline without a dictionary: `{}'", lossy(r)));
@@ -1461,9 +1567,8 @@ impl<M: Metrics> Builder<'_, M> {
                 self.doc.fonts.map_line(&line);
             }
             b"tounicode" => self.tounicode(&mut p),
-            b"mapfile" | b"encrypt" => {
-                self.doc.ignored_special(&format!("pdf:{}", lossy(&cmd)));
-            }
+            b"mapfile" => self.map_file(&p),
+            b"encrypt" => self.doc.ignored_special("pdf:encrypt"),
             _ => self.doc.unknown_special(&format!("pdf:{}", lossy(&cmd))),
         }
     }
@@ -2097,6 +2202,12 @@ impl<M: Metrics> Builder<'_, M> {
                 fx(t.height.unwrap_or(0.0)),
             ],
         };
+        if bbox[0] == bbox[2] || bbox[1] == bbox[3] {
+            // spc_handler_pdfm_bform: no form, so what follows stays on
+            // the page
+            self.doc.diag("Bounding box has a zero dimension.".into());
+            return;
+        }
         self.begin_form(name, bbox);
     }
 
@@ -2189,7 +2300,9 @@ impl<M: Metrics> Builder<'_, M> {
         }
     }
 
-    /// `pdf:image [@name] [dims] (file)`.
+    /// `pdf:image [@name] [dims] (file) [<<entries>>]`, the entries for the
+    /// image's own dictionary (`/Interpolate`, `/Decode`: graphics' keys
+    /// `interpolate` and `decodearray`).
     fn image_special(&mut self, p: &mut Parser, draw: bool) {
         let name = if p.peek() == Some(b'@') {
             match p.object() {
@@ -2211,6 +2324,10 @@ impl<M: Metrics> Builder<'_, M> {
             self.doc
                 .diag(format!("pdf:image without a file name: `{}'", lossy(p.s)));
             return;
+        };
+        let dict = match p.object().map(|o| self.fixup(o)) {
+            Some(Obj::Dict(d)) => Some(d),
+            _ => None,
         };
         let f = String::from_utf8_lossy(&file).into_owned();
         // A path the engine's own picture lookup found (`\XeTeXpicfile`,
@@ -2236,9 +2353,29 @@ impl<M: Metrics> Builder<'_, M> {
             self.cur().unsupported(format!("image {f} not found"), None);
             return;
         };
-        let id = match self.load_picture(&f, &path, t.page, t.pagebox) {
-            Ok(id) => id,
+        let id = match self.load_picture(&f, &path, t.page, t.pagebox, dict) {
+            Ok(Named::Image(id)) => id,
+            Ok(form) => {
+                if let (Named::Form(id), true) = (&form, draw && !t.hide) {
+                    self.place_form(*id, &t);
+                }
+                if let Some(n) = name {
+                    self.doc.named.entry(n).or_insert(form);
+                }
+                return;
+            }
             Err(e) => {
+                // (a page the PDF file does not have, `[page=99]`: xdvipdfmx
+                // stops, as for a file that is not there)
+                if e.contains(super::images::NO_PAGE)
+                    && !flashtex_engine::system::reads_are_confined()
+                {
+                    let page = t.page.unwrap_or(1);
+                    self.doc.fatal(format!(
+                        "Image inclusion failed for \"{path}\" (page={page})."
+                    ));
+                    return;
+                }
                 self.doc.diag(e.clone());
                 self.cur().unsupported(e, None);
                 return;
@@ -2360,7 +2497,7 @@ impl<M: Metrics> Builder<'_, M> {
         }
         gs_in.extend_from_slice(b" showpage\n");
         let loaded = super::pst::distill(&gs_in, self.doc.filter_version())
-            .and_then(|path| self.doc.images.load(&path, &path, 1, 0));
+            .and_then(|path| self.doc.images.load(&path, &path, 1, 0, None));
         let id = match loaded {
             Ok(id) => id,
             Err(e) => {
@@ -2707,14 +2844,16 @@ impl<M: Metrics> Builder<'_, M> {
         let f = String::from_utf8_lossy(file).into_owned();
         let path = flashtex_engine::system::find_file(&f, flashtex_engine::resolver::Format::Pict);
         let loaded = match path {
-            Some(path) => self.load_picture(&f, &path, None, None),
+            Some(path) => self.load_picture(&f, &path, None, None, None),
             None => Err(format!("Failed to read image file: {f}")),
         };
         match loaded {
-            Ok(id) => {
+            Ok(Named::Image(id)) => {
                 self.name_image(id);
                 self.place_image(id, &t);
             }
+            Ok(Named::Form(id)) => self.place_form(id, &t),
+            Ok(_) => {}
             Err(e) => {
                 self.doc.diag(e.clone());
                 self.cur().unsupported(e, None);
@@ -2807,25 +2946,37 @@ impl<M: Metrics> Builder<'_, M> {
     }
 }
 
+/// Why [`postscript_as_pdf`] has no PDF of a picture.
+enum Picture {
+    Text,
+    Failed(String),
+}
+
 /// A picture xdvipdfmx converts (PostScript, [`super::eps`]; MetaPost,
 /// [`super::mpost`], drawn in `fill` and `stroke`) as the converted PDF's
 /// path; any other picture's path as it is. With whether it is MetaPost.
+/// A MetaPost picture that needs more than that interpreter, which has no
+/// fonts, is [`Picture::Text`].
 fn postscript_as_pdf(
     path: &str,
     version: (u32, u32),
     (fill, stroke): (Vec<f64>, Vec<f64>),
-) -> Result<(String, bool), String> {
+) -> Result<(String, bool), Picture> {
     use std::io::Read;
     let mut head = Vec::new();
     std::fs::File::open(path)
         .and_then(|f| f.take(16 << 10).read_to_end(&mut head))
-        .map_err(|e| format!("cannot read {path}: {e}"))?;
+        .map_err(|e| Picture::Failed(format!("cannot read {path}: {e}")))?;
     if super::eps::is_metapost(&head) {
         // xdvipdfmx draws it itself, in its own coordinates (gs would move
         // its bounding box's corner to the origin)
-        super::mpost::convert(path, &fill, &stroke).map(|p| (p, true))
+        super::mpost::convert(path, &fill, &stroke)
+            .map(|p| (p, true))
+            .map_err(|_| Picture::Text)
     } else if super::eps::is_postscript(&head) {
-        super::eps::convert(path, version).map(|p| (p, false))
+        super::eps::convert(path, version)
+            .map(|p| (p, false))
+            .map_err(Picture::Failed)
     } else {
         Ok((path.to_string(), false))
     }

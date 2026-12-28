@@ -2219,6 +2219,23 @@ impl<'a> Writer<'a> {
         }
     }
 
+    /// The entries `dict` of image `img`'s dictionary with the ones its
+    /// special gave (`pdf_merge_dict(dict, I->attr.dict)`), which replace
+    /// those of the same keys.
+    fn image_dict(&mut self, img: &super::images::Image, dict: String) -> Vec<u8> {
+        let Some(given) = &img.dict else {
+            return dict.into_bytes();
+        };
+        let text = format!("<<{dict}>>");
+        let Some(Obj::Dict(mut d)) = super::pdfobj::Parser::new(text.as_bytes()).object() else {
+            return dict.into_bytes();
+        };
+        d.merge(given);
+        let mut out = b" ".to_vec();
+        out.extend(self.ser_dict_entries(&d));
+        out
+    }
+
     fn image(&mut self, id: u32, num: u32) -> Result<(), String> {
         let Some(img) = self.doc.images.get(id).cloned() else {
             self.object(num, b"null");
@@ -2292,9 +2309,10 @@ impl<'a> Writer<'a> {
                         dict.push_str(&format!(" /SMask {o} 0 R"));
                     }
                 }
+                let dict = self.image_dict(&img, dict);
                 match &corrected {
-                    Some(s) => self.stream(num, dict.as_bytes(), s, true),
-                    None => self.stream(num, dict.as_bytes(), &idat, false),
+                    Some(s) => self.stream(num, &dict, s, true),
+                    None => self.stream(num, &dict, &idat, false),
                 }
                 return Ok(());
             }
@@ -2302,7 +2320,8 @@ impl<'a> Writer<'a> {
         if img.kind == Kind::Bmp {
             return match bmp_image(&data) {
                 Ok((dict, samples)) => {
-                    self.stream(num, dict.as_bytes(), &samples, true);
+                    let dict = self.image_dict(&img, dict);
+                    self.stream(num, &dict, &samples, true);
                     Ok(())
                 }
                 Err(e) => {
@@ -2357,6 +2376,11 @@ impl<'a> Writer<'a> {
             let s = self.png_space(&col, n);
             (!s.starts_with("/Device")).then_some(s)
         });
+        if let Some(p) = &jpeg_profile {
+            // `iccp_get_rendering_intent` (it reads the upper half of the
+            // profile's intent, which is 0)
+            extra = intent_entry(p[65]);
+        }
         // a JPEG's ICC profile: an ICCBased space in place of the Device one
         let icc_space = jpeg_profile.map(|p| {
             let key = icc_checksum(&p);
@@ -2416,9 +2440,15 @@ impl<'a> Writer<'a> {
                             self.stream(o, b" /Type /Metadata /Subtype /XML", &xmp, false);
                             let _ = write!(d, " /Metadata {o} 0 R");
                         }
-                        self.stream(nums[i], d.as_bytes(), &s, false);
+                        let d = self.image_dict(&img, d);
+                        self.stream(nums[i], &d, &s, false);
                     } else {
-                        self.stream(nums[i], d.as_bytes(), s, false);
+                        let d = if i == 0 {
+                            self.image_dict(&img, d)
+                        } else {
+                            d.into_bytes()
+                        };
+                        self.stream(nums[i], &d, s, false);
                     }
                 }
                 None => self.object(nums[i], body.as_bytes()),
@@ -4652,20 +4682,21 @@ fn icc_checksum(p: &[u8]) -> [u8; 16] {
 /// ` /Intent /...` for a PNG's `sRGB` chunk without an `iCCP` one.
 fn png_intent(col: &PngColor) -> String {
     match col.srgb_intent.filter(|_| col.icc.is_none()) {
-        Some(intent) => {
-            let name = [
-                "Perceptual",
-                "RelativeColorimetric",
-                "Saturation",
-                "AbsoluteColorimetric",
-            ]
-            .get(intent as usize)
-            .copied()
-            .unwrap_or("Perceptual");
-            format!(" /Intent /{name}")
-        }
+        Some(intent) => intent_entry(intent),
         None => String::new(),
     }
+}
+
+/// A rendering intent, as `sRGB` chunks and ICC profiles number them.
+fn intent_entry(intent: u8) -> String {
+    match intent {
+        0 => " /Intent /Perceptual",
+        1 => " /Intent /RelativeColorimetric",
+        2 => " /Intent /Saturation",
+        3 => " /Intent /AbsoluteColorimetric",
+        _ => "",
+    }
+    .into()
 }
 
 /// A PNG whose `IDAT` data a PDF can take as it is.

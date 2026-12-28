@@ -1326,10 +1326,12 @@ impl Globals {
             eprintln!("\n! Internal error: bad native font flag in `get_glyph_bounds'");
             crate::system::exit_process(self, 3);
         };
+        // (`GlyphID` in C: the number's low 16 bits)
+        let gid = gid as u16 as u32;
         let (a, b) = if edge & 1 != 0 {
-            e.glyph_sidebearings(gid as u32)
+            e.glyph_sidebearings(gid)
         } else {
-            e.font.glyph_height_depth(gid as u32)
+            e.font.glyph_height_depth(gid)
         };
         d2fix(if edge <= 2 { a } else { b } as f64)
     }
