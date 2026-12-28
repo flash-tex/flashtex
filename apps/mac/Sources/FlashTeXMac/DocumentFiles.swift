@@ -1118,7 +1118,7 @@ extension ShellModel {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [Self.texType, .plainText]
         panel.canChooseDirectories = true // a project folder: its flashtex.toml names the entry (ProjectManifest.swift)
-        panel.message = "Open a LaTeX source file as the entry document, or a project folder (its flashtex.toml names the entry)"
+        panel.message = "Open a LaTeX file, or a project folder"
         Task { if let url = await panel.choose(for: self) { openChosen(url) } }
     }
 
@@ -1520,7 +1520,7 @@ extension ShellModel {
         let path = activePath
         guard path != project.entryPath else {
             saveTexInteractive()
-            return "E37: cannot close the entry document \(path)"
+            return "E37: cannot close the main file \(path)"
         }
         projectPackages.explicitRequest(compiling: false) // as ⌘S
         Task { @MainActor [weak self] in
@@ -1739,7 +1739,7 @@ extension ShellModel {
         let members = documents.map(\.path).filter { $0 != project.entryPath }
         guard !members.isEmpty, let root = project.projectRoot else { return nil }
         if let member = members.first(where: { Self.sameFile(root.appendingPathComponent($0), url) }) {
-            return "Save As refused: \(member) is open in this project; saving the entry over it would replace that document on disk."
+            return "Save As refused: \(member) is open in this project; saving the main file over it would replace that document on disk."
         }
         if !Self.sameFile(url.deletingLastPathComponent(), root) {
             return "Save As refused: \(members.count) other project document\(members.count == 1 ? " is" : "s are") open relative to \(root.lastPathComponent)/; close them or save into the same folder."

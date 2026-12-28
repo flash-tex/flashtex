@@ -188,7 +188,7 @@ final class ProjectMoveTests: XCTestCase {
         m.project.switchDocument(to: "sections/a.tex")
 
         // Refused: the entry, unsaved edits, its own folder, a descendant, an existing name.
-        await expect(m.project.moveDocument("main.tex", intoFolder: "chapters"), .refused("cannot move main.tex: main.tex is the entry document"))
+        await expect(m.project.moveDocument("main.tex", intoFolder: "chapters"), .refused("cannot move main.tex: main.tex is the main file"))
         m.updateActiveText("A, edited.\n")
         await expect(m.project.moveDocument("sections/a.tex", intoFolder: "chapters"), .refused("cannot move sections/a.tex: sections/a.tex has unsaved edits; save them first (⌘S)"))
         m.updateActiveText("A.\n")
@@ -249,7 +249,7 @@ final class ProjectMoveTests: XCTestCase {
         // The entry is not movable from the sheet either.
         m.scaffold.presentMove("main.tex")
         XCTAssertNil(m.scaffold.sheet)
-        XCTAssertEqual(m.navigationNote, "Cannot move main.tex: main.tex is the entry document")
+        XCTAssertEqual(m.navigationNote, "Cannot move main.tex: main.tex is the main file")
     }
 
     /// `main.tex` (open) includes `sections/a`, and `one.tex` and `locked/two.tex`, which are not
