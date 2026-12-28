@@ -181,6 +181,27 @@ final class EngineV3SameTextTests: XCTestCase {
         XCTAssertEqual(lines, ["the engine's copy of a document was not the editor's text (\(bytes) bytes, not \(bytes); different from byte \(at)): sent again whole"])
     }
 
+    /// Esc after typing over a word with an input method: the page loses the word too, with no key after it.
+    func testAWordLostToAGivenUpCompositionIsSentWhenNothingIsTyped() async throws {
+        let model = ShellModel()
+        let (window, tv, s) = try await editor(model)
+        defer { s.stop(); window.contentView = nil }
+        s.sameTextCheckAfter = 0.3
+        let none = NSRange(location: NSNotFound, length: 0)
+        tv.setSelectedRange((tv.string as NSString).range(of: "beta"))
+        key(s) { tv.setMarkedText("k", selectedRange: NSRange(location: 1, length: 0), replacementRange: none) }
+        key(s) { tv.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: none) }
+        try await waitUntil("the model told") { !model.activeText.contains("beta") }
+        XCTAssertEqual(model.activeText, SourceEditorView.nativeText(of: tv))
+        try await assertHostHas(SourceEditorView.nativeText(of: tv), s, "the word given up")
+        let sent = s.fastEditsSent
+        caret(tv, after: "last words")
+        key(s) { tv.insertText("x", replacementRange: tv.selectedRange()) }
+        XCTAssertEqual(s.fastEditsSent, sent + 1, "the next key goes out at once")
+        try await assertHostHas(SourceEditorView.nativeText(of: tv), s, "a key after it")
+        XCTAssertEqual(s.driftsMended, 0)
+    }
+
     func testWhereAFileDiffersFromTheText() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("same-text-\(getpid()).tex")
         defer { try? FileManager.default.removeItem(at: file) }

@@ -1229,6 +1229,7 @@ final class EngineV3Session {
             if !sent {
                 fastAnchors = [:]
                 hostStep.missed(r, delta: delta, marked: tv.hasMarkedText(), whole: r.location == 0 && r.length == storage.length)
+                if tv.hasMarkedText() { scheduleSameTextCheck() } // given up, it ends in no edit and no compile
             }
         }
         guard hostStep.allows(r, delta: delta) else { return }
@@ -2840,9 +2841,10 @@ final class EngineV3Session {
     @ObservationIgnored private(set) var driftsMended = 0
 
     /// Once after each run of keys, when nothing has been typed or compiled
-    /// for a moment: is each open document's file in the copy, which the
-    /// host reads and writes, the text sent? Nothing here runs for a key: a
-    /// compile's end sets one timer, and the files are read off the main thread.
+    /// for a moment: does the model have the text the editor shows, and is
+    /// each open document's file in the copy, which the host reads and
+    /// writes, the text sent? For a key this is one timer at most (its
+    /// compile's end sets it), and texts and files are compared off the main thread.
     private func scheduleSameTextCheck() {
         guard !sameTextCheck.waiting else { return }
         sameTextCheck.waiting = true
@@ -2862,7 +2864,11 @@ final class EngineV3Session {
     private func compareHostTexts(_ project: EngineV3Mirror) {
         let texts = sentTexts, root = project.root, id = lastSentID, generation = hostGeneration
         let ref = EngineV3WeakRef(self)
+        let edited = problemHold.lastEditNs
+        let editor = problemHold.editor?.delegate as? SourceEditorView.Coordinator
+        let known = editor?.lastKnownText, shown = problemHold.editor.flatMap { editor?.textAtHand(of: $0) }
         DispatchQueue.global(qos: .utility).async {
+            let unreported = known.flatMap { known in shown.map { !$0.sameBytes(as: known) } } ?? false
             let drifts = texts.compactMap { path, text in
                 EngineV3SameTextCheck.drift(of: root.appendingPathComponent(path), from: text).map { (path, $0) }
             }
@@ -2870,6 +2876,13 @@ final class EngineV3Session {
                 // Sent since: the files were read while the host may have been writing them.
                 guard let s = ref.value, s.lastSentID == id, s.hostGeneration == generation, s.phase == .ready, let model = s.model,
                       s.problemHold.editor?.hasMarkedText() != true else { return }
+                // (the model's text is the one the editor last gave or took: no newer one is on its way to it)
+                if unreported, let known, s.problemHold.lastEditNs == edited, let tv = s.problemHold.editor,
+                   let editor = tv.delegate as? SourceEditorView.Coordinator, editor.lastDocumentID == model.editorDocumentIdentity,
+                   model.activeText.sameBytes(as: known) {
+                    s.caretEditorEdited = true
+                    return editor.takeUnreportedChange(in: tv) // (its compile's end asks again)
+                }
                 let mend = drifts.filter { s.sameTextCheck.mends($0.0) }
                 s.sameTextCheck.checked(Set(drifts.map(\.0)))
                 guard !mend.isEmpty else { return }
