@@ -1224,7 +1224,8 @@ final class EngineV3Session {
         defer {
             if !sent {
                 fastAnchors = [:]
-                hostStep.missed(r, delta: delta, marked: tv.hasMarkedText(), whole: r.location == 0 && r.length == storage.length)
+                let whole = r.location == 0 && r.length == storage.length
+                hostStep.missed(r, delta: delta, marked: tv.hasMarkedText(), whole: whole && hostHasText(of: storage, in: tv))
             }
         }
         guard hostStep.allows(r, delta: delta) else { return }
@@ -1269,6 +1270,20 @@ final class EngineV3Session {
         attend.typed(.init(path: path, utf16: NSMaxRange(r)))
         fastSentID[path] = req.id
         fastEditsSent &+= 1
+    }
+
+    /// Whether the host was sent, for the document the editor shows, the text
+    /// it now shows whole (a tab switch, a reload). Not when that document
+    /// was changed while hidden (a rename, Replace All) and no compile has
+    /// taken it yet: the first key would be spliced into the old text, and
+    /// with a change of the same length nothing afterwards told the two apart.
+    /// One comparison at each replaced text, none at a key.
+    private func hostHasText(of storage: NSTextStorage, in tv: NSTextView) -> Bool {
+        guard let model else { return false }
+        if let shown = (tv.delegate as? SourceEditorView.Coordinator)?.lastDocumentID, shown != model.editorDocumentIdentity { return false }
+        let path = model.activePath
+        guard !fastPending.contains(path), let held = sentTexts[path] else { return false }
+        return held.sameBytes(as: storage.string)
     }
 
     /// The roots a host compiling `model`'s project must be confined to, or
