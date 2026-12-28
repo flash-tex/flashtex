@@ -278,9 +278,36 @@ fn compile_and_check(
     }
     let reference = dir.with_extension("ref");
     copy_dir(dir, &reference);
+    as_before_a_fatal_run(dir, &reference);
     let report = h.cmd("compile");
     check_against(e, dir, &reference, &report, what);
     report
+}
+
+/// A compile that TeX gave up on counts as none for the one after it, which
+/// reads the files the runs write as the last complete compile left them,
+/// not as the stopped run cut them short (`incr::Paused::dead`):
+/// `reference`, a copy of `dir`, gets them so. They are kept in `dir`.pre.
+fn as_before_a_fatal_run(dir: &Path, reference: &Path) {
+    let source = |n: &str| {
+        [".tex", ".sty", ".cls", ".bib"]
+            .iter()
+            .any(|e| n.ends_with(e))
+    };
+    let pre = dir.with_extension("pre");
+    if !dir.join("doc.log").exists() || !fatal_log(&dir.join("doc.log")) {
+        copy_dir(dir, &pre);
+        return;
+    }
+    if !pre.exists() {
+        return;
+    }
+    for (n, _) in dir_state(reference).iter().filter(|f| !source(&f.0)) {
+        std::fs::remove_file(reference.join(n)).unwrap();
+    }
+    for (n, b) in dir_state(&pre).iter().filter(|f| !source(&f.0)) {
+        std::fs::write(reference.join(n), b).unwrap();
+    }
 }
 
 /// Pages a compile typeset, those it went on live to the end with too.
@@ -560,7 +587,7 @@ fn an_input_file_missing_for_a_moment_stops_after_one_run() {
     assert_eq!(field(&r, "passes"), "1", "the file gone: {r}");
     let r = compile_and_check(&e, &mut h, &dir, &[], "the file still gone");
     assert_eq!(field(&r, "fatal"), "true", "{r}");
-    assert_eq!(field(&r, "passes"), "1", "the file still gone: {r}");
+    assert_eq!(field(&r, "passes"), "0", "the file still gone: {r}");
     std::fs::rename(dir.join("c.away"), dir.join("c.tex")).unwrap();
     let r = compile_and_check(&e, &mut h, &dir, &[], "the file back");
     assert_eq!(field(&r, "status"), "0", "{r}");
@@ -616,16 +643,69 @@ fn an_edit_before_the_pdf_opens_after_a_fatal_compile_is_incremental() {
     compile_and_check(&e, &mut h, &dir, &[], "the file back");
 }
 
+/// A construct typed letter by letter whose end is still missing takes in
+/// the rest of the file, and TeX gives up (`\begin{align}` in a slide). The
+/// last good run stays the one to go on from (`incr::Paused::dead`): every
+/// key restarts beside the edit, and the one that ends the construct
+/// converges with that run's later pages. It used to read the `.aux` cut
+/// short, from the document's start, and typeset every page again.
+#[test]
+fn typing_through_a_fatal_state_goes_on_from_the_last_good_run() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("half-typed");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let sec = |n: usize| {
+        let body: String = (0..12).map(|i| para(i, "word")).collect();
+        format!("\\section{{Part {n}}}\\label{{p{n}}}\n{body}Typed here{n} next.\n\n")
+    };
+    let body: String = (0..12).map(sec).collect();
+    let text = |typed: &str| {
+        let t = body.replace("Typed here5 ", &format!("Typed here5 {typed}"));
+        format!(
+            "\\documentclass{{article}}\n\\long\\def\\whole#1\\done{{#1}}\n\\begin{{document}}\n\
+             \\tableofcontents\nSee page~\\pageref{{p9}}.\n{t}\\end{{document}}\n"
+        )
+    };
+    let mut h = Host::start(&e, &dir);
+    for k in 0..4 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &text(""))], "settle");
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    let pages = |r: &str| field(r, "pages").parse::<usize>().unwrap();
+    let mut typed = |s: &str, fatal: bool| {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &text(s))], s);
+        assert_eq!(field(&r, "fatal"), fatal.to_string(), "{s}: {r}");
+        assert!(typeset_pages(&r) <= 4, "{s}: typeset from the start: {r}");
+        r
+    };
+    let all = pages(&typed("so ", false));
+    assert!(all > 8, "{all} pages");
+    assert!(pages(&typed("so \\whole ", true)) < all);
+    typed("so \\whole wo", true);
+    // (compiled again as it is: nothing to do)
+    let r = typed("so \\whole wo", true);
+    assert_eq!(field(&r, "mode"), "\"unchanged\"", "{r}");
+    let r = typed("so \\whole words\\done ", false);
+    assert_eq!(pages(&r), all, "{r}");
+    typed("", false);
+}
+
 /// #2815 after a stopped compile: the complete run before it stopped on a
 /// fatal error (an `\input` file missing), which left the `.toc` it had
 /// opened empty. The next compile is stopped before it reaches its edit and
 /// abandoned (`abandon_paused`); the one after it took the files the fatal
 /// run wrote as fixed inputs, "as that run read them", for a pass after it
-/// to correct. No pass follows a fatal run, so its restart kept the full
-/// `.toc` the fatal run had read, where a scratch run reads the empty one
-/// (edit fuzz, lane fuzz-2: a book's contents page, interleaved edits).
+/// to correct, which no pass does after a fatal run (edit fuzz, lane fuzz-2:
+/// a book's contents page, interleaved edits). A fatal run counts as no
+/// compile now (`incr::Paused::dead`): the full `.toc` is the one to read.
 #[test]
-fn a_compile_after_an_abandoned_one_finds_what_a_fatal_run_cut_short() {
+fn a_compile_after_an_abandoned_one_finds_what_a_fatal_run_found() {
     let Some(e) = env() else {
         common::no_texlive();
         return;
@@ -655,6 +735,7 @@ fn a_compile_after_an_abandoned_one_finds_what_a_fatal_run_cut_short() {
     assert_eq!(field(&r, "fatal"), "true", "{r}");
     let reference = dir.with_extension("ref");
     copy_dir(&dir, &reference);
+    as_before_a_fatal_run(&dir, &reference);
     // (late in the document, stopped after a page: then an edit before
     // where it started, which it has not reached)
     let first = fatal.replacen("Part 6 ", "Part six ", 1);
