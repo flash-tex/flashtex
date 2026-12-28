@@ -108,7 +108,7 @@ final class ShellChrome {
         let text: String?
         var highlighted = false
         switch s.phase {
-        case .idle: text = s.bundleConsentShown ? "waiting: download the TeX files?" : "preview engine idle"
+        case .idle: text = s.bundleConsentShown ? "waiting: download the TeX files?" : "preview not running"
         case .starting: text = nil // the pane's notice says it (PreviewV3Notice)
         case .failed(let why): text = why; highlighted = true
         case .ready:

@@ -229,7 +229,7 @@ final class ProjectScaffoldState {
                 showCreated(created, keptOpen: keptOpen, in: opened)
                 return .opened(created.entry)
             case .blockedByUnsavedEdits:
-                note = "The files were written, but the current buffer has unsaved edits. Save or discard it, then open \(created.entry.path) with ⌘O."
+                note = "The files were written, but this document has unsaved edits. Save or discard them, then open \(created.entry.path) with ⌘O."
                 return .refused("unsaved edits")
             case .saveFailed, .readFailed:
                 note = model.captureNote ?? "could not open the new main.tex"
@@ -296,7 +296,7 @@ final class ProjectScaffoldState {
                 guard let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) else { continue }
                 let snapshot = DirtySnapshot(file: url.standardizedFileURL.path, text: text, diskSha256: nil, savedAt: Date(),
                                              reason: "its text before New Project replaced it")
-                guard model.dirtySnapshots.write(snapshot) != nil else {
+                guard model.storeSnapshot(snapshot) != nil else {
                     note = "Not created: the current text of \(rel) could not be kept (\(model.dirtySnapshots.lastError ?? "snapshot store not writable"))."
                     return .stopped(.refused("snapshot not kept"))
                 }
@@ -394,6 +394,7 @@ extension ProjectTemplate {
 
 struct NewProjectSheet: View {
     @Environment(ShellModel.self) var model
+    @FocusState private var nameFocused: Bool
 
     var body: some View {
         @Bindable var state = model.scaffold
@@ -414,6 +415,7 @@ struct NewProjectSheet: View {
                     Text("Name")
                     TextField("Project name", text: $state.projectName)
                         .textFieldStyle(.roundedBorder)
+                        .focused($nameFocused)
                         .accessibilityLabel("Project name")
                         .accessibilityIdentifier("project.new.name")
                 }
@@ -436,6 +438,7 @@ struct NewProjectSheet: View {
         }
         .padding(DS.Space.xl)
         .frame(width: DS.Layout.sheetWidth)
+        .onAppear { nameFocused = true }
     }
 
     private func create() {
@@ -446,9 +449,9 @@ struct NewProjectSheet: View {
         guard model.hasUnsavedDocuments else { state.createProject(); return }
         let alert = NSAlert()
         alert.messageText = "Save changes to \(model.unsavedDocumentsDescription) before creating the project?"
-        alert.informativeText = "Discarded text stays recoverable: \(model.discardRecoveryRoutes)"
+        alert.informativeText = "If you don't save, the text can still be brought back: \(model.discardRecoveryRoutes)"
         alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Discard")
+        alert.addButton(withTitle: "Don't Save")
         alert.addButton(withTitle: "Cancel")
         switch alert.runModal() {
         case .alertFirstButtonReturn:
@@ -481,7 +484,7 @@ struct NewFileSheet: View {
                 Text(PackageTemplate.kind(of: path) == nil ? "Creates \(path)"
                      : "Creates \(path) with a \(PackageTemplate.kind(of: path) == .package ? "package" : "class") template (\\NeedsTeXFormat, \\Provides…, \\ProcessOptions)")
                     .font(.caption).foregroundStyle(DS.Colors.textSecondary)
-            case .failure(let f): Text(state.newFileName.isEmpty ? "A .tex, .bib, .sty or .cls name, subfolders allowed, inside the project folder." : f.text).font(.caption).foregroundStyle(state.newFileName.isEmpty ? Color.secondary : DS.Colors.severityWarning)
+            case .failure(let f): Text(state.newFileName.isEmpty ? "A .tex, .bib, .sty or .cls name, subfolders allowed, inside the project folder." : EditorDiagnostics.sentence(f.text)).font(.caption).foregroundStyle(state.newFileName.isEmpty ? DS.Colors.textSecondary : DS.Colors.severityWarning)
             }
             // `\usepackage{…}` for a new package; nothing to insert for a class.
             if case .success(let path) = resolved, PackageTemplate.kind(of: path) == .documentClass {
@@ -508,6 +511,29 @@ struct NewFileSheet: View {
     }
 }
 
+/// What the sheet does to which file: the name in the title, its folder (if
+/// any) in small type under it. A whole path took the title to four lines.
+private struct FileSheetTitle: View {
+    let verb: String, path: String
+    var rest = ""
+
+    var body: some View {
+        let folder = (path as NSString).deletingLastPathComponent
+        VStack(alignment: .leading, spacing: DS.Space.xs) {
+            Text("\(verb) \((path as NSString).lastPathComponent)\(rest)").font(.title2.bold())
+                .lineLimit(2).truncationMode(.middle)
+            if !folder.isEmpty {
+                Text("In \(folder)").font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+                    .lineLimit(1).truncationMode(.middle)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(verb) \(path)\(rest)")
+        .accessibilityAddTraits(.isHeader)
+        .help(path)
+    }
+}
+
 struct RenameSheet: View {
     @Environment(ShellModel.self) var model
     let path: String
@@ -516,7 +542,7 @@ struct RenameSheet: View {
         @Bindable var state = model.scaffold
         let resolved = NewFilePath.resolve(state.renameTo, renaming: path)
         VStack(alignment: .leading, spacing: DS.Space.l) {
-            Text("Rename \(path)").font(.title2.bold())
+            FileSheetTitle(verb: "Rename", path: path)
             TextField("New name", text: $state.renameTo)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityIdentifier("project.rename.name")
@@ -525,7 +551,7 @@ struct RenameSheet: View {
             case .success(let p):
                 Text("Renames the file to \(p)" + state.references.sentence)
                     .font(.caption).foregroundStyle(DS.Colors.textSecondary).fixedSize(horizontal: false, vertical: true)
-            case .failure(let f): Text(f.text).font(.caption).foregroundStyle(DS.Colors.severityWarning)
+            case .failure(let f): Text(EditorDiagnostics.sentence(f.text)).font(.caption).foregroundStyle(DS.Colors.severityWarning)
             }
             if let note = state.note { Text(note).font(.callout).foregroundStyle(DS.Colors.severityWarning).fixedSize(horizontal: false, vertical: true) }
             HStack {
@@ -557,8 +583,8 @@ struct MoveSheet: View {
         @Bindable var state = model.scaffold
         let resolved = MoveTarget.resolve(path: path, intoFolder: state.moveTo)
         VStack(alignment: .leading, spacing: DS.Space.l) {
-            Text("Move \(path)").font(.title2.bold())
-            TextField("Folder (empty for the project root)", text: $state.moveTo)
+            FileSheetTitle(verb: "Move", path: path)
+            TextField("Folder (empty for the project folder)", text: $state.moveTo)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityIdentifier("project.move.folder")
                 .onSubmit { if case .success = resolved { Task { await state.move(path) } } }
@@ -568,7 +594,7 @@ struct MoveSheet: View {
                     .font(.caption).foregroundStyle(DS.Colors.textSecondary).fixedSize(horizontal: false, vertical: true)
             case .failure(.sameFolder): // as the sheet opens: nothing is wrong
                 Text("It is in this folder now. Type another one.").font(.caption).foregroundStyle(DS.Colors.textSecondary)
-            case .failure(let f): Text(f.text).font(.caption).foregroundStyle(DS.Colors.severityWarning)
+            case .failure(let f): Text(EditorDiagnostics.sentence(f.text)).font(.caption).foregroundStyle(DS.Colors.severityWarning)
             }
             if let note = state.note { Text(note).font(.callout).foregroundStyle(DS.Colors.severityWarning).fixedSize(horizontal: false, vertical: true) }
             HStack {
@@ -632,7 +658,7 @@ struct DeleteSheet: View {
     var body: some View {
         @Bindable var state = model.scaffold
         VStack(alignment: .leading, spacing: DS.Space.l) {
-            Text("Move \(path) to the Trash?").font(.title2.bold())
+            FileSheetTitle(verb: "Move", path: path, rest: " to the Trash?")
             Text("The file leaves the project and goes to the Trash (recoverable in Finder). References to it in other documents are left as they are and show as missing in the sidebar.")
                 .font(.callout).fixedSize(horizontal: false, vertical: true)
             if let note = state.note { Text(note).font(.callout).foregroundStyle(DS.Colors.severityWarning).fixedSize(horizontal: false, vertical: true) }

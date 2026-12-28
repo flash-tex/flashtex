@@ -154,8 +154,8 @@ final class ProjectMoveTests: XCTestCase {
         XCTAssertEqual(MoveTarget.resolve(path: "sections/a.tex", intoFolder: "sections/a.tex"), .failure(.ontoSelf))
         XCTAssertEqual(MoveTarget.resolve(path: "sections/a.tex", intoFolder: "sections/a.tex/deeper"), .failure(.intoDescendant))
         XCTAssertEqual(MoveTarget.resolve(path: "sections/main.tex", intoFolder: ""), .failure(.isEntry))
-        XCTAssertEqual(MoveTarget.resolve(path: "sections/a.tex", intoFolder: "../out"), .failure(.invalid("path escapes the project root via '..'")))
-        XCTAssertEqual(MoveTarget.resolve(path: "sections/a.tex", intoFolder: "/abs"), .failure(.invalid("path must be project-relative, not absolute")))
+        XCTAssertEqual(MoveTarget.resolve(path: "sections/a.tex", intoFolder: "../out"), .failure(.invalid("that is outside the project folder")))
+        XCTAssertEqual(MoveTarget.resolve(path: "sections/a.tex", intoFolder: "/abs"), .failure(.invalid("a path here starts in the project folder, not with / or ~")))
     }
 
     func testProjectTreeRowsMapToDragSourcesAndDropFolders() {
@@ -188,13 +188,13 @@ final class ProjectMoveTests: XCTestCase {
         m.project.switchDocument(to: "sections/a.tex")
 
         // Refused: the entry, unsaved edits, its own folder, a descendant, an existing name.
-        await expect(m.project.moveDocument("main.tex", intoFolder: "chapters"), .refused("cannot move main.tex: main.tex is the entry document"))
+        await expect(m.project.moveDocument("main.tex", intoFolder: "chapters"), .refused("cannot move main.tex: main.tex is the main file"))
         m.updateActiveText("A, edited.\n")
         await expect(m.project.moveDocument("sections/a.tex", intoFolder: "chapters"), .refused("cannot move sections/a.tex: sections/a.tex has unsaved edits; save them first (⌘S)"))
         m.updateActiveText("A.\n")
         await expect(m.project.moveDocument("sections/a.tex", intoFolder: "sections"), .refused("cannot move sections/a.tex: it is already in that folder"))
         await expect(m.project.moveDocument("sections/a.tex", intoFolder: "sections/a.tex/x"), .refused("cannot move sections/a.tex: cannot move a file into a folder under it"))
-        await expect(m.project.moveDocument("sections/a.tex", intoFolder: "../out"), .refused("cannot move sections/a.tex: path escapes the project root via '..'"))
+        await expect(m.project.moveDocument("sections/a.tex", intoFolder: "../out"), .refused("cannot move sections/a.tex: that is outside the project folder"))
         try FileManager.default.createDirectory(at: root.appendingPathComponent("chapters"), withIntermediateDirectories: true)
         try "taken".write(to: root.appendingPathComponent("chapters/a.tex"), atomically: true, encoding: .utf8)
         await expect(m.project.moveDocument("sections/a.tex", intoFolder: "chapters"), .refused("cannot move sections/a.tex: chapters/a.tex already exists"))
@@ -209,7 +209,7 @@ final class ProjectMoveTests: XCTestCase {
 
         let outcome = await m.project.moveDocument("sections/a.tex", intoFolder: "chapters")
         XCTAssertEqual(outcome, .moved(from: "sections/a.tex", to: "chapters/a.tex", references: 3, open: ["main.tex"], onDisk: ["notes.tex"]))
-        XCTAssertEqual(m.project.status, "moved sections/a.tex → chapters/a.tex; 3 references updated in main.tex; on disk in notes.tex. ⌘Z takes the move back.")
+        XCTAssertEqual(m.project.status, "Moved sections/a.tex to chapters/a.tex; 3 references updated in main.tex; on disk in notes.tex. ⌘Z takes the move back.")
         // The file moved and the member followed it.
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("sections/a.tex").path))
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("chapters/a.tex"), encoding: .utf8), "A.\n")
@@ -249,7 +249,7 @@ final class ProjectMoveTests: XCTestCase {
         // The entry is not movable from the sheet either.
         m.scaffold.presentMove("main.tex")
         XCTAssertNil(m.scaffold.sheet)
-        XCTAssertEqual(m.navigationNote, "Cannot move main.tex: main.tex is the entry document")
+        XCTAssertEqual(m.navigationNote, "Cannot move main.tex: main.tex is the main file")
     }
 
     /// `main.tex` (open) includes `sections/a`, and `one.tex` and `locked/two.tex`, which are not

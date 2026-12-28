@@ -25,7 +25,7 @@ extension TeXpandEditor {
     func expandFromPrompt(_ abbreviation: String) -> Bool {
         ensureFresh()
         guard let controller, let storage = textViewForPrompt.textStorage else {
-            announce("TeXpand is off (Settings › Abbreviations)")
+            announce("Abbreviations are off (Settings › Abbreviations)")
             return false
         }
         let text = storage.mutableString
@@ -46,7 +46,7 @@ extension TeXpandEditor {
     func openPrompt() {
         ensureFresh()
         guard controller != nil else {
-            announce("TeXpand is off (Settings › Abbreviations)")
+            announce("Abbreviations are off (Settings › Abbreviations)")
             NSSound.beep()
             return
         }
@@ -55,7 +55,7 @@ extension TeXpandEditor {
 
     /// Live preview for the prompt: the expansion's text, or why it fails.
     func promptPreview(_ abbreviation: String) -> (text: String, ok: Bool) {
-        guard let controller, let storage = textViewForPrompt.textStorage else { return ("TeXpand is off", false) }
+        guard let controller, let storage = textViewForPrompt.textStorage else { return ("Abbreviations are off", false) }
         guard !abbreviation.isEmpty else { return ("", true) }
         switch controller.promptExpansion(abbreviation, selection: textViewForPrompt.selectedRange(), text: storage.mutableString) {
         case .success(let c): return (c.snippet.text, true)
@@ -89,7 +89,7 @@ final class TeXpandPromptPanel: NSPanel, NSTextFieldDelegate {
         field.placeholderString = "Abbreviation (enum3, fig>img+cap, pmat3x3:I)"
         field.font = .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
         field.delegate = self
-        field.setAccessibilityLabel("TeXpand abbreviation")
+        field.setAccessibilityLabel("Abbreviation")
         preview.font = .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
         preview.textColor = .secondaryLabelColor
         preview.maximumNumberOfLines = 12

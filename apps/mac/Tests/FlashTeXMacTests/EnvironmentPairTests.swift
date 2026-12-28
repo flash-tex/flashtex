@@ -112,7 +112,7 @@ final class EnvironmentPairTests: XCTestCase {
         model.caretUTF16 = 0; model.caretLengthUTF16 = 0
         model.updateActiveText("plain")
         model.selectEnvironment()
-        XCTAssertEqual(model.navigationNote, "Caret is not inside an environment.")
+        XCTAssertEqual(model.navigationNote, "The caret is not inside an environment.")
     }
 
     func testWrapCommandPostsOnePendingEditAndCaret() throws {

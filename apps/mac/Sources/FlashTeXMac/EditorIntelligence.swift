@@ -216,7 +216,7 @@ enum EditorIntelligence {
                              diagnostics: diagnostics, range: range)
         case nil:
             guard let first = hits.first else { return nil }
-            return QuickInfo(title: first.severity == .error ? "Error" : "Warning", detail: "Diagnostic", documentation: nil,
+            return QuickInfo(title: first.severity == .error ? "Error" : "Warning", detail: "Problem", documentation: nil,
                              diagnostics: diagnostics, range: first.nsRange)
         }
     }
@@ -998,9 +998,15 @@ struct QuickInfoView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Space.s) {
-            HStack(alignment: .firstTextBaseline, spacing: DS.Space.m) {
-                Text(info.title).font(.system(.body, design: .monospaced).weight(.semibold)).lineLimit(2)
-                Text(info.detail).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+            // Side by side where both are short, else one under the other.
+            // (by length: the popover is sized before a width is known)
+            if info.title.count + info.detail.count <= 40 {
+                HStack(alignment: .firstTextBaseline, spacing: DS.Space.m) { title; detail }
+            } else {
+                VStack(alignment: .leading, spacing: DS.Space.xxs) {
+                    title.lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                    detail.fixedSize(horizontal: false, vertical: true)
+                }
             }
             if let doc = info.documentation {
                 Text(doc).font(.callout).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
@@ -1025,4 +1031,7 @@ struct QuickInfoView: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Quick info: \(info.title), \(info.detail)")
     }
+
+    private var title: Text { Text(info.title).font(.system(.body, design: .monospaced).weight(.semibold)) }
+    private var detail: some View { Text(info.detail).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary) }
 }

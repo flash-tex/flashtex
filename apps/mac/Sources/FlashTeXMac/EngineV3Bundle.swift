@@ -210,15 +210,14 @@ struct EngineV3BundleSheet: View {
         let config = model.engineV3.bundleConsentConfig
         VStack(alignment: .leading, spacing: DS.Space.l) {
             Text("Download TeX Files").font(.title2.bold())
-            Text("No TeX Live is installed on this Mac. FlashTeX can typeset with a pinned set of unmodified TeX Live files instead, downloaded once into the cache and checked against their published SHA-256 digests. Nothing is downloaded until you say so; the files then serve every document.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text("No TeX Live is installed on this Mac. FlashTeX can download the TeX Live files it needs, once, and typeset every document with them. Nothing is downloaded until you click Download.")
+                .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary).fixedSize(horizontal: false, vertical: true)
             if let config {
                 HStack(alignment: .firstTextBaseline, spacing: DS.Space.m) {
                     Image(systemName: "shippingbox").foregroundStyle(DS.Colors.textSecondary).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: DS.Space.xxs) {
                         Text("TeX Live files from \(config.sourceLabel)").font(DS.Fonts.base)
                         Text(config.url).font(DS.Fonts.monoSecondary).foregroundStyle(DS.Colors.textSecondary).lineLimit(1).truncationMode(.middle)
-                        Text("SHA-256 \(String(config.digest.prefix(16)))…").font(DS.Fonts.monoSecondary).foregroundStyle(DS.Colors.textSecondary)
                     }
                 }
                 .padding(DS.Space.m)
@@ -227,6 +226,7 @@ struct EngineV3BundleSheet: View {
                 .overlay(RoundedRectangle(cornerRadius: DS.Radius.panel).stroke(DS.Colors.componentBorder))
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("TeX Live files from \(config.sourceLabel), \(config.url)")
+                .help("The download is checked against its published SHA-256 digest, \(config.digest.prefix(16))…")
             }
             Text("Installing MacTeX instead makes the download unnecessary.")
                 .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
@@ -238,7 +238,7 @@ struct EngineV3BundleSheet: View {
                     .accessibilityIdentifier("engine-v3.bundle.not-now")
                 Button("Download") { model.engineV3.answerBundleConsent(true) }
                     .keyboardShortcut(.defaultAction)
-                    .accessibilityHint("Downloads the TeX files, then starts the engine.")
+                    .accessibilityHint("Downloads the TeX files, then compiles.")
                     .accessibilityIdentifier("engine-v3.bundle.download")
             }
         }

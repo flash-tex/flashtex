@@ -50,7 +50,8 @@ struct PreviewV3Scroll: View {
 }
 
 /// What the pane says instead of pages when there are none to show: the
-/// first compile failed, or the engine is not running. Never a blank pane.
+/// first compile failed or had nothing to typeset, or the engine is not
+/// running. Never a blank pane.
 struct PreviewBlankState: View {
     @Environment(ShellModel.self) var model
     @Environment(\.colorScheme) private var colorScheme
@@ -62,12 +63,14 @@ struct PreviewBlankState: View {
         case engineStopped(String)
         /// `place`: where its error is ("Line 12"); nil when TeX named none.
         case failed(file: String, error: String?, place: String?)
+        /// It went through, and there was nothing in it to typeset.
+        case nothingYet
     }
 
-    static func reason(phase: EngineV3Session.Phase, summary: CompileSummary) -> Reason? {
+    static func reason(phase: EngineV3Session.Phase, summary: CompileSummary, madeNoPages: Bool = false) -> Reason? {
         guard !summary.hasPages else { return nil }
         if case .failed(let why) = phase { return why == EngineV3Session.missingHostMessage ? .engineMissing : .engineStopped(why) }
-        guard summary.state == .failed else { return nil }
+        guard summary.state == .failed else { return madeNoPages && phase == .ready ? .nothingYet : nil }
         let place = summary.mainError.flatMap { error in
             error.path.map { path in
                 let file = (path as NSString).lastPathComponent == summary.mainFile ? nil : path
@@ -80,7 +83,8 @@ struct PreviewBlankState: View {
 
     var body: some View {
         // Pages on screen: nothing else is read, so nothing else redraws this.
-        if !model.chrome.hasResult, let reason = Self.reason(phase: model.engineV3.phase, summary: model.compileSummary) {
+        if !model.chrome.hasResult, model.engineV3.pageCount == 0,
+           let reason = Self.reason(phase: model.engineV3.phase, summary: model.compileSummary, madeNoPages: model.engineV3.madeNoPages) {
             message(reason)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .environment(\.colorScheme, model.darkPreview ? .dark : colorScheme) // readable on the dark preview's ground
@@ -111,7 +115,7 @@ struct PreviewBlankState: View {
             ContentUnavailableView {
                 Label("Couldn\u{2019}t typeset \(file)", systemImage: "xmark.octagon")
             } description: {
-                Text(error ?? "TeX stopped without naming a problem. Its log may say why.").textSelection(.enabled)
+                Text(error.map(EngineV3DiagPresent.plainQuotes) ?? "TeX stopped without naming a problem. Its log may say why.").textSelection(.enabled)
             } actions: {
                 if let place {
                     Button("Go to \(place)") { model.goToMainError() }.ideDefault()
@@ -119,6 +123,9 @@ struct PreviewBlankState: View {
                     Button("Open TeX Log") { model.engineV3.showTeXLog() }.ideSecondary()
                 }
             }
+        case .nothingYet:
+            ContentUnavailableView("Nothing to show yet", systemImage: "doc",
+                                   description: Text(verbatim: "The text between \\begin{document} and \\end{document} shows here."))
         }
     }
 }
@@ -814,7 +821,7 @@ final class EngineV3PagesView: NSView {
         }
         guard let src = session.source(page: i, at: pagePoint) else {
             if count == 2 { session.model?.previewFitWidth(); return }
-            session.model?.navigationNote = "Nothing here maps to the source."
+            session.model?.navigationNote = "Nothing here comes from a line of your source."
             return
         }
         guard first else { return }

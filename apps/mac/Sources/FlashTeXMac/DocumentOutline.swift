@@ -349,7 +349,7 @@ extension ShellModel {
             if case .refused(let why) = project.switchDocument(to: path, keepsKeyboard: keepsKeyboard) { navigationNote = why; return }
         }
         guard let item = item.asIn(activeText) else {
-            navigationNote = "\(item.title) moved: the outline is older than the buffer."; return
+            navigationNote = "\(item.title) moved: the outline is older than the text. Try again in a moment."; return
         }
         caretUTF16 = item.utf16.location
         caretLengthUTF16 = 0

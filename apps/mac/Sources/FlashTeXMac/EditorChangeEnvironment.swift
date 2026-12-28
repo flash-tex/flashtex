@@ -25,7 +25,7 @@ enum EditorChangeEnvironment {
 
         var message: String {
             switch self {
-            case .notInside: return "Caret is not inside an environment."
+            case .notInside: return "The caret is not inside an environment."
             case .unbalanced: return "The environment is unbalanced."
             case .verbatim: return "Cannot change an environment from inside a verbatim body."
             case .invalidName(let n): return "“\(n)” is not an environment name."
@@ -218,8 +218,8 @@ struct ChangeEnvironmentSheet: View {
 
     var body: some View {
         @Bindable var model = model
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Change environment").font(.headline)
+        VStack(alignment: .leading, spacing: DS.Space.m) {
+            Text("Change Environment").font(.title2.bold())
             TextField("Environment name", text: $model.editorNavigation.changeName)
                 .textFieldStyle(.roundedBorder).font(.body.monospaced())
                 .focused($focused)
@@ -245,8 +245,8 @@ struct ChangeEnvironmentSheet: View {
                     .disabled(model.editorNavigation.changeName.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
-        .padding(16)
-        .frame(width: 420)
+        .padding(DS.Space.xl)
+        .frame(width: DS.Layout.settingsWidth)
         .onAppear { focused = true }
         .accessibilityIdentifier(Self.identifier)
     }
