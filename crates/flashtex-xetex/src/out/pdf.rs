@@ -5319,6 +5319,7 @@ fn special_marks(
     for (at, op) in ops {
         match op {
             b"W" | b"W*" => *clip = true,
+            b"Q" => *clip = false,
             b"Do" => got.push((at, b'x')),
             b"sh" => got.push((at, b's')),
             b"gs" => got.push((at, b'm')),

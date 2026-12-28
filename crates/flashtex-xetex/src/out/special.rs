@@ -1115,9 +1115,7 @@ impl<M: Metrics> Builder<'_, M> {
     /// is seen only if NAME is `all` or the overlay `x:initoverlay` named
     /// (each compared as a prefix); an empty clip hides it otherwise.
     fn clip_overlay(&mut self, name: &[u8]) {
-        if self.cur().dev_restore() {
-            self.dpx(b" Q");
-        }
+        self.dpx_grestore();
         self.dpx_gsave();
         if !name.starts_with(&self.doc.overlay) && !name.starts_with(b"all") {
             let ops = b" 0 0 m W n";
@@ -1425,8 +1423,11 @@ impl<M: Metrics> Builder<'_, M> {
                     Some(Obj::Dict(d)) => Some(self.fixup_dict(d)),
                     _ => None,
                 };
+                let open = self.streams.len() > 1;
                 self.end_form(d);
-                self.grabbing_ended();
+                if open {
+                    self.grabbing_ended();
+                }
             }
             b"obj" | b"object" => {
                 let Some(Obj::Named(name)) = p.object() else {

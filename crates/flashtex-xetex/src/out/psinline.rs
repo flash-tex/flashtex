@@ -78,7 +78,7 @@ impl<M: Metrics> Builder<'_, M> {
 
     /// `pdf_dev_grestore`: ` Q`, dvipdfmx's own (its `RESTORE` item
     /// counted as one, the fonts reset); false with nothing saved.
-    fn dpx_grestore(&mut self) -> bool {
+    pub(super) fn dpx_grestore(&mut self) -> bool {
         let s = self.cur();
         let ok = s.dev_restore();
         if ok {

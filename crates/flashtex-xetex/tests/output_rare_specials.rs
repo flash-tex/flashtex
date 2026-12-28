@@ -31,7 +31,9 @@ fn run(tag: &str, input: &str, files: &[(&str, Vec<u8>)]) -> (Dir, Output) {
     for (name, data) in files {
         put(name, data);
     }
-    let input = format!("\\catcode`\\{{=1 \\catcode`\\}}=2\n{input}\n\\end\n");
+    let input = format!(
+        "\\catcode`\\{{=1 \\catcode`\\}}=2\n\\pdfpagewidth=612bp \\pdfpageheight=792bp\n{input}\n\\end\n"
+    );
     put("t.tex", input.as_bytes());
     let out = Command::new(env!("CARGO_BIN_EXE_flashtex-xetex"))
         .current_dir(&dir.0)
@@ -132,7 +134,7 @@ fn a_map_file_of_the_documents_own() {
     );
     assert_eq!(
         got,
-        ["q 1 0 0 1 72 720 cm 0 G 0 g BT /F0 9.9626 Tf 1 0 .2 1 0 -6.808 Tm[<0001>]TJ ET Q"]
+        ["q 1 0 0 1 72 720 cm 0 G 0 g BT /F0 9.9626 Tf 1 0 .2 1 0 -6.808 Tm[(\\000\\001)]TJ ET Q"]
     );
 }
 
@@ -151,7 +153,7 @@ fn an_images_own_dictionary_entries() {
     let count = |s: &str| pdf.windows(s.len()).filter(|w| *w == s.as_bytes()).count();
     assert_eq!(count("/Subtype /Image") + count("/Subtype/Image"), 2);
     assert_eq!(count("/Interpolate true"), 1);
-    assert_eq!(count("/Decode"), 1);
+    assert_eq!(count("/Decode ["), 1);
 }
 
 /// xdvipdfmx stops at a page the PDF file does not have: no PDF.
@@ -274,13 +276,14 @@ showpage
     let forms = dict(pdf.page_attr(page, "Resources").unwrap(), "XObject");
     let form = dict(&forms, "Fm0");
     let form = String::from_utf8(pdf.decode_stream(&form).unwrap()).unwrap();
-    // TeX Live's: `1 0 .2 1 13.5 33 Tm[(\000\001)]TJ`, and in the space
-    // `0 1 -1 0 40 10 cm`, red, `1 0 .2 1 0 0 Tm ... [(\001)]TJ`
+    // TeX Live's: at 9.9626, `1 0 .2 1 13.5 33 Tm[(\000\001)]TJ`, and in the
+    // space `0 1 -1 0 40 10 cm`, red, at 4.9813, `1 0 .2 1 0 0 Tm`; the size
+    // is in the matrix here
     let words: Vec<&str> = form.split_whitespace().collect();
     let at = |p: &[&str]| words.windows(p.len()).position(|w| w == p);
-    let label = at(&["1", "0", "0.2", "1", "13.5", "33"]);
+    let label = at(&["9.96264", "0", "1.992528", "9.96264", "13.49999", "33"]);
     let red = at(&["1", "0", "0", "rg"]);
-    let turned = at(&["0", "1", "-1", "0.2", "40", "10"]);
+    let turned = at(&["0", "4.981305", "-4.981305", "0.996261", "39.99999", "10"]);
     assert!(label.is_some() && label < red && red < turned, "{form}");
 }
 
