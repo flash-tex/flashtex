@@ -1439,7 +1439,7 @@ impl Fonts {
                 tfm: Some(tfm),
                 ..self.load_tfm(&t)
             },
-            Err(e) => self.missing(&name, format!("TFM font {name}: {e}")),
+            Err(e) => self.stops(&name, format!("TFM font {name}: {e}"), e),
         };
         self.located[id] = Loaded {
             def: FontDef::Tfm(t),
@@ -1833,11 +1833,15 @@ impl Fonts {
     /// output...") when a page first selects it. Under FlashTeX's confined
     /// reads (its own mode) the font is only noted and the PDF is made.
     fn no_physical(&mut self, tfm: &str, problem: String) -> Loaded {
+        let stop = "Cannot proceed without .vf or \"physical\" font for PDF output...";
+        self.stops(tfm, problem, stop.into())
+    }
+
+    /// A font xdvipdfmx stops at with `stop`.
+    fn stops(&mut self, tfm: &str, problem: String, stop: String) -> Loaded {
         let mut l = self.missing(tfm, problem);
         if !flashtex_engine::system::reads_are_confined() {
-            l.locate = Locate::Fatal(
-                "Cannot proceed without .vf or \"physical\" font for PDF output...".into(),
-            );
+            l.locate = Locate::Fatal(stop);
         }
         l
     }
