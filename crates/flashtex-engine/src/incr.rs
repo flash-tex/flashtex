@@ -8675,10 +8675,6 @@ impl Session {
         }
         system::record_reads_into(None);
         let b = self.before_pass.take().unwrap();
-        // (a lazy reattach leaves it as the abandoned run had it: after one
-        // TeX gave up on, the old run's `.aux` was not taken as read, and
-        // every key restarted at the document's start)
-        g.history = b.history;
         self.journal = b.journal;
         self.defpatch = b.defpatch;
         self.cursor = b.cursor;
@@ -14274,11 +14270,14 @@ impl Session {
         Ok(())
     }
 
-    /// Whether TeX gave up on the run that just ended.
+    /// Whether TeX gave up on the run that just ended, and not on the one
+    /// before it: that one is no better to go back to, and its `.aux`, cut
+    /// short, is read from the document's start (`\include\end{frame}` on the
+    /// way to `\includegraphics`: that run could not be undone).
     fn gave_up(&self) -> bool {
-        self.g
-            .as_ref()
-            .is_some_and(|g| g.history == FATAL_ERROR_STOP)
+        let fatal = |h: i32| h == FATAL_ERROR_STOP;
+        self.g.as_ref().is_some_and(|g| fatal(g.history))
+            && self.before_pass.as_ref().is_some_and(|b| !fatal(b.history))
     }
 
     /// Whether the run that just ended is to be made again (`mem_rerun`) and
