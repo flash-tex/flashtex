@@ -75,7 +75,7 @@ pub fn hold(paths: &[&Path]) {
 }
 
 /// The cache's name for `p`: its document's hash, if it is `HASH.s0`,
-/// `HASH.s1`, `HASH.sigs`, `HASH.s1p` or `HASH.s1q` (the kept pages,
+/// `HASH.s1`, `HASH.sigs`, `HASH.outs` (`host::outs`), `HASH.s1p` or `HASH.s1q` (the kept pages,
 /// `host::pages`), `HASH.s1rNNNNNN` (a ladder's rung, `s1::rung_path`) or
 /// `HASH.s1mXXXXXXXXXXXXXXXX` (a font map table, `s1::map_path`).
 fn entry_of(p: &Path) -> Option<String> {
@@ -89,7 +89,7 @@ fn entry_of(p: &Path) -> Option<String> {
         n.len() == 16 && n.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     });
     // (and the pages kept with the ladder, `host::pages`)
-    let ok = (matches!(ext, "s0" | "s1" | "sigs" | "s1p" | "s1q") || rung || map)
+    let ok = (matches!(ext, "s0" | "s1" | "sigs" | "outs" | "s1p" | "s1q") || rung || map)
         && stem.len() == 32
         && stem.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     ok.then(|| stem.to_string())

@@ -56,7 +56,7 @@ pub fn finish(tx: &mpsc::Sender<Req>) -> &'static str {
     }
 }
 
-pub use lock::opened;
+pub use lock::{alone, opened};
 
 #[cfg(unix)]
 mod lock {
@@ -136,6 +136,15 @@ mod lock {
             .is_some_and(|(f, at)| byte(f, libc::F_SETLK, libc::F_WRLCK as _, *at).0)
     }
 
+    /// Whether no other host has the document open (nothing is locked).
+    pub fn alone() -> bool {
+        let open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+        open.as_ref().is_none_or(|(f, at)| {
+            let (ok, l) = byte(f, libc::F_GETLK, libc::F_WRLCK as _, *at);
+            ok && l.l_type == libc::F_UNLCK as libc::c_short
+        })
+    }
+
     /// Nobody reads this process's output any more, and a write to a closed
     /// pipe panics (`eprintln!`): both go to `/dev/null`. `SIGTERM` waits
     /// while files are put back (`STOP` at most).
@@ -163,6 +172,9 @@ mod lock {
     pub fn opened(_: &std::path::Path) {}
     pub fn claim() -> bool {
         false
+    }
+    pub fn alone() -> bool {
+        true
     }
     pub fn quiet() {}
     pub fn end_on_sigterm() {}

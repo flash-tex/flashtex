@@ -1797,20 +1797,11 @@ impl Engine {
                 .set_user_edit(cause.is_none() && has_edits(&req));
             // (the last edit is where the user types)
             let last = req.get("edits").and_then(Json::as_array);
-            let last = last.and_then(|a| a.last()).and_then(|e| {
-                let at = u64::try_from(e.int_field("offset")?).ok()?;
-                Some((e.str_field("path")?.to_string(), at))
-            });
-            // (a whole buffer names no place: where the server found it to be)
-            let typed = conn.typed.lock().unwrap_or_else(|p| p.into_inner()).clone();
-            let place = match (&last, typed) {
-                (None, Some(incr::Place::Caret { path, offset })) if has_edits(&req) => {
-                    Some((path, offset))
-                }
-                _ => last,
-            };
             doc.session
-                .set_focus(place.as_ref().map(|(p, at)| (p.as_str(), *at)));
+                .set_focus(last.and_then(|a| a.last()).and_then(|e| {
+                    let at = u64::try_from(e.int_field("offset")?).ok()?;
+                    Some((e.str_field("path")?, at))
+                }));
             let live = self.live.clone();
             doc.session
                 .set_on_provisional(Some(std::rc::Rc::new(move |waits: Option<usize>| {
@@ -2670,6 +2661,13 @@ impl Engine {
             waiting() || cut.is_some_and(|(s, l)| s == nth && n + 1 >= l)
         };
         let done = (!s0 || self.save_s0(&waiting)) && (!s1 || self.save_s1(&waiting));
+        let kept = self.doc.as_ref().filter(|_| done).and_then(|d| {
+            let (key, files) = d.session.rewritten()?;
+            Some(super::outs::keep(&self.s0_path(&d.job)?, key, &files))
+        });
+        if let Some(Err(e)) = kept {
+            eprintln!("flashtex-host: keeping the files a run rewrites: {e}");
+        }
         let (n, last, longest) = looks.get();
         server::say(&format!(
             "flashtex-host: {}",
@@ -2874,6 +2872,15 @@ impl Engine {
         };
         let mut kept = std::mem::take(&mut doc.ladder);
         let touched = doc.session.take_touched_from();
+        // (nor does a rung, or S₁, stored before an edit in a file it had
+        // read: `incr::Session::read_since_s0`)
+        let files = doc.session.take_touched_files();
+        if let Some(l) = &doc.s1_last {
+            let id = doc.session.page_checkpoint(l.page);
+            if id.is_none_or(|id| doc.session.read_since_s0(id, &files)) {
+                doc.s1_last = None;
+            }
+        }
         let same_s0 = s0_data.is_some() && doc.s1_last_s0 == s0_data;
         // (a rung's state is the run's page checkpoint at its page now,
         // whatever its id: a reopen's fills take those afresh, `incr::
@@ -2885,7 +2892,7 @@ impl Engine {
                 && same_s0
                 && *k <= total
                 && *k <= touched
-                && now.is_some()
+                && now.is_some_and(|id| !doc.session.read_since_s0(id, &files))
                 && map_there(*m)
                 && super::s1::rung_path(&p1, *k).is_file();
             if !holds {

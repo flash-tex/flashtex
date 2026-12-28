@@ -57,6 +57,7 @@ pub fn format_for(name: &str) -> Format {
     match ext {
         "tfm" => Format::Tfm,
         "pfb" | "pfa" => Format::Type1,
+        "afm" => Format::Afm,
         "enc" => Format::Enc,
         "map" => Format::Map,
         "vf" => Format::Vf,
