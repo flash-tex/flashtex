@@ -6595,6 +6595,8 @@ struct Before {
     s1_open: Option<CheckpointId>,
     /// `Session::owed` as the pass found it.
     owed: Option<std::rc::Rc<crate::revalidate::Probe>>,
+    /// How the old run ended (`FATAL_ERROR_STOP`).
+    history: i32,
 }
 
 impl Session {
@@ -8673,6 +8675,10 @@ impl Session {
         }
         system::record_reads_into(None);
         let b = self.before_pass.take().unwrap();
+        // (a lazy reattach leaves it as the abandoned run had it: after one
+        // TeX gave up on, the old run's `.aux` was not taken as read, and
+        // every key restarted at the document's start)
+        g.history = b.history;
         self.journal = b.journal;
         self.defpatch = b.defpatch;
         self.cursor = b.cursor;
@@ -10013,14 +10019,16 @@ impl Session {
             .g
             .as_mut()
             .map(|g| {
+                let history = g.history;
                 let l = g.layer();
                 (
                     l.aux_done,
                     l.aux_close_rs,
                     (l.aux_point, l.aux_path.clone(), l.aux_at_arm, l.aux_moved),
+                    history,
                 )
             })
-            .map(|(aux_done, aux_close_rs, aux_point)| Before {
+            .map(|(aux_done, aux_close_rs, aux_point, history)| Before {
                 s0_retaken: false,
                 journal: self.journal.clone(),
                 defpatch: self.defpatch.clone(),
@@ -10030,6 +10038,7 @@ impl Session {
                 aux_point,
                 s1_open: self.s1_open,
                 owed: self.owed.clone(),
+                history,
             });
     }
 
