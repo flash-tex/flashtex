@@ -1651,6 +1651,9 @@ names the kind of problem, never its instance.
     first run are not reported.
   - `tex/missing-character`: "Missing character: There is no X in font Y!", shown
     on the terminal when `\tracinglostchars` > 1.
+- **A third, 2026-12-28:** `tex/group-never-closed`, "This { is never closed.", a
+  warning on a `{` of the project still open as TeX ends. TeX itself only lists it
+  ("### simple group (level 1) entered at line 13 ({)").
 - **Five codes replace slugs** the rule above used to produce:
 
   | Before | Now |
