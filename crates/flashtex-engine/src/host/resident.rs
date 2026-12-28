@@ -3400,14 +3400,9 @@ fn follow_up(req: Json) -> Json {
     }
 }
 
-/// A compile stopped for good (`fatal`) inside a file a tool made, an index
-/// say (`\index{x@\input nofile }`): that file is removed, and true returned
-/// for the document to be compiled again without it. The client's own
-/// compile read what a tool made of an earlier text, and the tools run again
-/// after the new one, as from scratch: before, a corrected entry never got
-/// to makeindex, and the document had no PDF until its output folder was
-/// deleted. When it was the tools' follow-up (`made_now`), the document is
-/// left without the file, and the client told.
+/// [`external::Snapshot::drop_a_bad_file`] for the compile that just ended,
+/// the tools' follow-up (`made_now`) or the client's own: whether to compile
+/// the document again.
 fn drop_a_bad_tool_file(
     doc: &mut Doc,
     cfg: &external::Config,
@@ -3429,37 +3424,15 @@ fn drop_a_bad_tool_file(
         &doc.session.notes(),
         &doc.session.terminal(),
     );
-    let Some(file) = diags.into_iter().find(|d| d.fatal).and_then(|d| d.file) else {
-        return false;
-    };
     let snap = external::snapshot(
         &doc.job.root,
         &doc.job.out_dir,
         &doc.job.jobname,
         doc.session.journal(),
     );
-    let Some((tool, source, made)) = snap.remove_made(Path::new(&file)) else {
-        return false;
-    };
-    doc.tools.without = made_now;
-    if made_now && conn.minor >= 2 {
-        let kv = [
-            ("id", Json::Int(id)),
-            ("event", js("skip")),
-            ("tool", js(tool)),
-            ("file", js(source)),
-            (
-                "reason",
-                js(format!("left out: LaTeX stopped in {made}, which it made")),
-            ),
-        ];
-        server::send_json(
-            &conn.out,
-            kind::TOOL,
-            &Json::Obj(kv.map(|(k, v)| (k.to_string(), v)).into()),
-        );
-    }
-    true
+    let dropped = snap.drop_a_bad_file(diags, made_now, conn, id);
+    doc.tools.without = dropped && made_now;
+    dropped
 }
 
 /// The client's compile and its follow-ups are over, as far as external

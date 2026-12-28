@@ -2419,6 +2419,19 @@ fn a_bad_index_costs_the_index_alone() {
     let why = skips.last().unwrap().str_field("reason").unwrap();
     assert_eq!(why, "left out: LaTeX stopped in main.ind, which it made");
 
+    // a build in one request makes the same PDF, and says so too
+    let e = scratch("badindex-export");
+    std::fs::write(e.join("main.tex"), &doc).unwrap();
+    let (done, cy) = settled_export(&mut c, req(3, &e, "auto"));
+    assert_eq!(done.str_field("status"), Some("ok"), "{done:?}");
+    assert!(cy
+        .events("skip")
+        .iter()
+        .any(|t| t.str_field("reason") == Some(why)));
+    let settled = std::fs::read(e.join("out/main.pdf")).unwrap();
+    assert!(no_id(&settled) == no_id(&two_step_pdf(&mut c, &e)));
+    let _ = std::fs::remove_dir_all(&e);
+
     // the bad index of an earlier session, and the entry corrected
     std::fs::copy(d.join("out/main.idx"), d.join("out/by-hand.idx")).unwrap();
     let by_hand = || {
@@ -2430,7 +2443,7 @@ fn a_bad_index_costs_the_index_alone() {
         out("by-hand.ind")
     };
     std::fs::write(d.join("out/main.ind"), by_hand()).unwrap();
-    let mut r = req(2, &d, "auto");
+    let mut r = req(950, &d, "auto");
     r.edits = vec![Edit {
         path: "main.tex".into(),
         offset: doc.find(bad).unwrap() as u64,

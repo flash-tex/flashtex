@@ -80,6 +80,7 @@
 use super::server::{self, Conn};
 use crate::persist::hash128;
 use crate::system::ReadLog;
+use flashtex_display_list::diag::Diag;
 use flashtex_display_list::json::{obj, s as js, Json};
 use flashtex_display_list::kind;
 use std::collections::HashMap;
@@ -449,10 +450,46 @@ impl Snapshot {
         self.rules.is_empty()
     }
 
-    /// Remove `file` if a rule makes it (`main.ind`), and say which tool,
-    /// from what source, and its name. Never where the output directory is
-    /// the project's own or holds it: the file may be the author's.
-    pub(crate) fn remove_made(&self, file: &Path) -> Option<(&'static str, String, String)> {
+    /// A compile stopped for good (`diags`, its errors) inside a file a tool
+    /// made, an index say (`\index{x@\input nofile }`): that file is
+    /// removed, and true returned for the document to be compiled again
+    /// without it. If the tools made it of an earlier text, they run again
+    /// after that compile, as from scratch: before, a corrected entry never
+    /// got to makeindex, and the document had no PDF until its output folder
+    /// was deleted. If they made it just now (`made_now`), the caller leaves
+    /// the document without it, and the client is told. Never where the
+    /// output directory is the project's own or holds it: the file may be
+    /// the author's.
+    pub(crate) fn drop_a_bad_file(
+        &self,
+        diags: impl IntoIterator<Item = Diag>,
+        made_now: bool,
+        conn: &Conn,
+        id: i64,
+    ) -> bool {
+        let stop = diags.into_iter().find(|d| d.fatal).and_then(|d| d.file);
+        let Some((rule, made)) = stop.and_then(|f| self.remove_made(Path::new(&f))) else {
+            return false;
+        };
+        if made_now && conn.minor >= 2 {
+            let kv = [
+                ("id", Json::Int(id)),
+                ("event", js("skip")),
+                ("tool", js(rule.key.tool.name())),
+                ("file", js(rule.key.source())),
+                (
+                    "reason",
+                    js(format!("left out: LaTeX stopped in {made}, which it made")),
+                ),
+            ];
+            server::send_json(&conn.out, kind::TOOL, &obj(kv));
+        }
+        true
+    }
+
+    /// Remove `file` if a rule makes it (`main.ind`): the rule, and the
+    /// file's name.
+    fn remove_made(&self, file: &Path) -> Option<(&Rule, &str)> {
         let (root, out) = (
             self.root.canonicalize().ok()?,
             self.out.canonicalize().ok()?,
@@ -461,12 +498,12 @@ impl Snapshot {
             return None;
         }
         let file = file.canonicalize().ok()?;
-        let (rule, made) = self.rules.iter().find_map(|r| {
+        let found = self.rules.iter().find_map(|r| {
             let m = r.made.iter().find(|m| out.join(m) == file)?;
-            Some((r, m))
+            Some((r, m.as_str()))
         })?;
         std::fs::remove_file(&file).ok()?;
-        Some((rule.key.tool.name(), rule.key.source(), made.clone()))
+        Some(found)
     }
 
     /// Every file the snapshot read and hashes for its rules' state, as
