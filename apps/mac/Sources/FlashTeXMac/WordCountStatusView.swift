@@ -88,15 +88,15 @@ struct WordCountPopover: View {
         VStack(alignment: .leading, spacing: DS.Space.m) {
             Text("Document Statistics").font(.headline)
             if let total = model.wordCount.total {
-                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 2) {
-                    statRow("Words", "\(total.totalWords)")
-                    statRow("  body", "\(total.bodyWords)")
-                    if total.tableWords > 0 { statRow("  tables", "\(total.tableWords)") }
-                    statRow("  headers", "\(total.headerWords)")
-                    statRow("  captions", "\(total.captionWords)")
-                    if total.footnoteWords > 0 { statRow("  footnotes", "\(total.footnoteWords)") }
-                    statRow("Inline math", "\(total.inlineMath)")
-                    statRow("Display math", "\(total.displayMath)")
+                Grid(alignment: .leading, horizontalSpacing: DS.Space.m, verticalSpacing: DS.Space.xxs) {
+                    statRow("Words", total.totalWords)
+                    partRow("Body", total.bodyWords)
+                    if total.tableWords > 0 { partRow("Tables", total.tableWords) }
+                    partRow("Headers", total.headerWords)
+                    partRow("Captions", total.captionWords)
+                    if total.footnoteWords > 0 { partRow("Footnotes", total.footnoteWords) }
+                    statRow("Inline math", total.inlineMath)
+                    statRow("Display math", total.displayMath)
                 }
                 .font(DS.Fonts.secondary)
                 if model.wordCount.sections.isEmpty {
@@ -123,12 +123,20 @@ struct WordCountPopover: View {
         .accessibilityLabel("Document statistics")
     }
 
-    @ViewBuilder
-    private func statRow(_ label: String, _ value: String) -> some View {
+    private func statRow(_ label: String, _ value: Int) -> some View {
         GridRow {
-            Text(label).foregroundStyle(label.hasPrefix("  ") ? Color.secondary : Color.primary)
-            Text(value).monospacedDigit().gridColumnAlignment(.trailing)
+            Text(label).foregroundStyle(DS.Colors.textPrimary).frame(maxWidth: .infinity, alignment: .leading)
+            Text(value.formatted()).monospacedDigit().gridColumnAlignment(.trailing)
         }
+    }
+
+    /// Words of one kind, under the words they are part of.
+    private func partRow(_ label: String, _ value: Int) -> some View {
+        GridRow {
+            Text(label).padding(.leading, DS.Space.m)
+            Text(value.formatted()).monospacedDigit()
+        }
+        .foregroundStyle(DS.Colors.textSecondary)
     }
 
     @ViewBuilder
@@ -145,7 +153,7 @@ struct WordCountPopover: View {
                     .lineLimit(1)
                     .padding(.leading, CGFloat(max(0, section.level)) * DS.Space.m)
                 Spacer(minLength: 8)
-                Text("\(section.counts.totalWords)").monospacedDigit().foregroundStyle(.secondary)
+                Text(section.counts.totalWords.formatted()).monospacedDigit().foregroundStyle(DS.Colors.textSecondary)
             }
             .font(DS.Fonts.secondary)
             .contentShape(Rectangle())

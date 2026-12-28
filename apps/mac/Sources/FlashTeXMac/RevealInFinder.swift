@@ -1,8 +1,8 @@
 import AppKit
 import Foundation
 
-/// "Reveal in Finder" (sidebar row context menu, #691), File > Show in Finder
-/// (⌘⌥R, the active document) and "Reveal Project in Finder" (the tree's
+/// "Show in Finder" (sidebar row context menu, #691), File > Show in Finder
+/// (⌘⌥R, the active document) and "Show Project in Finder" (the tree's
 /// empty space, #870). Resolves a project-relative path to its on-disk URL
 /// through the same rooted symlink/escape protections
 /// `ProjectDocuments.rootedFile` applies to every other read, so the action

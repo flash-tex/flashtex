@@ -65,10 +65,9 @@ enum EditorDiagnostics {
         /// The diagnostic's `code` (`unsupported_feature`, `unknown_command`, …),
         /// carried so the editor classifies a gap exactly as the panel does.
         let code: String?
-        /// A FlashTeX gap by the panel's rule (`EditorDiagnostics.isGap(code:message:)`).
+        /// A FlashTeX gap by the panel's rule (`EditorDiagnostics.isGap(code:)`).
         /// Classified once, here: the underlines, the gutter and the error lens
-        /// each ask for every mark at every key, and the rule searches the
-        /// message's text (3,000 marks: most of a key's main-thread time).
+        /// each ask for every mark at every key.
         let isGap: Bool
 
         init(identity: Identity, nsRange: NSRange, severity: RuntimeV1.Severity, message: String, recovery: String?,
@@ -77,7 +76,7 @@ enum EditorDiagnostics {
             self.identity = identity; self.nsRange = nsRange; self.severity = severity; self.message = message
             self.recovery = recovery; self.resultStatus = resultStatus; self.explanation = explanation
             self.carried = carried; self.hasFix = hasFix; self.code = code
-            isGap = EditorDiagnostics.isGap(code: code, message: message)
+            isGap = EditorDiagnostics.isGap(code: code)
         }
 
         var id: String { identity.key }
@@ -168,56 +167,29 @@ enum EditorDiagnostics {
         }
     }
 
-    // MARK: gap category (coordination/daniel-mac-ui-redesign.md §6.4, heuristic route)
+    // MARK: gap category (coordination/daniel-mac-ui-redesign.md §6.4)
 
     /// Whether a diagnostic says "FlashTeX does not do this yet" rather than
-    /// "the source is wrong": the compiler's not-implemented / not-supported
-    /// messages (`packages … are recognised but not implemented`, `\x is not
-    /// supported by this compiler version`, `\x is not supported in math mode`,
-    /// `environment 'x' is not implemented`, `\includegraphics is unsupported`).
-    /// Gaps are listed and marked, but counted apart from errors and warnings
-    /// so an all-gap document such as HW1 reads "0 errors, 30 not supported"
-    /// instead of "24 errors". When `code` is present, `unsupported_feature` is
-    /// a gap and the other issue-#76 codes are not; unknown codes and a missing
-    /// `code` fall back to the message phrases (the compiler's own wording).
-    static func isGap(_ message: String) -> Bool {
-        // A byte search (the phrases are ASCII): Foundation's `contains` here
-        // was most of counting a long book's thousands of rows, which the
-        // panel, the status bar and VoiceOver each do at every reply.
-        var m = message
-        return m.withUTF8 { b in gapPhraseBytes.contains { Self.contains(b, $0) } }
-    }
-    private static let gapPhraseBytes: [[UInt8]] = gapPhrases.map { Array($0.utf8) }
+    /// "the source is wrong". Gaps are listed and marked, but counted apart
+    /// from errors and warnings. Only FlashTeX says it, with the code
+    /// `unsupported_feature`. A message's words never decide: TeX's and a
+    /// package's own errors say "unsupported" too (pgfplots' "sample dim=3 is
+    /// unsupported"), and those are errors like any other.
+    static func isGap(_ diagnostic: RuntimeV1.Diagnostic) -> Bool { isGap(code: diagnostic.code) }
+    /// The one rule for the panel and the editor's marks (`Mark.isGap`).
+    static func isGap(code: String?) -> Bool { code == "unsupported_feature" }
+
     /// Whether `s` holds the bytes of `needle` (a byte search; for ASCII phrases).
+    /// libc's `memmem`: the same answer as a byte loop, and as fast in a
+    /// debug build as in a release one (thousands of rows per reply).
     static func bytesContain(_ s: String, _ needle: String) -> Bool {
         var m = s
         let n = Array(needle.utf8)
-        return m.withUTF8 { contains($0, n) }
-    }
-    /// libc's `memmem`: the same answer as a byte loop, and as fast in a
-    /// debug build as in a release one (3,000 rows × 5 phrases per reply).
-    private static func contains(_ b: UnsafeBufferPointer<UInt8>, _ needle: [UInt8]) -> Bool {
-        let n = needle.count
-        guard n > 0, b.count >= n, let base = b.baseAddress else { return n == 0 }
-        return needle.withUnsafeBufferPointer { memmem(base, b.count, $0.baseAddress, n) != nil }
-    }
-    static func isGap(_ diagnostic: RuntimeV1.Diagnostic) -> Bool {
-        isGap(code: diagnostic.code, message: diagnostic.message)
-    }
-    /// The one rule for the panel and the editor's marks (`Mark.isGap`).
-    static func isGap(code: String?, message: String) -> Bool {
-        if let code, !code.isEmpty {
-            switch code {
-            case "unsupported_feature": return true
-            case "unknown_command", "syntax_error", "export_limitation", "fidelity_note", "recovered_input":
-                return false
-            default: return isGap(message)
-            }
+        return m.withUTF8 { b in
+            guard !n.isEmpty, b.count >= n.count, let base = b.baseAddress else { return n.isEmpty }
+            return n.withUnsafeBufferPointer { memmem(base, b.count, $0.baseAddress, n.count) != nil }
         }
-        return isGap(message)
     }
-    private static let gapPhrases = ["not implemented", "not supported by this compiler version",
-                                     "not supported in math mode", "not supported in the document preamble", "is unsupported"]
 
     /// Errors and warnings that are not gaps, and the gaps, of `diagnostics`.
     static func counts(_ diagnostics: [RuntimeV1.Diagnostic]) -> (errors: Int, warnings: Int, gaps: Int) {
@@ -1209,7 +1181,7 @@ extension EditorDiagnostics {
     }
 
     /// The severity word the popover speaks: a FlashTeX gap is
-    /// "Not supported" by the panel's rule (`isGap(code:message:)`), never
+    /// "Not supported" by the panel's rule (`isGap(code:)`), never
     /// a bare warning; otherwise "Error"/"Warning" as `spokenDescription`.
     static func popoverSeverityWord(for mark: Mark) -> String {
         if mark.isGap { return "Not supported" }

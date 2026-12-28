@@ -21,7 +21,7 @@ struct TemplateChoice: View {
                     .background(chosen ? DS.Colors.selectionFocused : .clear, in: RoundedRectangle(cornerRadius: DS.Radius.control))
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(PressableStyle(cornerRadius: DS.Radius.control))
+                .buttonStyle(PressableStyle(cornerRadius: DS.Radius.control, focusRing: chosen))
                 .focusable(false)
                 .accessibilityLabel(choice.accessibilityLabel)
                 .accessibilityAddTraits(chosen ? .isSelected : [])

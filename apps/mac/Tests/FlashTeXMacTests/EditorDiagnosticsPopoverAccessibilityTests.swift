@@ -26,7 +26,7 @@ final class EditorDiagnosticsPopoverAccessibilityTests: XCTestCase {
                 .init(severity: .error, message: "Undefined control sequence \\foo",
                       source: .init(path: "main.tex", startByte: 9, endByte: 13), recovery: "ignored"),
                 .init(severity: .warning, message: "\\bar is not implemented",
-                      source: .init(path: "main.tex", startByte: 22, endByte: 26), recovery: nil),
+                      source: .init(path: "main.tex", startByte: 22, endByte: 26), recovery: nil, code: "unsupported_feature"),
                 .init(severity: .warning, message: "Overfull line", source: nil, recovery: nil),
             ],
             pdfPath: nil)
