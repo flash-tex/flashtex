@@ -2700,7 +2700,12 @@ impl<'a> Writer<'a> {
         };
         let ps_name = cff_name.as_deref().unwrap_or(ps_name);
         // a subset's name has its tag (PDF 32000-1 §9.6.4); a whole font's not
-        let name = if ps_name.is_empty() { "Font" } else { ps_name };
+        let mut name = Vec::new();
+        super::pdfobj::write_name(ps_name.as_bytes(), &mut name);
+        let name = match std::str::from_utf8(&name[1..]) {
+            Ok(n) if !n.is_empty() => n,
+            _ => "Font",
+        };
         let base = match &file {
             Some((_, true)) => format!("{}+{name}", subset_tag(ps_name, used)),
             _ => name.to_string(),

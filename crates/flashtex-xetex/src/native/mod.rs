@@ -32,7 +32,7 @@ use crate::fontlibs::hb;
 use crate::generated::consts::otgr_font_flag;
 use crate::generated::Globals;
 use crate::state::{GlyphInfo, Object};
-use font_inst::{d2fix, fix2d, FontInst, FtLibrary, GlyphBBox};
+use font_inst::{d2fix, fix2d, is_type1_name, FontInst, FtLibrary, GlyphBBox};
 use layout::LayoutEngine;
 use std::ffi::CString;
 use std::sync::Arc;
@@ -251,10 +251,18 @@ impl Globals {
         // the read journal's entry (a resident engine's S0 is keyed by it;
         // a font found by name was found without the resolver)
         flashtex_engine::system::note_file(&String::from_utf8_lossy(path));
-        // A Type 1 font's AFM file is not attached: the pdfTeX engine's
-        // resolver has no `afm` format, and S1's corpus has no Type 1
-        // native fonts (their kerns come from the AFM in XeTeX).
+        use flashtex_engine::resolver::Format;
         let size = fix2d(point_size) as f32;
+        // A Type 1 font's kerns come from its AFM file, looked up (and noted
+        // for the run) every time: such a face is not shared between runs.
+        if is_type1_name(path) {
+            let mut afm = |name: &str| {
+                let found = flashtex_engine::system::find_file(name, Format::Afm)?;
+                flashtex_engine::system::note_file(&found);
+                Some(found)
+            };
+            return FontInst::new(&lib, path, index, size, &mut afm);
+        }
         // a resident engine's runs share the faces (`cache`)
         let loads = self.host.resident.as_ref().and_then(|r| r.loads.clone());
         match loads {
@@ -538,9 +546,10 @@ impl Globals {
     }
 
     /// texmfmp.c's `printcstring`: bytes, one `print_char` each.
+    /// `printcstring`.
     pub(crate) fn print_bytes(&mut self, s: &[u8]) {
         for &b in s {
-            self.print_char(b as i32);
+            self.print_c_char(b);
         }
     }
 
@@ -564,7 +573,9 @@ impl Globals {
                 .unwrap_or_default(),
             _ => vec![],
         };
-        self.print_bytes(&bytes);
+        for b in bytes {
+            self.print_char(b as i32);
+        }
     }
 
     /// `loadOTfont`: parse the feature string, make the layout engine.

@@ -50,6 +50,7 @@ pub mod psinline;
 pub mod pst;
 pub mod special;
 pub mod t1char;
+pub mod t1native;
 pub mod tounicode;
 pub mod tpic;
 pub mod ttsimple;
