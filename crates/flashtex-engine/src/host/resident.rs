@@ -1005,6 +1005,10 @@ struct DocTools {
     /// (`incr::Report::deferred`), and that compile (connection, request,
     /// id): a follow-up compile is owed even if the tools change nothing.
     deferred: Option<(Arc<Conn>, Json, i64)>,
+    /// The follow-up compile about to run is of the document without a
+    /// tool's file TeX stopped in (`drop_a_bad_tool_file`): no tool runs
+    /// after it, which would make the same file again.
+    without: bool,
 }
 
 /// For the tests of an idle save cut off (`Engine::save_idle`):
@@ -1869,7 +1873,11 @@ impl Engine {
                 .str_field("external_tools")
                 .and_then(Policy::parse)
                 .unwrap_or(self.cfg.tools.default);
-            let rounds_left = cause.is_none() || doc.tools.rounds < external::MAX_ROUNDS;
+            if cause.is_none() {
+                doc.tools.without = false;
+            }
+            let rounds_left =
+                !doc.tools.without && (cause.is_none() || doc.tools.rounds < external::MAX_ROUNDS);
             doc.tools.deferred = None;
             if policy == Policy::Auto && rounds_left {
                 let (root, out_dir, jobname) = (
@@ -2586,6 +2594,10 @@ impl Engine {
             if cause.is_none() {
                 doc.tools.rounds = 0;
             }
+            if drop_a_bad_tool_file(doc, &self.cfg.tools, &conn, &req, id, cause.is_some()) {
+                doc.tools.rounds += 1;
+                return self.compile(conn, follow_up(req), Instant::now(), Some("tools"));
+            }
             settle(doc, &conn, id, false);
             return;
         }
@@ -3223,6 +3235,10 @@ impl Engine {
             // the client's compile: a new cycle
             doc.tools.rounds = 0;
         }
+        if std::mem::take(&mut doc.tools.without) {
+            settle(doc, &conn, id, false);
+            return;
+        }
         if doc.tools.running {
             doc.tools.pending = Some((conn, req, id));
             return;
@@ -3401,6 +3417,41 @@ fn follow_up(req: Json) -> Json {
         ),
         other => other,
     }
+}
+
+/// [`external::Snapshot::drop_a_bad_file`] for the compile that just ended,
+/// the tools' follow-up (`made_now`) or the client's own: whether to compile
+/// the document again.
+fn drop_a_bad_tool_file(
+    doc: &mut Doc,
+    cfg: &external::Config,
+    conn: &Conn,
+    req: &Json,
+    id: i64,
+    made_now: bool,
+) -> bool {
+    let policy = req
+        .str_field("external_tools")
+        .and_then(Policy::parse)
+        .unwrap_or(cfg.default);
+    if policy != Policy::Auto || std::mem::take(&mut doc.tools.without) {
+        return false;
+    }
+    let (diags, _) = super::diag::build(
+        &doc.job.root,
+        id,
+        &doc.session.notes(),
+        &doc.session.terminal(),
+    );
+    let snap = external::snapshot(
+        &doc.job.root,
+        &doc.job.out_dir,
+        &doc.job.jobname,
+        doc.session.journal(),
+    );
+    let dropped = snap.drop_a_bad_file(diags, made_now, conn, id);
+    doc.tools.without = dropped && made_now;
+    dropped
 }
 
 /// The client's compile and its follow-ups are over, as far as external
