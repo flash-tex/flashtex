@@ -169,8 +169,7 @@ says a key is waiting, at the next command.
   pages have come out unchanged (`PROTECT_PAGES`). So every key's own page reaches the screen, however
   fast the next one comes. A cancel stops it at any time.
 - **It may finish joining the last run** if it started 3 pages or more before the edit: up to 4 more
-  pages (`SETTLE_PAGES`), or one more if that one is a stored page, for as long again as the way
-  there took, at least 30 ms.
+  pages (`SETTLE_PAGES`), for as long again as the way there took, at least 30 ms.
 - **A jump nobody can stop waits** for the next key when the user is typing and it would not be over
   in time.
 
