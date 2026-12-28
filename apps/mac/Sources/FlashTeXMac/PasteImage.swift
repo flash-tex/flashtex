@@ -416,10 +416,10 @@ extension ShellModel {
         guard entry != activePath, let i = documents.firstIndex(where: { $0.path == entry }) else { return nil }
         let text = documents[i].text
         guard let insertion = PasteImageFigure.graphicxInsertion(in: text) else {
-            return PasteImageFigure.loadsGraphicx(in: text) ? nil : "Load graphicx in the root document's preamble."
+            return PasteImageFigure.loadsGraphicx(in: text) ? nil : "Load graphicx in the main file's preamble."
         }
         guard let plan = ProjectSearch.FileEdits.make(path: entry, text: text, edits: [.init(location: insertion.location, length: 0, text: insertion.text)]),
-              editOpenDocument(plan, actionName: "Load graphicx") == nil else { return "Load graphicx in the root document's preamble." }
+              editOpenDocument(plan, actionName: "Load graphicx") == nil else { return "Load graphicx in the main file's preamble." }
         return "Added \\usepackage{graphicx} to \(entry) (⌘Z here does not remove it)."
     }
 }
@@ -613,7 +613,7 @@ struct PasteImageSettingsSection: View {
                     TextField("Image folder", text: $preferences.folder, prompt: Text(PasteImageFigure.Options.defaultFolder))
                         .labelsHidden().textFieldStyle(.roundedBorder).frame(width: DS.Layout.settingsFieldWidth)
                 }
-                .help("Folder inside the project where pasted images are saved. A \\graphicspath in the root document that does not list it takes precedence.")
+                .help("Folder inside the project where pasted images are saved. A \\graphicspath in the main file that does not list it takes precedence.")
                 if !preferences.folderIsValid {
                     Text("Not a project-relative folder TeX can read; “\(PasteImageFigure.Options.defaultFolder)” is used.")
                         .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)

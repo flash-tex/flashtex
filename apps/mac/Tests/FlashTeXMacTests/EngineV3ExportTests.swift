@@ -88,7 +88,7 @@ final class EngineV3ExportTests: XCTestCase {
         XCTAssertFalse(model.exportAvailable)
         XCTAssertFalse(PrintController.documentEnabled(model))
         let why = model.exportPDFRefusal() ?? ""
-        XCTAssertTrue(why.contains("engine-v3 preview stopped"), why)
+        XCTAssertTrue(why.contains("The preview stopped"), why)
         XCTAssertTrue(PrintController.documentHelp(model).hasPrefix("Nothing to print"))
     }
 
