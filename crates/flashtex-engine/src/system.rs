@@ -7841,6 +7841,14 @@ pub fn lookup_again_deps(l: &Lookup) -> (Option<String>, Vec<(String, StatSig)>)
         );
         let mut log = ReadLog::default();
         note_dep(&mut log, &dir);
+        if !f.ends_with(&l.name) {
+            // (`name.tex`, where the project has none)
+            let there = Path::new(&l.name).parent().map(|d| d.to_string_lossy());
+            note_dep(
+                &mut log,
+                there.as_deref().filter(|d| !d.is_empty()).unwrap_or("."),
+            );
+        }
         note_dep(&mut log, &format!("{DEP_READABLE}{f}"));
         // (taken after the lookup: the file must still be there, else
         // the signature stands for a state the lookup did not see)
@@ -7876,11 +7884,16 @@ pub fn lookup_again_deps(l: &Lookup) -> (Option<String>, Vec<(String, StatSig)>)
 /// `\input{fig}` misses the `fig.tex` the run wrote there. Where the
 /// directory is the host's own ([`own_output_directory`]) the run stands for
 /// the one pdflatex makes in the project's directory, where kpathsea's rule
-/// for TeX input finds it: `fig.tex`, then `fig`.
+/// for TeX input finds it: `fig.tex`, then `fig`. A `fig.tex` in the project
+/// is the author's and comes first: the one in the output directory may be
+/// left from a document that wrote it (`filecontents`) and no longer does.
 fn output_dir_candidates(dir: &str, name: &str, format: Format) -> Vec<String> {
     let mut v = Vec::with_capacity(2);
     if format == Format::Tex && !name.ends_with(".tex") && own_output_directory().is_some() {
-        v.push(format!("{dir}/{name}.tex"));
+        let with = format!("{name}.tex");
+        if !crate::os::name_path(&with).is_file() {
+            v.push(format!("{dir}/{with}"));
+        }
     }
     v.push(format!("{dir}/{name}"));
     v

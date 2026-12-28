@@ -1460,6 +1460,20 @@ fn a_file_the_run_wrote_is_input_without_its_extension() {
         let got = std::fs::read_to_string(out.join("main.aux")).unwrap();
         assert_eq!(got, want, "{title}");
     }
+    // The author's own file of that name, once the document writes none: not
+    // the one still in the output directory.
+    for d in [&proj, &here] {
+        let doc = "\\documentclass{article}\n\\begin{document}\nText.\n\
+                   \\input{\\jobname-temp}\n\\end{document}\n";
+        std::fs::write(d.join("main.tex"), doc).unwrap();
+        std::fs::write(d.join("main-temp.tex"), "\\section{Mine}\n").unwrap();
+    }
+    run_engine(&argv, &here);
+    compile(&mut c, &mut view, &req(id + 1, &proj, &out, "main.tex"));
+    let want = std::fs::read_to_string(here.join("main.aux")).unwrap();
+    assert!(want.contains("Mine") && out.join("main-temp.tex").is_file());
+    let got = std::fs::read_to_string(out.join("main.aux")).unwrap();
+    assert_eq!(got, want);
     let _ = c.bye();
     drop(host);
     let _ = std::fs::remove_dir_all(&base);
