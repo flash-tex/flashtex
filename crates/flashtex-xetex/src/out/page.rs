@@ -343,6 +343,8 @@ impl Stream {
         match self.stack.pop() {
             Some(g) => {
                 self.gs = g;
+                // PDF readers forget a clip no path operator has ended yet
+                self.pending_clip = None;
                 self.push(Item::Restore);
                 true
             }

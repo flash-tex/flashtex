@@ -138,8 +138,6 @@ impl<M: Metrics> Builder<'_, M> {
         match op {
             b"q" => self.cur().save(),
             b"Q" => {
-                // PDF readers forget a clip no path operator has ended yet
-                self.cur().pending_clip = None;
                 self.cur().literal_restore();
             }
             b"cm" => {

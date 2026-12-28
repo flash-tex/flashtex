@@ -246,13 +246,16 @@ fn a_late_mag_changes_no_page() {
 }
 
 /// A MetaPost picture with text: one form, drawn with the document's fonts
-/// and placed twice. (There was no picture at all.)
+/// and placed twice. (There was no picture at all.) The clip of an empty
+/// picture hides nothing after it.
 #[test]
 fn a_metapost_picture_with_labels() {
     let mps = br"%!PS
 %%BoundingBox: -1 -1 51 40
 %%Creator: MetaPost
 %%EndProlog
+gsave newpath 0 0 moveto 9 0 lineto 9 9 lineto closepath clip
+grestore
 newpath 0 0 moveto 50 0 lineto stroke
 13.5 33 moveto
 (\000\001) foo 9.96265 fshow
@@ -285,6 +288,7 @@ showpage
     let red = at(&["1", "0", "0", "rg"]);
     let turned = at(&["0", "4.981305", "-4.981305", "0.996261", "39.99999", "10"]);
     assert!(label.is_some() && label < red && red < turned, "{form}");
+    assert!(!words.contains(&"W"), "{form}");
 }
 
 /// A TFM font is asked for the low 16 bits of a character: "10000 is its
