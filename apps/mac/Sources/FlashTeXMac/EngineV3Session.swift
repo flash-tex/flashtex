@@ -1993,12 +1993,10 @@ final class EngineV3Session {
                 // before it applies buffers), and the buffer says so again.
                 // Written on the send queue, before the COMPILE (a 4 MB file is
                 // milliseconds of main thread).
-                let dst = project.root.appendingPathComponent(doc.path), text = doc.text
+                let path = doc.path, text = doc.text
                 Self.sendQueue.async {
                     EngineV3Session.sendThreads.note(.file)
-                    try? FileManager.default.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    if (try? FileManager.default.destinationOfSymbolicLink(atPath: dst.path)) != nil { try? FileManager.default.removeItem(at: dst) }
-                    try? Data(text.utf8).write(to: dst)
+                    project.hold(path, text: text)
                 }
                 req.buffers.append((doc.path, doc.text))
             }
@@ -4409,11 +4407,32 @@ final class EngineV3Mirror: @unchecked Sendable { // only `let`s; its walks touc
         let fm = FileManager.default
         let src = source.appendingPathComponent(relativePath).standardizedFileURL
         guard src.path.hasPrefix(source.standardizedFileURL.path + "/"), fm.fileExists(atPath: src.path) else { return }
-        let dst = root.appendingPathComponent(relativePath)
+        let dst = place(relativePath)
         if (try? fm.destinationOfSymbolicLink(atPath: dst.path)) != nil { return }
         try? fm.removeItem(at: dst)
-        try? fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? fm.createSymbolicLink(at: dst, withDestinationURL: src)
+    }
+
+    /// Writes the editor's text of an open document into the copy.
+    func hold(_ relativePath: String, text: String) {
+        let dst = place(relativePath)
+        if (try? FileManager.default.destinationOfSymbolicLink(atPath: dst.path)) != nil { try? FileManager.default.removeItem(at: dst) }
+        try? Data(text.utf8).write(to: dst)
+    }
+
+    /// Where the project's `relativePath` is in the copy, its folders made. A
+    /// link among them is removed: it led to a folder that was a link in the
+    /// project too, and is a real one now, so what is written or removed here
+    /// would be the user's own file.
+    private func place(_ relativePath: String) -> URL {
+        let fm = FileManager.default
+        var folder = root
+        for name in relativePath.split(separator: "/").dropLast() {
+            folder.appendPathComponent(String(name), isDirectory: false)
+            if (try? fm.destinationOfSymbolicLink(atPath: folder.path)) != nil { try? fm.removeItem(at: folder) }
+        }
+        try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        return root.appendingPathComponent(relativePath)
     }
 
     func link(_ relativePath: String) {
@@ -4587,6 +4606,7 @@ final class EngineV3Mirror: @unchecked Sendable { // only `let`s; its walks touc
             let rel = String(path.dropFirst(prefix.count))
             let dst = root.appendingPathComponent(rel)
             if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+                if (try? fm.destinationOfSymbolicLink(atPath: dst.path)) != nil { try? fm.removeItem(at: dst) } // it was a link (`place`)
                 try? fm.createDirectory(at: dst, withIntermediateDirectories: true)
                 // The output folder gets the folder too, as latexmk makes it:
                 // `\include{chapters/03}` writes `chapters/03.aux` there, and
