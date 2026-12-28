@@ -12818,16 +12818,15 @@ fn a_fatal_pdftex_error_after_a_restore_leaves_no_old_end_in_the_log() {
     }
 }
 
-/// A compile after one that stopped on a fatal error reads the files that
-/// run cut short (#2815): here the `.toc`, which `\tableofcontents` opened
-/// and the stopped run never wrote. A user's edit then took the
-/// provisional pass (#2897), which reads the last run's own outputs as that
-/// run had read them: it restarted at the edit on page 4, kept the contents
-/// page with its three entries, and stopped on the same fatal error, so no
-/// pass after it read the empty `.toc`. A scratch compile's contents page
-/// has none (edit fuzz, lane fuzz-3: cref-include, seed 3003).
+/// A compile after one that stopped on a fatal error reads the files the
+/// runs write as the last complete compile left them, not as the stopped run
+/// cut them short (`incr::Paused::dead`): here the `.toc`, which
+/// `\tableofcontents` opened and the stopped run never wrote. (Before, it
+/// read the empty one, and a user's edit, which took the provisional pass
+/// (#2897), kept the full contents page all the same; edit fuzz, lane
+/// fuzz-3: cref-include, seed 3003.)
 #[test]
-fn an_edit_after_a_fatal_compile_reads_the_toc_it_cut_short() {
+fn an_edit_after_a_fatal_compile_reads_the_toc_it_found() {
     if find_texlive_bin().is_none() {
         common::no_texlive();
         return;

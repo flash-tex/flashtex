@@ -2188,6 +2188,27 @@ fn fuzz_files_differ(
     None
 }
 
+/// The log in `out` is one of a run TeX gave up on.
+fn left_by_a_fatal_run(out: &Path, main: &str) -> bool {
+    std::fs::read(out.join(format!(
+        "{}.log",
+        Path::new(main).file_stem().unwrap().to_string_lossy()
+    )))
+    .is_ok_and(|l| log_says_fatal(&l))
+}
+
+/// `pre`: the output directory as the compile about to start finds it. One
+/// that TeX gave up on counts as none (`incr::Paused::dead`): the compile
+/// after it finds what the one before it found.
+fn as_found(out: &Path, base: &Path, main: &str) {
+    let pre = base.join("pre");
+    if left_by_a_fatal_run(out, main) && pre.is_dir() {
+        return;
+    }
+    let _ = std::fs::remove_dir_all(&pre);
+    copy_dir(out, &pre);
+}
+
 /// The output directory a scratch compile in [`fuzz_compare`] starts from.
 #[derive(Clone, Copy, PartialEq)]
 enum StartFrom {
@@ -2233,11 +2254,7 @@ fn fuzz_compare_from(
     // latexmk stops after a run with errors (#2815): the files it cut short
     // are not read again, so the scratch compile starts from the output
     // directory as the compile found it, `pre`)
-    let fatal = std::fs::read(out.join(format!(
-        "{}.log",
-        Path::new(main).file_stem().unwrap().to_string_lossy()
-    )))
-    .is_ok_and(|l| log_says_fatal(&l));
+    let fatal = left_by_a_fatal_run(out, main);
     let snap = if from == StartFrom::Mid { "mid" } else { "pre" };
     if ((fatal && from == StartFrom::Auto) || from == StartFrom::Pre || from == StartFrom::Mid)
         && base.join(snap).is_dir()
@@ -2557,6 +2574,9 @@ fn fuzz_replay(
                 c = Client::connect(&host.1).unwrap();
                 view = View::default();
                 id += 1;
+                // (a new process knows of no compile before a fatal one)
+                let _ = std::fs::remove_dir_all(base.join("pre"));
+                as_found(&out, &base, main);
                 let (mode, o, _) = fuzz_cycle(&mut c, &mut view, &request(id), tools);
                 stats.reopens += 1;
                 stats.from_s1 += o.done.int_field("s1_pages").is_some() as usize;
@@ -2574,9 +2594,9 @@ fn fuzz_replay(
                     .map_err(|e| (k + 1, format!("the reopen before step {}: {e}", k + 1)))?;
             }
             id += 1;
-            // (kept for the compile after one in flight: `fuzz_compare`)
+            // (kept for the compile after one in flight: `fuzz_compare`;
+            // `pre` is `as_found`'s)
             if !in_flight {
-                let _ = std::fs::remove_dir_all(base.join("pre"));
                 let _ = std::fs::remove_dir_all(base.join("mid"));
             }
             let mut r = request(id);
@@ -2669,7 +2689,7 @@ fn fuzz_replay(
                 // (the output directory as the first finds it: the one the
                 // second starts from too, whatever the stopped first wrote,
                 // for a second that stops on a fatal error)
-                copy_dir(&out, &base.join("pre"));
+                as_found(&out, &base, main);
                 c.compile(&r).unwrap();
                 // (0-2 of its pages, or its DONE, before the next is sent)
                 let n = k % 3;
@@ -2721,8 +2741,7 @@ fn fuzz_replay(
             } else {
                 // (the output directory as this compile finds it, for a
                 // compile that stops on a fatal error: `fuzz_compare`)
-                let _ = std::fs::remove_dir_all(base.join("pre"));
-                copy_dir(&out, &base.join("pre"));
+                as_found(&out, &base, main);
                 fuzz_cycle(&mut c, &mut view, &r, tools)
             };
             // FLASHTEX_FUZZ_TRACE: each step, its compile's mode and status
