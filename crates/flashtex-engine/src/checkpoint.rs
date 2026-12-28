@@ -434,13 +434,24 @@ const LONGEST_S: f64 = 40.0;
 static SLOWEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static SLOWEST_START: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Runs given up in a row, none getting past the page the last one was given
-/// up on ([`GIVEN_UP_AT`], the pages it had shipped).
+/// Runs given up in a row on the same page ([`GIVEN_UP_AT`], the pages they
+/// had shipped), none getting past it.
 static GIVEN_UP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static GIVEN_UP_AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// How long a run may go on.
-fn long_run_s(from_start: bool) -> f64 {
+/// The runs given up on this page in a row (those of another page, or of
+/// another document, do not count: that page may never come again).
+fn given_up_on(shipped: usize) -> u32 {
+    use std::sync::atomic::Ordering::Relaxed;
+    if GIVEN_UP_AT.load(Relaxed) == shipped {
+        GIVEN_UP.load(Relaxed)
+    } else {
+        0
+    }
+}
+
+/// How long a run that has shipped `shipped` pages may go on.
+fn long_run_s(from_start: bool, shipped: usize) -> f64 {
     use std::sync::atomic::Ordering::Relaxed;
     let (known, (least, most)) = if from_start {
         (&SLOWEST_START, LONG_START_S)
@@ -451,7 +462,7 @@ fn long_run_s(from_start: bool) -> f64 {
         0 => most,
         us => (1.25 * us as f64 / 1e6).clamp(least, most),
     };
-    let n = GIVEN_UP.load(Relaxed);
+    let n = given_up_on(shipped);
     if n % PATIENT_EACH == PATIENT_EACH - 1 {
         (most * f64::from(1u32 << (n / PATIENT_EACH).min(6))).min(LONGEST_S)
     } else {
@@ -2987,15 +2998,16 @@ impl Globals {
         let Some(l) = self.layer_ref().filter(|l| l.observer.is_some()) else {
             return;
         };
-        let limit = long_run_s(!l.has_checkpoint);
+        let shipped = l.observer.as_ref().map_or(0, |o| o.shipped());
+        let limit = long_run_s(!l.has_checkpoint, shipped);
         let ran = crate::os::thread_cpu_s() - l.last_page_cpu;
         if ran < limit {
             look_later();
             return;
         }
-        if let Some(o) = l.observer.as_ref().filter(|o| o.newer_waits()) {
-            GIVEN_UP.fetch_add(1, Relaxed);
-            GIVEN_UP_AT.store(o.shipped(), Relaxed);
+        if l.observer.as_ref().is_some_and(|o| o.newer_waits()) {
+            GIVEN_UP.store(given_up_on(shipped) + 1, Relaxed);
+            GIVEN_UP_AT.store(shipped, Relaxed);
             if std::env::var_os("FLASHTEX_INCR_DEBUG").is_some() {
                 eprintln!(
                     "[ckpt] {ran:.2} s without a page, limit {limit:.2}: left for newer work"
@@ -3803,6 +3815,8 @@ impl Globals {
     /// Run the job from the start (the program's main body) inside the
     /// host: the end of the job returns here instead of ending the process.
     pub fn run_to_end(&mut self) -> Result<ExitStatus, String> {
+        // (it may be another document's)
+        SLOWEST.store(0, std::sync::atomic::Ordering::Relaxed);
         self.catch_exit(|g| {
             g.tex_body();
             g.flush_outputs();
