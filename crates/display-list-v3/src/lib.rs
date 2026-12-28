@@ -11,6 +11,7 @@
 //! * [`diag`]: `diag-v1` structured diagnostics (`DIAG`), capability-gated.
 //! * [`endpoint`]: the `FLASHTEX_DISPLAY_LIST` grammar (`fd:N`,
 //!   `socket:PATH`, `pipe:NAME` or a file) and opening it for writing.
+//! * [`job`]: the name TeX gives a main file's run.
 //! * [`json`]: the small JSON reader/writer the control messages use.
 //! * [`canonical`]: the canonical text of decoded frames (decoder parity).
 //!
@@ -24,6 +25,7 @@ pub mod diag;
 pub mod endpoint;
 pub mod frame;
 pub mod held;
+pub mod job;
 pub mod json;
 pub mod page;
 pub mod resource;
