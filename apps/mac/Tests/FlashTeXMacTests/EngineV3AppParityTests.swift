@@ -117,6 +117,16 @@ final class EngineV3AppParityTests: XCTestCase {
         XCTAssertEqual(s.hostStarts, 4, "the first start and three restarts")
         try await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertEqual(s.hostStarts, 4, "no more starts while it is stopped")
+        // The text that ended the engine is edited: one try more, and it
+        // gives up at once if that ends it too (no user has to know ⌘B).
+        model.autoCompile = true
+        for n in 5 ... 6 {
+            s.textChanged(model: model, activeText: "edited \(n)")
+            XCTAssertEqual(s.hostStarts, n, "an edit starts the host")
+            let again = try await waitUntil(20) { self.failedRepeatedly(s) }
+            XCTAssertTrue(again, "phase \(s.phase), \(s.hostStarts) starts")
+            XCTAssertEqual(s.hostStarts, n)
+        }
     }
 
     /// The fake host (`/usr/bin/false`) exits as soon as it starts. The first

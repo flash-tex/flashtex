@@ -99,3 +99,56 @@ fn a_file_names_bytes_print_as_xetex_prints_them() {
         String::from_utf8_lossy(&log)
     );
 }
+
+/// Core Text gives XeTeX no font for the names of the system's own faces
+/// (their PostScript names start with a dot), so `System Font` is not
+/// loadable. AquaKana's PostScript name has no dot: it is found by that
+/// name, though not by its full name `.Aqua Kana`.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_systems_own_faces_are_not_found_by_name() {
+    let Some((log, ..)) = compile(
+        "hidden",
+        "\\font\\a=\".Aqua Kana\" \\font\\b=\"System Font\" \\font\\c=\"AquaKana\"
+\\immediate\\write16{\\ifx\\a\\nullfont A\\fi\\ifx\\b\\nullfont B\\fi\\ifx\\c\\nullfont C\\fi.}
+\\shipout\\hbox{}",
+    ) else {
+        return;
+    };
+    let log = String::from_utf8_lossy(&log);
+    assert!(log.contains("\nAB.\n"), "{log}");
+}
+
+/// A Type 1 font named as a native font: its text was missing from the PDF
+/// and the preview, and its kerns, which are in its AFM file, from the
+/// paragraph.
+#[test]
+fn a_type1_font_is_a_native_font_with_its_afms_kerns() {
+    let Some((log, fonts, content)) = compile(
+        "type1",
+        "\\font\\a=\"[cmr10.pfb]\" \\setbox0=\\hbox{\\a AVAWA. To}
+\\immediate\\write16{ex \\the\\fontdimen5\\a, wd \\the\\wd0}
+\\shipout\\box0",
+    ) else {
+        return;
+    };
+    let log = String::from_utf8_lossy(&log);
+    assert!(log.contains("\nex 4.31pt, wd 53.32pt\n"), "{log}");
+    assert_eq!(fonts, "CMR10-Identity-H");
+    let want = "[<0043>111<0058>111<0043>111<0059>111<00430030>-332<0056>82<0071>]TJ";
+    assert!(content.contains(want), "{content}");
+}
+
+/// A font without Core Text features (AppleGothic, AppleMyungjo) loaded
+/// with any option ended the process.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_core_text_font_without_features_takes_options() {
+    let Some((_, fonts, _)) = compile(
+        "nofeatures",
+        "\\font\\a=\"AppleMyungjo:script=hang\" \\shipout\\hbox{\\a \\char\"D55C}",
+    ) else {
+        return;
+    };
+    assert_eq!(fonts, "AppleMyungjo");
+}
