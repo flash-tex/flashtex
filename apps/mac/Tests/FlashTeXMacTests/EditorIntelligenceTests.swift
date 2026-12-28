@@ -63,6 +63,35 @@ final class EditorIntelligenceTests: XCTestCase {
     /// the completion popover's resolver (`CompletionPopup.documentation`):
     /// the hand-written `CommandDocs` line where one exists, otherwise the
     /// inventory's own description — not only the hand-written ~120.
+    /// Resting the pointer on `\\section` read every command of every open
+    /// document: the quick look that spares it never hides a definition.
+    func testLookingForADefinerFirstFindsTheSameDefinitionsForFarLess() {
+        typealias EN = EditorNavigation
+        var random = SystemRandomNumberGenerator()
+        let parts = ["\\newcommand", "\\newcommand*", "\\def", "\\let", "\\newenvironment", "\\newtheorem", "\\begin", "\\my@def",
+                     "{", "}", "{\\foo}", "{ \\foo\t}", "\\foo", "\\food", "foo", "{foo}", "{ foo }", " ", "\t", "\n", "%", "\\\\", "=", "#1", "é", "\u{A0}"]
+        var found = 0
+        for _ in 0 ..< 4_000 {
+            let text = (0 ..< 12).map { _ in parts.randomElement(using: &random)! }.joined()
+            for environment in [false, true] {
+                let all = EN.definitions(in: text as NSString).first { $0.name == "foo" && $0.isEnvironment == environment }
+                XCTAssertEqual(EN.definition(of: "foo", in: text as NSString, environment: environment), all, text.debugDescription)
+                if all != nil { found += 1 }
+            }
+        }
+        XCTAssertGreaterThan(found, 100)
+        func cpu(_ body: () -> Void) -> UInt64 {
+            let from = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            body()
+            return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - from
+        }
+        let book = (0 ..< 20_000).map { $0 % 40 == 0 ? "\\section{Part \($0)}\\label{s:\($0)}" : "Some \\emph{words} and $x_{\($0)}$ of line \($0)." }.joined(separator: "\n")
+        let whole = cpu { XCTAssertFalse(EN.definitions(in: book as NSString).contains { $0.name == "section" }) }
+        let quick = cpu { XCTAssertNil(EN.definition(of: "section", in: book as NSString)) }
+        print("a definition nobody made, 20,000 lines: \(whole / 1000) µs of CPU for the scan, \(quick / 1000) µs now")
+        XCTAssertLessThan(quick * 5, whole)
+    }
+
     func testQuickInfoDocumentsInventoryOnlyCommandsAndEnvironments() throws {
         typealias Docs = EditorIntelligence.CommandDocs
         typealias V = Completion.Vocabulary
