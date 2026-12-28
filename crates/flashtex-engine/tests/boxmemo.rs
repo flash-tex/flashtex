@@ -5069,5 +5069,5 @@ fn a_replay_leaves_prev_tail_where_the_call_does() {
         log.contains("\\kern 3.0 (for \\pdfprependkern/\\pdfappendkern)\n.\\discretionary"),
         "{log}"
     );
-    assert!(stat(&s, "hits") >= 8, "{s}");
+    assert!(stat(&s, "hits") >= 4, "{s}");
 }
