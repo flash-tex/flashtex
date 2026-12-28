@@ -39,10 +39,14 @@ final class FindNextTests: XCTestCase {
         try await wait("the text") { tv.string == Self.text }
         window.makeKey()
         XCTAssertTrue(window.makeFirstResponder(tv))
-        tv.setSelectedRange(NSRange(location: 0, length: 0))
         let search = NSPasteboard(name: .find)
-        search.clearContents()
-        search.setString("words", forType: .string)
+        // Edit > Find > Use Selection for Find: the find bar takes the text itself.
+        tv.setSelectedRange((Self.text as NSString).range(of: "words"))
+        let use = NSMenuItem()
+        use.tag = NSTextFinder.Action.setSearchString.rawValue
+        tv.performTextFinderAction(use)
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        try await wait("the search text") { search.string(forType: .string) == "words" }
         let before = search.changeCount
         defer { print("[find-next] shared search text: counter \(before) -> \(search.changeCount), key window \(NSApp.keyWindow === window)") }
 

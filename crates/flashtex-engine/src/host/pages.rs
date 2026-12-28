@@ -462,7 +462,16 @@ pub fn read_head(s1: &Path) -> Result<Head, String> {
 
 impl Head {
     /// Read the records the manifest names, each checked against its hash.
+    /// Damaged ones go, or the next saves would name them again
+    /// ([`Save::write`] writes only the records the manifest does not have).
     pub fn pages(&self) -> Result<Kept, String> {
+        self.read_pages().inspect_err(|_| {
+            let _ = std::fs::remove_file(self.pack.with_extension("s1p"));
+            let _ = std::fs::remove_file(&self.pack);
+        })
+    }
+
+    fn read_pages(&self) -> Result<Kept, String> {
         let map = crate::os::MappedFile::open(&self.pack.to_string_lossy())?;
         let bytes = map.bytes();
         let get = |r: &Ref| -> Result<&[u8], String> {
