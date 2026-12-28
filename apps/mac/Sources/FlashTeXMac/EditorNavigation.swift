@@ -327,7 +327,9 @@ enum EditorNavigation {
         }
         var lineStarts: [Int] = [0]
         for i in 0..<n where text.character(at: i) == 0x0A { lineStarts.append(i + 1) }
+        var line = 0 // of the use below, 1-based: the uses come in document order
         for u in uses(in: text) {
+            while line < lineStarts.count, lineStarts[line] <= u.range.location { line += 1 }
             let base = u.name.hasSuffix("*") ? String(u.name.dropLast()) : u.name
             let definesCommand = commandDefiners.contains(base), definesEnvironment = environmentDefiners.contains(base)
             guard definesCommand || definesEnvironment else { continue }
@@ -385,7 +387,6 @@ enum EditorNavigation {
                     if definesEnvironment, let e = group(at: { var r = g.after; skipSpaces(&r); return r }()) { end = e.after } // `\newenvironment{x}{begin}{end}`
                 }
             }
-            let line = (lineStarts.lastIndex { $0 <= u.range.location } ?? 0) + 1
             out.append(Definition(name: name, via: u.name, range: NSRange(location: u.range.location, length: max(end, NSMaxRange(u.range)) - u.range.location), body: body, line: line))
         }
         return out
@@ -393,7 +394,37 @@ enum EditorNavigation {
 
     /// The first definition of `\name` (or environment `name`) in `text`.
     static func definition(of name: String, in text: NSString, environment: Bool = false) -> Definition? {
-        definitions(in: text).first { $0.name == name && $0.isEnvironment == environment }
+        guard mayDefine(name, in: text as String, environment: environment) else { return nil }
+        return definitions(in: text).first { $0.name == name && $0.isEnvironment == environment }
+    }
+
+    /// Whether `\name` (or environment `name`) stands anywhere after a
+    /// defining command, so that `definitions` is worth its scan: resting
+    /// the pointer on a `\section` read every command of every open document
+    /// on the main thread, to find that no one defines it.
+    static func mayDefine(_ name: String, in text: String, environment: Bool) -> Bool {
+        let needle = Array(((environment ? "" : "\\") + name).utf8)
+        let definers = environment ? environmentDefiners : commandDefiners
+        var text = text
+        return text.withUTF8 { b in
+            guard let base = b.baseAddress, !needle.isEmpty else { return false }
+            var at = 0
+            while at < b.count, let hit = memmem(base + at, b.count - at, needle, needle.count) {
+                let found = UnsafeRawPointer(hit) - UnsafeRawPointer(base)
+                at = found + 1
+                // Back over blanks, one `{` and a `*` to the command before.
+                var i = found - 1
+                func blanks() { while i >= 0, b[i] == 0x20 || b[i] == 0x09 { i -= 1 } }
+                blanks()
+                if i >= 0, b[i] == 0x7B { i -= 1; blanks() }
+                if i >= 0, b[i] >= 0x80 { return true } // perhaps another kind of space: the scan decides
+                if i >= 0, b[i] == 0x2A { i -= 1 }
+                let end = i
+                while i >= 0, (b[i] | 0x20) >= 0x61, (b[i] | 0x20) <= 0x7A { i -= 1 }
+                if end > i, definers.contains(String(decoding: b[(i + 1) ... end], as: UTF8.self)) { return true }
+            }
+            return false
+        }
     }
 
     // MARK: symbol quick open

@@ -323,6 +323,21 @@ final class ProjectPackagesTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: tmp.appendingPathComponent("flashtex.toml"), encoding: .utf8), "[packages]\nfetch = \"always\"\n")
     }
 
+    /// `fetch = "always"` that came with a downloaded project is not the
+    /// user's answer: the banner asks, and nothing is fetched.
+    func testAlwaysInAnUntrustedProjectAsks() async throws {
+        let value = "0083;5f000000;Safari;\(UUID().uuidString)"
+        XCTAssertEqual(setxattr(tmp.path, EngineV3Trust.quarantineAttribute, value, value.utf8.count, 0, 0), 0)
+        let model = try project(fetch: "always")
+        let state = model.projectPackages
+        var consents: [Bool] = []
+        state.resolver = { _, names, consent in consents.append(consent); return .success(self.resolvePayload(names.map { self.fetched($0) })) }
+        compiled(model, unresolved: ["cancel"])
+        try await settle { state.bannerShown }
+        XCTAssertEqual(consents, [])
+        XCTAssertTrue(state.documents().isEmpty)
+    }
+
     func testUnavailableAndCachedAnswersNeedNoSheet() async throws {
         let model = try project(fetch: "ask")
         let state = model.projectPackages

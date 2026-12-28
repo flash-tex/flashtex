@@ -44,6 +44,20 @@ public struct DL3CompileRequest: Sendable {
 
     public init(id: Int, root: String, main: String) { self.id = id; self.root = root; self.main = main }
 
+    /// `\jobname` for the main file `main` (relative to `root`), as
+    /// `pdflatex main` has it, and so the name of the run's files: the name
+    /// without its last extension, unless TeX opens `<main>.tex` instead
+    /// (`job_name` in crates/display-list-v3/src/job.rs, the same rule).
+    public static func jobName(main: String, root: URL?) -> String {
+        let name = String(main[(main.lastIndex(of: "/").map(main.index(after:)) ?? main.startIndex)...])
+        if !name.hasSuffix(".tex"), let root {
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: root.appendingPathComponent(main + ".tex").path, isDirectory: &isDir), !isDir.boolValue { return name }
+        }
+        guard let dot = name.lastIndex(of: "."), dot > name.startIndex else { return name }
+        return String(name[..<dot])
+    }
+
     public var json: DL3JSON {
         var o: [String: DL3JSON] = ["id": .int(Int64(id)), "root": .string(root), "main": .string(main),
                                     "format": .string(format), "shell_escape": .string(shellEscape)]

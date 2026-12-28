@@ -287,8 +287,7 @@ extension EngineV3Session {
     /// The page ranges of beamer's frames, from the `.nav` file of the last compile.
     func slideFramePages() -> [ClosedRange<Int>] {
         guard let dir = outputDirectory else { return [] }
-        let job = (mainFile as NSString).lastPathComponent.replacingOccurrences(of: ".tex", with: "")
-        guard let data = try? Data(contentsOf: dir.appendingPathComponent(job + ".nav")) else { return [] }
+        guard let data = try? Data(contentsOf: dir.appendingPathComponent(jobName + ".nav")) else { return [] }
         return SlideNotes.framePages(nav: String(decoding: data, as: UTF8.self))
     }
 }

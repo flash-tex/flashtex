@@ -88,16 +88,30 @@ enum EngineV3Explain {
     /// X to quit or <RETURN> to proceed, or enter new name."); nil when
     /// that is all there is.
     static func plainDetail(_ detail: String) -> String? {
-        let kept = detail.split(separator: "\n", omittingEmptySubsequences: false).filter { line in
+        let kept = detail.split(separator: "\n", omittingEmptySubsequences: false).map(withoutPackageMargin).filter { line in
             let lower = line.lowercased()
             return !lower.contains("<return>") && !lower.trimmingCharacters(in: .whitespaces).hasPrefix("or enter new name")
+                && !manuals.contains { lower.contains($0) }
         }
         let plain = kept.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         return plain.isEmpty ? nil : plain
     }
 
-    private static let terminalPhrases = ["type ", "<return>", "just continue", "proceed", "fingers crossed", "texbook",
-                                          "latex companion", "immediate help", "i'll ", "i've ", "i'm "]
+    /// "(fontspec)      is a typo in the font name" -> "is a typo in the font
+    /// name": LaTeX starts each further line of a package's message with its name.
+    private static func withoutPackageMargin(_ line: Substring) -> Substring {
+        guard line.hasPrefix("("), let r = line.range(of: #"^\([A-Za-z0-9@.-]+\)\s{2,}"#, options: .regularExpression) else { return line }
+        return line[r.upperBound...]
+    }
+
+    /// Lines that only name a manual, the same under every error of LaTeX or of a package.
+    private static let manuals = ["see the latex manual", "package documentation for explanation", "of the manual.",
+                                  "not set up for use with latex"]
+
+    private static let terminalPhrases = ["type ", "typing ", "<return>", "just continue", "proceed", "fingers crossed", "texbook",
+                                          "latex companion", "immediate help", "i'll ", "i've ", "i'm ", "you're in trouble here",
+                                          "your command was ignored", "things are pretty mixed up", "ask someone for help",
+                                          "does not know anything more about this error"]
 
     /// A bibliography tool's row that names a file the author never sees
     /// (the `.aux`), or none, placed on the command it is about: the `\cite`
@@ -251,12 +265,18 @@ enum EngineV3Explain {
         // lane DIAG-PARITY
         "tex/overfull-hbox", "tex/underfull-hbox", "tex/overfull-vbox", "tex/underfull-vbox", "tex/extra-alignment-tab",
         "tex/double-superscript", "tex/double-subscript", "tex/missing-right-delimiter", "tex/extra-right-delimiter",
-        "tex/missing-right-brace", "tex/missing-left-brace", "tex/illegal-unit", "tex/missing-number", "tex/missing-character",
+        "tex/missing-right-brace", "tex/missing-left-brace", "tex/illegal-unit", "tex/missing-number", "tex/missing-character", "tex/group-never-closed",
         "latex/unicode-not-set-up", "latex/caption-outside-float", "latex/can-be-used-only-in-preamble",
         "latex/command-already-defined", "latex/missing-item", "latex/allowed-only-in-math-mode", "latex/not-in-outer-par-mode",
         "latex/float-too-large", "latex/undefined-reference", "latex/undefined-citation", "latex/multiply-defined-label",
         "latex/rerun", "latex-font/font-shape-undefined", "latex/empty-environment", "latex/no-file",
         "package/hyperref/token-not-allowed-in-a-pdf-string-unicode-removing",
+        // lane error-help
+        "latex/option-clash", "latex/unknown-option", "latex/missing-begin-document", "latex/illegal-in-argument",
+        "latex/verb-ended-by-end-of-line", "latex/bad-math-environment-delimiter", "latex/illegal-character-in-array-arg",
+        "latex/invalid-utf-byte-sequence", "tex/argument-of-has-an-extra", "tex/extra-right-brace-or-forgotten-dollar",
+        "tex/extra-right-brace-or-forgotten-endgroup", "tex/illegal-parameter-number-in-definition-of", "package/keyval/undefined",
+        "package/biblatex/please-re-run-biber",
     ]
 
     static func explanation(code: String, message: String) -> String? {
@@ -307,7 +327,7 @@ enum EngineV3Explain {
         case "tex/underfull-vbox":
             return "TeX had to stretch the vertical space of this box or page more than it likes (often a page break before a large float or display)."
         case "tex/extra-alignment-tab":
-            return "This row has more cells than the table has columns: one & too many, or a column missing from the column specification (\\begin{tabular}{…})."
+            return "This row has more cells than the table has columns: the row above does not end in \\\\, this one has an & too many, or a column is missing from \\begin{tabular}{…}."
         case "tex/double-superscript":
             return "x^a^b is ambiguous: write x^{ab} or {x^a}^b."
         case "tex/double-subscript":
@@ -324,8 +344,11 @@ enum EngineV3Explain {
             return "A length needs a unit: 2pt, 1.5em, 3cm or 0.5\\textwidth, not a bare number."
         case "tex/missing-number":
             return "TeX expected a number or a length here (such as 2 or 3pt) and found something else."
+        case "tex/group-never-closed":
+            return "What this { starts, such as a font or a size, goes on to the end of the document. Add the missing }."
         case "tex/missing-character":
-            return "The font has no glyph for this character, so nothing is printed. Use a command for the symbol, or a font that has it."
+            return message.contains("U+FFFD") ? "A file of the project is not saved as UTF-8, so a letter in it cannot be read and nothing is printed for it. Save that file again as UTF-8."
+                : "The font does not have this character, so nothing is printed. Use a command for the symbol, or a font that has it."
         case "latex/unicode-not-set-up":
             return "pdfLaTeX has no definition for this character. Write it as a LaTeX command (symbol packages such as amssymb have most), or declare it with \\DeclareUnicodeCharacter."
         case "latex/caption-outside-float":
@@ -356,6 +379,35 @@ enum EngineV3Explain {
             return "The environment has no content. An empty bibliography usually means no \\cite matched an entry of the .bib file."
         case "latex/no-file":
             return "\\include did not find this file, so nothing of it is in the document. Check its name; it must be in the project."
+        // Lane error-help.
+        case "latex/option-clash":
+            return "The package is already loaded, with other options. Load it once, with all the options there."
+        case "latex/unknown-option":
+            return "The package has no such option. Check its spelling."
+        case "latex/missing-begin-document":
+            return "Something here prints text, and text may only come after \\begin{document}. Move it there, or add \\begin{document} before it."
+        case "latex/illegal-in-argument":
+            return "\\verb does not work inside the braces of another command (a heading, a caption, a footnote, \\textbf). Use \\texttt{…} there."
+        case "latex/verb-ended-by-end-of-line":
+            return "\\verb has to end on the line it starts on, with the character it began with: \\verb|like this|."
+        case "latex/bad-math-environment-delimiter":
+            return "A formula begins inside another one, or this ends a formula that is not open. A blank line inside a formula ends it too."
+        case "latex/illegal-character-in-array-arg":
+            return "The column letters of the table hold one LaTeX does not know. The usual ones are l, c, r, p{width} and |."
+        case _ where code.hasPrefix("latex/invalid-utf-byte-sequence"):
+            return "This file is not saved as UTF-8, so its accented letters cannot be read. Save it again as UTF-8."
+        case "tex/argument-of-has-an-extra":
+            return "A command found a } where its argument should be. Usually a command that cannot stand in a heading or a caption, such as \\verb or \\footnote, or a stray }."
+        case "tex/extra-right-brace-or-forgotten-dollar":
+            return "This } comes before the formula it is in has ended: a $ is missing before it, or the } is one too many."
+        case "tex/extra-right-brace-or-forgotten-endgroup":
+            return "This } closes something that { did not open: a { is missing before it, or the } is one too many."
+        case "tex/illegal-parameter-number-in-definition-of":
+            return "The definition uses #1, #2, … beyond the number of arguments it declares. Give the number in brackets: \\newcommand{\\name}[1]{…}."
+        case _ where code.hasPrefix("package/biblatex/please-re-run-biber"):
+            return "FlashTeX runs Biber by itself when it is needed. If this stays, Biber stopped on a mistake: its own message in this list says where."
+        case _ where code.hasPrefix("package/keyval/") && code.hasSuffix("undefined"):
+            return "This command has no such option. Check its spelling."
         case _ where code.hasPrefix("package/hyperref/token-not-allowed"):
             return "PDF bookmarks are plain text, so hyperref leaves math and commands out of this title. Give the bookmark a text version with \\texorpdfstring{…}{plain text}."
         default:
