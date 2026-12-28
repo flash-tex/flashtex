@@ -52,13 +52,16 @@ final class EditBehindSheetTests: XCTestCase {
     private func openSheet() async throws {
         sheet = HostedWindowSupport.window(contentRect: NSRect(x: 0, y: 0, width: 300, height: 120), styleMask: [.titled])
         sheet.isReleasedWhenClosed = false
+        // AppKit moves an off-screen window with a sheet, and the sheet, onto the display.
+        sheet.alphaValue = 0
+        window.alphaValue = 0
         let field = NSTextField(string: "field")
         sheet.contentView?.addSubview(field)
         window.beginSheet(sheet) { _ in }
         sheet.makeFirstResponder(field) // its text is selected, as in the Wrap sheet
         try await settle()
         XCTAssertTrue(window.attachedSheet === sheet)
-        XCTAssertTrue(HostedWindowSupport.isClearOfEveryDisplay(sheet))
+        XCTAssertEqual([sheet.alphaValue, window.alphaValue], [0, 0], "neither is seen")
     }
 
     private func closeSheet() async throws {
