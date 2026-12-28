@@ -473,8 +473,9 @@ impl CatalogFace {
             // Core Text gives no font by name for the system's own faces,
             // whose PostScript name starts with a dot (`.SFNS-Regular`,
             // full name `System Font`): TeX Live 2026's xetex on macOS 26
-            // finds none of the 283 names of the installed ones, and all
-            // of AquaKana's (2026-12-27).
+            // finds none of the 283 names of the installed ones
+            // (2026-12-27). AquaKana, whose PostScript name has no dot, is
+            // found.
             if ps.as_deref().is_some_and(|n| n.starts_with('.')) {
                 return Vec::new();
             }
