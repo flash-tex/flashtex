@@ -538,9 +538,10 @@ impl Globals {
     }
 
     /// texmfmp.c's `printcstring`: bytes, one `print_char` each.
+    /// `printcstring`.
     pub(crate) fn print_bytes(&mut self, s: &[u8]) {
         for &b in s {
-            self.print_char(b as i32);
+            self.print_c_char(b);
         }
     }
 
@@ -564,7 +565,9 @@ impl Globals {
                 .unwrap_or_default(),
             _ => vec![],
         };
-        self.print_bytes(&bytes);
+        for b in bytes {
+            self.print_char(b as i32);
+        }
     }
 
     /// `loadOTfont`: parse the feature string, make the layout engine.

@@ -2137,8 +2137,24 @@ impl Globals {
             if b == 0 {
                 break;
             }
-            self.print_char(b as i32);
+            self.print_c_char(b);
         }
+    }
+
+    /// `printchar` of a C string's `char`, which is signed: a byte above
+    /// 127 is a negative number, below " ", so it prints as `^^` and the
+    /// byte 64 above it.
+    pub(crate) fn print_c_char(&mut self, b: u8) {
+        let to_string = self.selector > crate::generated::consts::pseudo;
+        if b < 128 || to_string || self.doing_special {
+            return self.print_char(b as i32);
+        }
+        if (self.eight_bit_p as i32) == 0 {
+            self.print_raw_char(b'^' as i32, true);
+            self.print_raw_char(b'^' as i32, true);
+            return self.print_raw_char(b.wrapping_add(64) as i32, true);
+        }
+        self.print_raw_char(b as i32, true);
     }
 
     /// texmfmp.c's `loadpoolstrings` (tex-binpool.ch): the pool's strings,

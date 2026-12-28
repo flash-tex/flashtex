@@ -81,3 +81,21 @@ fn a_native_fonts_pdf_name_keeps_its_punctuation() {
     };
     assert_eq!(fonts, "NKD04_Playing_Cards_Index");
 }
+
+/// XeTeX prints a file name's bytes as C's signed `char`s: one above 127
+/// as `^^` and the byte 64 above it (`é` is C3 A9).
+#[test]
+fn a_file_names_bytes_print_as_xetex_prints_them() {
+    let Some((log, ..)) = compile(
+        "log",
+        "\\XeTeXtracingfonts=1 \\font\\a=\"[é.ttf]\" \\shipout\\hbox{\\a \\XeTeXglyph 5}",
+    ) else {
+        return;
+    };
+    let want = b"\n -> ./^^\x03^^\xE9.ttf\n";
+    assert!(
+        log.windows(want.len()).any(|w| w == want),
+        "{}",
+        String::from_utf8_lossy(&log)
+    );
+}
