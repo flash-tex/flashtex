@@ -34,6 +34,8 @@
 //! that left an earlier edit out, a preamble's restart) is settled as before.
 
 use super::*;
+use crate::revalidate::Probe;
+use std::rc::Rc;
 
 /// Where a stopped run may go back to (`Session::paused_vs_changes`).
 pub(super) struct BackTo {
@@ -43,9 +45,49 @@ pub(super) struct BackTo {
     /// What it read, the files as they are now.
     pub reads: Option<ReadLog>,
     pub dirs: Vec<(String, StatSig)>,
+    /// `to` is inside the file typed in, past where the run read its length:
+    /// the comparison that shows it left nothing behind (`compare_owed`).
+    pub owed: Option<Rc<Probe>>,
 }
 
 impl Session {
+    /// For a key's stopped run whose newest checkpoint good for the change is
+    /// `p0`: the window of the reads that alone hold it back there
+    /// (`revalidation`, with the run's own pages, `its`: base, pages, taken),
+    /// if it may go back past them and make the comparison when it is
+    /// complete, as `trusts` allows a restart to. The last comparison is not
+    /// asked for: a length the page does show is right again once the owed
+    /// one is made, and one that failed ends this (`owed_failed`).
+    pub(super) fn stopped_window(
+        &mut self,
+        p0: CheckpointId,
+        edits: &[Edit],
+        changed: &[String],
+        bad_lookup: Option<usize>,
+        (base, new_pages, taken): (usize, Vec<Page>, Vec<(CheckpointId, usize)>),
+        fixed: &[String],
+    ) -> Option<Probe> {
+        if self.owed_failed || !self.line_shifts.is_empty() || self.s1_fills_pending() {
+            return None;
+        }
+        let mut its: Vec<Page> = self.pages[..base.min(self.pages.len())].to_vec();
+        its.extend(new_pages);
+        let mut counts = self.ck_pages.clone();
+        counts.extend(taken);
+        let pages = std::mem::replace(&mut self.pages, its);
+        let ck_pages = std::mem::replace(&mut self.ck_pages, counts);
+        let pr = self.revalidation(p0, edits, changed, bad_lookup, &[]);
+        self.pages = pages;
+        let counts = std::mem::replace(&mut self.ck_pages, ck_pages);
+        pr.filter(|pr| {
+            pr.at.is_some()
+                && counts.get(&pr.from) == counts.get(&pr.p1)
+                && self.owed.as_ref().is_none_or(|o| o.p1 == pr.p1)
+                && !pr.old_files.iter().any(|f| fixed.contains(&f.path))
+                && self.defpatch.get(&pr.p1).is_none_or(|v| v.is_empty())
+        })
+    }
+
     /// The stopped run went back to `back_to`; `finish` goes on with it.
     /// `false`: it did not, and nothing has changed (or the engine could not,
     /// and the next pass runs from the format, `force_cold`).
@@ -72,7 +114,13 @@ impl Session {
 
     /// `Err`: why the stopped run, with `at` pages shipped at `to`, is
     /// settled instead.
-    fn may_go_back(&mut self, to: CheckpointId, at: usize, obs: &Obs) -> Result<(), String> {
+    fn may_go_back(
+        &mut self,
+        to: CheckpointId,
+        at: usize,
+        obs: &Obs,
+        owes: Option<&Probe>,
+    ) -> Result<(), String> {
         let plain = obs.first_incremental
             && obs.pass == 1
             && obs.converge
@@ -85,10 +133,12 @@ impl Session {
             && obs.dead_verify.is_none()
             && obs.test_only.is_none();
         let other = self.held_back
-            || self.s1_open.is_some()
+            // (skipped fills leave `s1_open` set for the whole session: beside
+            // the edit the stored rungs after it are worth keeping)
+            || self.s1_open.is_some() && (owes.is_none() || self.s1_fills_pending())
             || self.s1_filling
             || self.s1_fill_seg.is_some()
-            || self.owed.is_some()
+            || (self.owed.as_ref()).is_some_and(|o| owes.is_none_or(|w| w.p1 != o.p1))
             || self.attend_to.is_some()
             || self.force_cold.is_some()
             || self.reloc.contains_key(&to)
@@ -120,7 +170,7 @@ impl Session {
         let taken = obs.taken.iter().position(|t| t.0 == to);
         let taken = taken.ok_or("no page count")?;
         let (at, shipped) = (obs.taken[taken].1, obs.pages_so_far());
-        self.may_go_back(to, at, obs)?;
+        self.may_go_back(to, at, obs, back.owed.as_deref())?;
         // What a pass checks before it restarts anywhere (`compile_pass_once`)
         let (clock, first_line) = (self.clock, self.first_line.clone());
         let s0 = self.s0.as_mut().ok_or("no S0")?;
@@ -181,6 +231,10 @@ impl Session {
         self.reemit_pages = self.reemit_pages.max(shipped);
         self.cursor = at;
         self.last_restart = Some(to);
+        if back.owed.is_some() {
+            self.owed = back.owed;
+            self.window_rerun = false;
+        }
         self.next_edits = back.unread.clone();
         self.pass_user = true;
 

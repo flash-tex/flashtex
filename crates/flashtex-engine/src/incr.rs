@@ -6285,6 +6285,9 @@ pub struct Session {
     /// read point: the next keystroke there goes on from `P2` on trust and
     /// compares once its run is complete (`owed`).
     window_held: Option<(CheckpointId, CheckpointId)>,
+    /// An owed comparison failed in this session: a stopped run is not gone
+    /// back into on trust any more (`stopped_window`).
+    owed_failed: bool,
     /// The comparison a run that went on from `P2` on trust still owes
     /// (REVALIDATE.md §10): made when the compile's first pass is complete,
     /// before anything says so (`compare_owed`). It outlives a stopped run
@@ -6628,6 +6631,7 @@ impl Session {
             next_edits: vec![],
             revalidated_to: None,
             window_held: None,
+            owed_failed: false,
             owed: None,
             owed_stopped: false,
             window_rerun: false,
@@ -8468,6 +8472,7 @@ impl Session {
         let (carry, created_carry) = self.paused_carry();
         let own = with_carry(own_outputs(&live), &carry);
         let created = with_carry(created_outputs(&live), &created_carry);
+        let taken_as_read = own.clone();
         let saved = self.journal.replace(live);
         let saved_fixed = std::mem::replace(&mut self.fixed_inputs, own);
         let saved_created = std::mem::replace(&mut self.fixed_created, created);
@@ -8479,10 +8484,12 @@ impl Session {
         // is given up for one that starts at the edit, `set_on_provisional`)
         let keyed = self.pass_user;
         let (mut long, mut ahead) = (false, false);
+        let mut its_pages = None;
         let started = self.g.as_mut().and_then(|g| {
             let o = g.layer().observer.take()?;
             let o = o.into_any().downcast::<Obs>().ok()?;
             let k = o.keep_r;
+            its_pages = keyed.then(|| (o.base, o.new_pages.clone(), o.taken.clone()));
             long = keyed && o.long_way();
             ahead = keyed && o.new_pages.len() >= PROTECT_PAGES;
             g.layer().observer = Some(o);
@@ -8501,6 +8508,24 @@ impl Session {
                     let rp = self.restart_point(&edits, &changed, bad);
                     self.paused_ahead = rp.zip(started).is_some_and(|(rp, k)| pos(rp) > pos(k))
                         && self.change_before_next_rung(&edits, &changed, bad);
+                    // (only the length of the file typed in, read where it is
+                    // opened, holds the restart point back: beside the edit
+                    // then, the comparison that shows it owed)
+                    let window = rp.zip(started).filter(|&(rp, k)| pos(rp) >= pos(k));
+                    let window = window.zip(its_pages).and_then(|((rp, _), its)| {
+                        self.stopped_window(rp, &edits, &changed, bad, its, &taken_as_read)
+                    });
+                    if let Some(pr) = window.filter(|pr| Some(pr.p2) != newest) {
+                        self.back_to = Some(back::BackTo {
+                            to: pr.p2,
+                            unread: edits,
+                            reads: self.journal.take(),
+                            dirs: self.dirs_seen.clone(),
+                            owed: Some(std::rc::Rc::new(pr)),
+                        });
+                        self.journal = saved;
+                        return Some(true);
+                    }
                     match (rp, newest, started) {
                         // a checkpoint the paused run took before the change
                         (Some(rp), Some(n), Some(k)) if rp != n && pos(rp) > pos(k) => {
@@ -8509,6 +8534,7 @@ impl Session {
                                 unread: edits,
                                 reads: self.journal.take(),
                                 dirs: self.dirs_seen.clone(),
+                                owed: None,
                             });
                             Some(true)
                         }
@@ -9332,6 +9358,7 @@ impl Session {
             eprintln!("[incr] the comparison after the run failed: again from {again:?}");
         }
         self.window_held = None;
+        self.owed_failed = true;
         match again {
             Some(p) => self.reemit_from = self.earlier_ck(self.reemit_from, Some(p)),
             None => self.force_cold = Some("a window's checkpoint is not kept".into()),
