@@ -2466,7 +2466,8 @@ fn a_stopped_run_goes_back_and_keeps_the_run_behind_it() {
     // stopped when its run has shipped so many pages; whether the last one's
     // run is to keep the pages after page 16)
     let (w1, w2, w3) = (word("one"), word("two"), word("three"));
-    let cases: [(&str, &str, &[(usize, &str, usize)], bool); 6] = [
+    type Case<'a> = (&'a str, &'a str, &'a [(usize, &'a str, usize)], bool);
+    let cases: [Case; 6] = [
         ("once", &w1, &[(12, "x", 0)], true),
         (
             "twice",
@@ -12038,7 +12039,6 @@ fn an_image_that_keeps_its_length_is_embedded_again() {
     let mut h = Host::start(&e, &dir);
     for grey in ["0.2", "0.2", "0.2", "0.8", "0.5"] {
         let files = [("doc.tex", doc.as_str()), ("fig.pdf", &fig(grey))];
-        let files: Vec<(&str, &str)> = files.iter().map(|(a, b)| (*a, b.as_ref())).collect();
         compile_and_check(&e, &mut h, &dir, &files, grey);
     }
 }
