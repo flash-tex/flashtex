@@ -1955,7 +1955,7 @@ fn an_s0_saved_after_a_keystroke_is_the_one_saved_at_once() {
         // nonce of the file written: S₀ refers to it, so it is masked
         // here; the nonce follows the base's magic)
         let base = std::fs::read(&files[1]).unwrap();
-        let magic = b"flashtex xetex S0 base v1";
+        let magic = b"flashtex xetex S0 base v2";
         let at = base
             .windows(magic.len())
             .position(|w| w == magic)
@@ -1971,6 +1971,8 @@ fn an_s0_saved_after_a_keystroke_is_the_one_saved_at_once() {
             .collect();
         assert_eq!(refs.len(), 1, "{tag}: S0 refers to its base once");
         s0[refs[0]..refs[0] + 16].fill(0);
+        // (the seal, a hash of the whole file, goes with the nonce)
+        s0.truncate(s0.len() - flashtex_engine::persist::SEAL);
         s0
     };
     // where two files differ: the header's length, the first differing
