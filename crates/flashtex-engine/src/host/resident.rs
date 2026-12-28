@@ -1734,7 +1734,7 @@ impl Engine {
             let gaps = self.keys.windows(2).map(|k| k[1] - k[0]);
             gap = gaps
                 .clone()
-                .last()
+                .next_back()
                 .filter(|last| *last < TYPING_GAP)
                 .and(gaps.min());
         }

@@ -11907,13 +11907,28 @@ fn the_edited_page_follows_the_unchanged_page_asked_for_without_a_stop() {
 /// (BOX-MEMO.md §22): a key on a page of `\text`s takes them from the last
 /// one, and each page has the fonts a scratch compile gives it where the
 /// maths version, the size or the font's declaration changed between calls.
+/// Whole environments are not remembered here (§23): a display put back whole
+/// asks for no fonts.
 #[test]
 fn remembered_maths_fonts_are_the_ones_in_force() {
+    maths_fonts_equal_scratch("maths-fonts", &[("FLASHTEX_BOXMEMO_SPANS", "")], true);
+}
+
+/// The same pages with the displays themselves put back, as they are for a user.
+#[test]
+fn displays_put_back_have_the_maths_fonts_in_force() {
+    maths_fonts_equal_scratch("maths-displays", &[], false);
+}
+
+/// Two keys on each page of a document whose pages differ in their maths
+/// fonts: each page equals a scratch compile's. With `counted`, the second key
+/// takes the fonts from the first.
+fn maths_fonts_equal_scratch(tag: &str, env: &[(&str, &str)], counted: bool) {
     if find_texlive_bin().is_none() {
         common::no_texlive();
         return;
     }
-    let base = common::fresh_dir("flashtex-host-maths-fonts");
+    let base = common::fresh_dir(&format!("flashtex-host-{tag}"));
     let _ = std::fs::remove_dir_all(&base);
     let (proj, out) = (base.join("proj"), base.join("out"));
     std::fs::create_dir_all(&proj).unwrap();
@@ -11930,8 +11945,8 @@ fn remembered_maths_fonts_are_the_ones_in_force() {
     );
     let mut text = text;
     std::fs::write(proj.join("main.tex"), &text).unwrap();
-    let host = start_host("maths-fonts");
-    let scratch = start_host("maths-fontss");
+    let host = start_host_env(tag, env);
+    let scratch = start_host(&format!("{tag}s"));
     let mut c = Client::connect(&host.1).unwrap();
     let mut view = View::default();
     let mut r = req(1, &proj, &out, "main.tex");
@@ -11953,7 +11968,7 @@ fn remembered_maths_fonts_are_the_ones_in_force() {
             assert_eq!(o.done.str_field("mode"), Some("incremental"), "{}", o.done);
             // (four changes of size a `\text`, each row typeset twice)
             assert!(
-                key == 0 || boxmemo_hits(&o.done) - before >= 32,
+                !counted || key == 0 || boxmemo_hits(&o.done) - before >= 32,
                 "page {name}: the maths fonts were made again: {}",
                 o.done
             );
