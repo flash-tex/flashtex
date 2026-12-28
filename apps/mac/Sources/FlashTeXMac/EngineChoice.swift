@@ -419,16 +419,11 @@ struct TeXMissingBanner: View {
 
     var body: some View {
         if let missing = model.texMissing, !model.texMissingDismissed {
-            HStack(alignment: .firstTextBaseline, spacing: DS.Space.m) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(DS.Colors.severityWarning)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: DS.Space.xs) {
-                    Text(TeXMissing.headline).font(DS.Fonts.secondary.weight(.semibold))
-                    Text(missing.detail).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
+            EditorNotice(icon: "exclamationmark.triangle.fill", iconColor: DS.Colors.severityWarning) {
+                Text(TeXMissing.headline).font(DS.Fonts.secondary.weight(.semibold))
+                Text(missing.detail).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } actions: {
                 if model.texDownloadAvailable {
                     Button("Download") { model.retryTeXDownload() }
                         .ideDefault()
@@ -438,8 +433,6 @@ struct TeXMissingBanner: View {
                 Button("Dismiss") { model.texMissingDismissed = true }
                     .ideSecondary()
             }
-            .padding(DS.Space.m)
-            .background(DS.Colors.surfaceSecondary)
             .accessibilityElement(children: .contain)
             .accessibilityLabel(TeXMissing.headline + " " + missing.detail)
             .accessibilityIdentifier("tex.missing")
@@ -458,22 +451,15 @@ struct PreviousEngineNoticeBanner: View {
 
     var body: some View {
         if model.previousEngineNotice {
-            HStack(alignment: .firstTextBaseline, spacing: DS.Space.m) {
-                Image(systemName: "info.circle.fill")
-                    .foregroundStyle(DS.Colors.textSecondary)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: DS.Space.xs) {
-                    Text(Self.headline).font(DS.Fonts.secondary.weight(.semibold))
-                    Text(Self.detail).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
+            EditorNotice(icon: "info.circle.fill", iconColor: DS.Colors.textSecondary) {
+                Text(Self.headline).font(DS.Fonts.secondary.weight(.semibold))
+                Text(Self.detail).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } actions: {
                 Button("Dismiss") { model.previousEngineNotice = false }
                     .ideSecondary()
                     .accessibilityIdentifier("engine.previous.dismiss")
             }
-            .padding(DS.Space.m)
-            .background(DS.Colors.surfaceSecondary)
             .accessibilityElement(children: .contain)
             .accessibilityLabel(Self.headline + " " + Self.detail)
             .accessibilityIdentifier("engine.previous")

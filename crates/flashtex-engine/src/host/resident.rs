@@ -3339,7 +3339,13 @@ impl Engine {
         let changed = report.outcomes.iter().any(|o| o.changed)
             || (doc.tools.deferred.is_some() && doc.tools.pending.is_none());
         if changed && alive {
-            doc.tools.pending = None;
+            // (for the client's newest compile that ended: the follow-up and
+            // its `settled` answer that one. A client waits for its newest
+            // compile's `settled`, which nothing else would say.)
+            let newest = doc.tools.pending.take();
+            let (conn, req, id) = newest
+                .filter(|(c, _, i)| self.peers.contains_key(&c.id) && !c.is_cancelled(*i))
+                .unwrap_or((conn, req, id));
             if conn.queued.load(Ordering::SeqCst) > 0 {
                 // (the newer compile takes up the deferral, or, if it never
                 // runs, gives it back: `resume_deferred`)
