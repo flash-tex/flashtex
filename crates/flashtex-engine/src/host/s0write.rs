@@ -110,11 +110,15 @@ fn run(w: &'static Writer) {
             let q = w.q.lock().unwrap_or_else(|e| e.into_inner());
             q.newest.get(&path) != Some(&gen)
         };
-        let r = match job.image {
+        // (a panic loses this file, not the thread every later save and
+        // every `flush` waits for)
+        let write = || match job.image {
             What::Image(image) => image.write(&job.path, &superseded),
             What::Work(w) => w(&superseded),
             What::Nothing => Ok((0, 0)),
         };
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(write))
+            .unwrap_or_else(|_| Err("the write panicked".into()));
         // (a superseded write reports nothing: the newer one will)
         if !(r.is_err() && superseded()) {
             (job.done)(r, t.elapsed().as_secs_f64());

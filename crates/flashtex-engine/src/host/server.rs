@@ -483,7 +483,13 @@ pub fn main(args: Vec<String>) -> i32 {
         .stack_size(512 << 20)
         .spawn(move || {
             crate::sched::engine_thread();
-            super::resident::Engine::new(cfg2, tx2).run(rx)
+            // (a panic there ends the host, not only the thread: the client
+            // would wait for a DONE that never comes, where a host that
+            // ends is started again at once)
+            let run = || super::resident::Engine::new(cfg2, tx2).run(rx);
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err() {
+                std::process::exit(101);
+            }
         });
     if let Err(e) = engine_thread {
         eprintln!("flashtex-host: cannot start the engine thread: {e}");
