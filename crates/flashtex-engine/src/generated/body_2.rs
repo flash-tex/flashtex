@@ -1838,6 +1838,9 @@ impl Globals {
                 self.pause_for_instructions();
             }
         }
+        if self.flashtex_long_run() {
+            self.flashtex_end_long_run();
+        }
     }
 
     /// Sometimes \TeX\ has read too far and wants to ``unscan'' what it has
