@@ -4978,3 +4978,30 @@ fn a_calls_alignment_names_no_file_once_it_is_set() {
     );
     assert!(stat(&s, "hits") >= 2, "{s}");
 }
+
+#[test]
+fn a_margin_kerns_unset_halves_are_no_difference() {
+    // pdfTeX's `new_margin_kern` leaves half of the width's word and half
+    // of the character's as the memory had them. A picture with a paragraph
+    // whose lines end in protruding commas, drawn again after other nodes
+    // were freed, had other leftovers there than its recording, and
+    // verification stopped on them (the pages were equal).
+    let Some(tfm) = cmr10() else {
+        common::no_texlive();
+        return;
+    };
+    let d = scratch("margin-kern");
+    std::fs::write(d.join("cmr10.tfm"), tfm).unwrap();
+    let src = "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode \\let\\bgroup={ \\let\\egroup=} \\let\\stop\\end\n\
+        \\def\\begin#1{\\begingroup\\csname#1\\endcsname}\\def\\end#1{\\csname end#1\\endcsname\\endgroup}\n\
+        \\font\\rm=cmr10 \\rm \\baselineskip=12pt \\tolerance=10000 \\hsize=60pt \\parindent=0pt \\pdfoutput=1\n\
+        \\hbadness=10000 \\hfuzz=100pt \\pdfprotrudechars=2 \\rpcode\\rm`\\,=500 \\showboxdepth=9 \\showboxbreadth=99\n\
+        \\def\\pic{\\setbox0\\hbox\\bgroup\\vbox\\bgroup}\\def\\endpic{\\par\\egroup\\egroup\\box0 }\n\
+        \\def\\one{\\setbox8\\hbox{x \\input p y}\\showbox8 }\n\
+        \\def\\junk{\\setbox4\\vbox{a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a,\\par}\\setbox4\\hbox{\\penalty1 \\kern2pt \\penalty3 \\kern4pt}\\setbox4\\hbox{}}\n\
+        \\one\\junk\\one\\junk\\one\\stop\n";
+    let pic = "\\begin{pic}a, a, a, a, a, a,\na, a, a, a, a, a, a, a, a, a, a,\n\\end{pic}\n";
+    let (s, log) = check_in(&d, "margin-kern", &[("p.tex", pic), ("t.tex", src)], "pic");
+    assert!(log.contains("\\kern"), "{log}");
+    assert!(stat(&s, "span_hits") >= 2, "{s}");
+}
