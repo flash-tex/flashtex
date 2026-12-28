@@ -75,6 +75,16 @@ enum EngineV3DiagPresent {
         return s.isEmpty ? message : s
     }
 
+    /// The headline of a package's message that starts on its second line, as
+    /// fontspec's do ("Package fontspec Error: " and the text below it), which
+    /// was "fontspec" alone: the package and the first sentence. nil for any other.
+    static func packageHeadline(_ headline: String, code: String, detail: String?) -> String? {
+        guard code.hasPrefix("package/") || code.hasPrefix("class/"), !headline.contains(" "),
+              let text = detail.flatMap(EngineV3Explain.plainDetail)?.split(whereSeparator: \.isWhitespace).joined(separator: " "), !text.isEmpty else { return nil }
+        let end = [";", ". "].compactMap { text.range(of: $0)?.lowerBound }.min() ?? text.endIndex
+        return "\(headline): \(trimmedEnd(String(text[..<end])))"
+    }
+
     /// `s` without the full stop or colon it ends in: a row is a title, and
     /// LaTeX puts a colon before a second line the row does not show ("The
     /// font size command \normalsize is not defined:"). One that belongs to a
