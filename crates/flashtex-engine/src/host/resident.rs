@@ -1607,6 +1607,7 @@ impl Engine {
             // and used now, `super::s0cache`)
             if let Some(p) = &s0_path {
                 super::leave::opened(p);
+                super::crash::drop_suspects(p);
                 super::s0cache::hold(&[p, &p.with_extension("s1")]);
             }
             if let Err(e) = self.open(job.clone()) {
@@ -1658,6 +1659,7 @@ impl Engine {
             }
         }
         let reopen = doc.compiles == 0 && s0_path.as_ref().is_some_and(|p| p.is_file());
+        super::crash::opening(s0_path.as_deref().filter(|_| reopen));
         // A stored S₁ (lane COLD-OPEN): the pages a reopen from it ships
         // first are from S₁'s on, and the document had its run's count.
         // (read once: the open checks and loads this one)
@@ -1795,11 +1797,20 @@ impl Engine {
                 .set_user_edit(cause.is_none() && has_edits(&req));
             // (the last edit is where the user types)
             let last = req.get("edits").and_then(Json::as_array);
+            let last = last.and_then(|a| a.last()).and_then(|e| {
+                let at = u64::try_from(e.int_field("offset")?).ok()?;
+                Some((e.str_field("path")?.to_string(), at))
+            });
+            // (a whole buffer names no place: where the server found it to be)
+            let typed = conn.typed.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            let place = match (&last, typed) {
+                (None, Some(incr::Place::Caret { path, offset })) if has_edits(&req) => {
+                    Some((path, offset))
+                }
+                _ => last,
+            };
             doc.session
-                .set_focus(last.and_then(|a| a.last()).and_then(|e| {
-                    let at = u64::try_from(e.int_field("offset")?).ok()?;
-                    Some((e.str_field("path")?, at))
-                }));
+                .set_focus(place.as_ref().map(|(p, at)| (p.as_str(), *at)));
             let live = self.live.clone();
             doc.session
                 .set_on_provisional(Some(std::rc::Rc::new(move |waits: Option<usize>| {
@@ -1896,6 +1907,7 @@ impl Engine {
                 doc.session.set_defer(None);
             }
         }
+        super::crash::panic_test();
         let t_run = Instant::now();
         let busy_run = crate::busy::enter(crate::busy::Part::Typeset);
         let mut open_error = None;
@@ -2019,6 +2031,7 @@ impl Engine {
             }
             other => other,
         };
+        super::crash::opening(None);
         let run_ms = t_run.elapsed().as_secs_f64() * 1e3;
         drop(busy_run);
         let _busy = crate::busy::enter(crate::busy::Part::Done);

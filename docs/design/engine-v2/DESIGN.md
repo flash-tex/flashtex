@@ -36,7 +36,8 @@ Speed does not come from doing less than TeX does. It comes from:
 - page-level copy-on-write checkpoints;
 - restarting at the edit and stopping once the engine state converges;
 - viewport-first typesetting;
-- a native Core Graphics/Core Text preview that is pixel-identical to the exported PDF.
+- a native Core Graphics/Core Text preview that is pixel-identical to the exported PDF
+  (but for one kind of line that pdfTeX itself leaves unset: REVALIDATE.md §8.4).
 
 Measured on an M5 Pro, real TeX already sets a page of text in 0.8–4 ms. Its visible
 slowness is fixed per-run cost (170–410 ms), and that cost is what we remove.
@@ -1084,15 +1085,15 @@ history and in [`reviews/`](reviews/).
 | Gate | Status | Source | What is missing |
 |---|---|---|---|
 | P0 to P2 | **Holds, but its CI is red.** Lockstep and both P-T fixture jobs pass on `2b4b76ce02` (12-27). In the same run four engine tests fail (see "Main green") | ci 52167644024 | A run with every engine test passing |
-| P3 | **Holds.** Preview: 1,023 of 1,023 page renders identical to pdflatex's PDF, 0 differing pixels, on `9fc08735fb` (12-27). 24 of 1,047 renders (2.3 %) are drawn from the PDF instead. P-T2 on the fixtures: 91 of 91 (the board) | preview-parity 52170574697 | Nothing |
+| P3 | **Holds.** Preview: 1,023 of 1,023 page renders identical to pdflatex's PDF, 0 differing pixels, on `9fc08735fb` (12-27). 24 of 1,047 renders (2.3 %) are drawn from the PDF instead. Measured before #3467, which lets the preview differ on a line pdfTeX leaves unset (REVALIDATE.md §8.4). P-T2 on the fixtures: 91 of 91 (the board) | preview-parity 52170574697 | A run with #3467 |
 | P4 | **Not met.** The last reference run is 2026-10-21 (#1876, 120 of 120 rows), before most of today's incremental code. `t7-reference.yml` ends green every night and measures nothing: no reference Mac is registered. In the real app, typing after a first open is at or near the target and typing after a reopen is not (figures below) | t7-reference 52100308887; the app runs below | The reopen fixed and measured again, then one `scripts/t7-reference.sh` run |
 | P5 board | **All green** on `91537dfe8e` (12-26, before the merges of 12-27). P-T1 and P-T2: fixtures 91 of 91, arXiv 127 of 127, templates 17 of 17, packages 89 of 89. The 5,000-paper corpus: P-T2 3,821 of 3,821, P-T1 195 of 195, 0 crashes. LaTeX's own tests 1,732 of 1,732, package smoke 928 of 928, fonts 447 of 447 | p5-scoreboard 51923914384 | A board on today's main |
 | Wider arXiv sample (not a §12 gate) | 556 of 556 papers equal pdflatex's in P-T1 and P-T2, on `bdd06b085f` (12-26). 575 were started; pdflatex itself fails on the other 19 | Lane `arxiv-wide-2`, one Mac, TeX Live 2026; its list of papers is not in the repository | Committing the list, so that others can repeat it |
-| Incremental equals from scratch (§5, §8) | **Not met.** With font expansion on, a line that misses its width by next to nothing can keep the wrong word spacing, in the engine's PDF too. #3449 removed one trigger. Two generated documents made of such lines still settle with a wrong page | #3449; lanes `wrong-pages` and `inf-page`, one Mac; [KEYSTROKE.md](KEYSTROKE.md) | The fix, and a test that fails without it |
-| P5 main green | **Not met.** `main-red` #3020 is open since 12-25. On `2b4b76ce02` these fail: `attending_a_place_prepares_its_first_key_and_changes_nothing` (fixed since, #3390), `a_jump_in_a_file_whose_size_was_read_starts_beside_the_letter_typed`, `a_pdf_write_failure_leaves_the_host_serving`, `remembered_maths_fonts_are_the_ones_in_force`, and clippy on both engines. The job "gate checks and engine T0 (ubuntu)" fails too. The Mac jobs were cancelled by newer merges | ci 52167644024 | The three other tests, clippy and the gate-checks job, then one complete run |
+| Incremental equals from scratch (§5, §8) | **No known fault, but not proven on today's main.** The nightly comparison of every fixture passed on `a262e7a613` (12-27, before most of that day's merges). The wrong word spacing found on 12-27 is fixed (#3467): its two documents were wrong in 12 of 12 rounds before and right in 24 of 24 after | nightly 52128986044; #3467, lane `wrong-pages`, one Mac | The nightly comparison and the longer edit sequences (`sweeps.yml`) on today's main |
+| P5 main green | **Not met.** `main-red` #3020 is open since 12-25. The last finished ci run, on `2b4b76ce02`, had its Mac jobs cancelled and showed four failing engine tests, clippy on both engines and the job "gate checks and engine T0 (ubuntu)". #3390, #3434, #3437 and #3468 fix most of these, and clippy passes on both engines on a Mac since. GitHub has confirmed none of it: at 01:51Z on 12-28 every ci run since #3434 was still queued | ci 52167644024 | One complete green run on main. `a_jump_in_a_file_whose_size_was_read_starts_beside_the_letter_typed` is not named in any of the fixes |
 | P5 no-TeX-Live | **Not met since 2026-12-14.** The lock names `texbundle-tl2026-6`, which was never published, so an app built from main cannot download its TeX files on a Mac without TeX Live. The bundle passed the gate on 12-14; its publish job ended without publishing on 12-25. v0.2.0 is not affected: it uses `-5`, which is published | notex-gate 50806821980; bundle-publish 49198573678 | A new publish run with its approval, then a green notex-gate |
 | P5 rest | App checklist and retirement S0 to S8: met in the review of 2026-11-08, not checked again | reviews/2026-11-08.md | Nothing |
-| Unicode (owner's bar, not a §12 gate) | TeX Live's xelatex documents: 503 of 503 equal in log and XDV (12-26, #3115, on a Mac). The no-TeX-Live Unicode run passes on `2b4b76ce02`. The Unicode preview job is red: its case `u21-mesh-pattern` compiles with neither xelatex nor FlashTeX on GitHub's Mac, so no page is compared | #3115; unicode-m3 52167643997; unicode-preview-parity 52185531917 | `u21-mesh-pattern` repaired; the 503 documents again on today's main |
+| Unicode (owner's bar, not a §12 gate) | TeX Live's xelatex documents: 503 of 503 equal in log and XDV (12-26, #3115, on a Mac). The no-TeX-Live Unicode run passes on `2b4b76ce02`. The Unicode preview check is **not met**: on a Mac `u20-whole-pixel-sizes` and `u21-mesh-pattern` differ from the PDF by a few pixels. On GitHub the last finished run compared no page, because pgfplots was missing there (added in #3434) | #3115; unicode-m3 52167643997; unicode-preview-parity 52185531917; lane `main-green` for the two cases | The two cases fixed; the 503 documents again on today's main |
 
 **P4 in the app.** *Infinite Descent* (592 pages, one copy) in the FlashTeX app on an M5 Pro in
 use by other work (load 7 to 10), on `0c23e70e5a` (12-27). Milliseconds from the key event to the
@@ -1107,7 +1108,8 @@ commit that shows the edited page, 144 keys a row at six places in the book:
 - After a first open, the first two rows meet §1.2's 16 ms and the third misses it by 1.7 ms. It is
   inside the 20 ms that §1.2 allows on the slowest supported Mac, but this was not that Mac.
 - After a reopen no row meets it. The restart points a reopen needs were extended the same day
-  (#3395, #3401); the table has not been measured again since.
+  (#3395, #3401) and on 12-28 a key may go back into a stopped run after a reopen too (#3464). The
+  table has not been measured again since.
 - This is neither T7 nor *Infinite Descent ×2*, and the program that types is not in the
   repository. The reference run is still to come.
 
