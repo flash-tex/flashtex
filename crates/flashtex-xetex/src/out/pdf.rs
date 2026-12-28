@@ -7880,7 +7880,7 @@ mod tests {
         let bytes = write(&doc, &opts).unwrap().0;
         let _ = std::fs::remove_dir_all(&dir);
         let text = String::from_utf8_lossy(&bytes);
-        assert!(text.contains("/Im1 Do"), "{text}");
+        assert!(text.contains("/Im0 Do") && text.contains("/SMask "), "{text}");
         assert!(!text.contains("/Transparency"), "{text}");
     }
 
