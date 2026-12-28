@@ -14656,6 +14656,71 @@ fn a_macros_picture_put_back_writes_to_the_log_as_drawn() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A document that reads a file it has open for output (#1550: no checkpoint
+/// is taken while that file has output not written out) shows every page. The
+/// pages shipped without a checkpoint were left out of the count, and the
+/// client was told of none, or of those after the file was closed only.
+#[test]
+fn a_document_that_reads_a_file_it_writes_shows_every_page() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    for closed in [false, true] {
+        let base = common::fresh_dir("flashtex-host-readopen");
+        let (proj, out) = (base.join("proj"), base.join("out"));
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        let main = "main.tex";
+        let mut text = String::from(
+            "\\documentclass{article}\n\\newwrite\\nw\n\\begin{document}\n\\immediate\\openout\\nw=notes.txt\n",
+        );
+        for i in 1..=9 {
+            text.push_str(&format!("Page {i}.\\immediate\\write\\nw{{line {i}}}\n"));
+            if i == 3 {
+                text.push_str("[\\input{notes.txt}]\n");
+            }
+            if i == 6 && closed {
+                text.push_str("\\immediate\\closeout\\nw\n");
+            }
+            text.push_str("\\newpage\n");
+        }
+        text.push_str("\\end{document}\n");
+        std::fs::write(proj.join(main), &text).unwrap();
+        let host = start_host("readopen");
+        let scratch = start_host("readopens");
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let o = compile(&mut c, &mut view, &req(1, &proj, &out, main));
+        assert_eq!(
+            o.done.int_field("pages"),
+            Some(9),
+            "closed {closed}: {}",
+            o.done
+        );
+        for (key, at) in ["Page 5", "Page 5", "Page 8", "Page 2"]
+            .into_iter()
+            .enumerate()
+        {
+            let mut r = req(key as i64 + 2, &proj, &out, main);
+            r.edits = vec![Edit {
+                path: main.into(),
+                offset: text.find(at).unwrap() as u64,
+                delete: 0,
+                insert: "q".into(),
+            }];
+            text.insert(text.find(at).unwrap(), 'q');
+            let what = format!("closed {closed}, key {key}");
+            let o = compile(&mut c, &mut view, &r);
+            assert_eq!(o.done.int_field("pages"), Some(9), "{what}: {}", o.done);
+            let (p2, o2) = snapshot(&base, &proj, &out, &what);
+            compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, main, &what);
+        }
+        let _ = c.bye();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
 /// How many calls BOX-MEMO has replayed (`DONE.stages.boxmemo`).
 fn boxmemo_hits(done: &Json) -> i64 {
     done.get("stages")

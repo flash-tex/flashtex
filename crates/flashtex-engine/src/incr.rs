@@ -5699,17 +5699,8 @@ impl Observer for Obs {
             // keeps them (`take_held_segment`)
             self.edit_out = true;
         }
-        if self.edited.is_none() && !unchanged {
-            self.edited = Some((j, self.page_s, cpu));
-            crate::boxmemo::record_window_at_edited_page();
-            let now = crate::os::thread_counts();
-            if self.first_incremental {
-                crate::os::perf_mark(false);
-                crate::macroprof::window_close(g);
-            }
-            self.edited_instr = self.instr0.zip(now).map(|(a, b)| b.0 - a);
-            self.edited_mark = now.map(|c| c.0);
-            self.typeset_instr = self.instr_go.zip(now).map(|(a, b)| (b.0 - a.0, b.1 - a.1));
+        if !unchanged {
+            self.note_edited(g, j, cpu);
         }
         // READ-REVALIDATE: at its page, the comparison with the old run
         if let Some(pr) = self.probe.take() {
@@ -5856,9 +5847,60 @@ impl Observer for Obs {
         }
         Action::Continue
     }
+
+    /// The page counts all the same (its files' bytes are not written out:
+    /// `checkpoint.rs`'s `NoFlush`). It was left out of `new_pages`, and the
+    /// host cut the document it shows to the pages there: a document that
+    /// reads a file it has open for output lost its last pages, or all.
+    fn on_page_without_checkpoint(&mut self, g: &mut Globals) {
+        self.new_pages.push(Page {
+            ckpt: None,
+            frame: unlike_any_frame(),
+            frame_len: 0,
+            lists: None,
+        });
+        let j = self.pages_so_far();
+        self.page_s = self.t0.elapsed().as_secs_f64();
+        let cpu = thread_cpu_s() - self.cpu0;
+        self.page_times.push((j, self.page_s, cpu));
+        // (nothing says that it is as it was: it counts as changed)
+        if (self.focus.is_some() || self.protect_edit) && self.shown.is_none() {
+            self.note_focus(g, true);
+        }
+        self.edit_out = true;
+        self.note_edited(g, j, cpu);
+    }
+}
+
+/// The frame of a page whose PDF bytes cannot be read yet: no other page's,
+/// of this process or of another (a reopen compares them with stored ones).
+fn unlike_any_frame() -> [u64; 2] {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    hash128(format!("{} {now} {n}", std::process::id()).as_bytes())
 }
 
 impl Obs {
+    /// Page `j`, just shipped, is the run's first that changed.
+    fn note_edited(&mut self, g: &mut Globals, j: usize, cpu: f64) {
+        if self.edited.is_some() {
+            return;
+        }
+        self.edited = Some((j, self.page_s, cpu));
+        crate::boxmemo::record_window_at_edited_page();
+        let now = crate::os::thread_counts();
+        if self.first_incremental {
+            crate::os::perf_mark(false);
+            crate::macroprof::window_close(g);
+        }
+        self.edited_instr = self.instr0.zip(now).map(|(a, b)| b.0 - a);
+        self.edited_mark = now.map(|c| c.0);
+        self.typeset_instr = self.instr_go.zip(now).map(|(a, b)| (b.0 - a.0, b.1 - a.1));
+    }
+
     /// Newer work may not stop the run yet (`protect_edit`); a cancel
     /// always may.
     fn protecting(&self) -> bool {

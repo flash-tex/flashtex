@@ -1852,11 +1852,8 @@ fn start_export(
             ),
             (
                 "pdf".to_string(),
-                if pdf.is_file() {
-                    js(pdf.display().to_string())
-                } else {
-                    Json::Null
-                },
+                super::export_stage::whole_pdf(pdf)
+                    .map_or(Json::Null, |p| js(p.display().to_string())),
             ),
             (
                 "log".to_string(),

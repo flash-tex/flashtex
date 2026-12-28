@@ -821,7 +821,7 @@ final class EngineV3PagesView: NSView {
         }
         guard let src = session.source(page: i, at: pagePoint) else {
             if count == 2 { session.model?.previewFitWidth(); return }
-            session.model?.navigationNote = "Nothing here maps to the source."
+            session.model?.navigationNote = "Nothing here comes from a line of your source."
             return
         }
         guard first else { return }

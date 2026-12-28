@@ -1285,9 +1285,9 @@ edits, or any file the run read) and stops once the engine state equals
 the previous run's (DESIGN.md §5.3), so a keystroke re-typesets a page or
 two. The PDF (`DONE.pdf`) is the preview's: its streams are stored, not
 compressed; `export` makes the compressed one.
-One run: the client decides when to rerun (e.g. after `\label` changes:
-`DONE.mode` `incremental` or `cold` after an `.aux` change, `unchanged`
-when nothing changed).
+The compile makes the further passes itself: another run follows, up to 5,
+while a file the last one read has changed (the `.aux` after a `\label`
+edit; DESIGN.md §5.5). `DONE.mode` is `unchanged` when nothing changed.
 With `"external_tools": "auto"` the client needs no second `COMPILE` for
 a bibliography or an index: see "External tools" in §6.4.
 **A settled export** (`export` and `settle`) is a build from start to
@@ -1312,11 +1312,12 @@ slower, so the first one of a build from nothing does not; where that one
 settled the document (it writes no `.aux`), one more pass follows, for
 `places` only when it told of such a box.
 **A `COMPILE` while one is running supersedes it**: the running compile
-goes on (a page is never interrupted) without sending, its `DONE` says
+stops at the engine's next command, in mid-page too, and sends nothing
+more, its `DONE` says
 `cancelled`, and the next compile sends what is current; a compile
 superseded before it started only applies its edits. One exception keeps
-fast typing visible: an incremental compile is not stopped before its first
-changed page has shipped (or three pages have, none changed), and it sends
+fast typing visible: an incremental compile is not stopped before the page
+typed on has shipped (or three pages have, none changed), and it sends
 that page (with the forms it draws) even when superseded, so every
 keystroke's edit reaches the screen however fast the next one comes (lane
 LIVE-30MS). That `PAGE` comes after the newer `COMPILE` was sent and before
@@ -1402,7 +1403,7 @@ meanwhile, in ms per part (`restore`, `typeset`, `test`, `jump`, `paused`,
 `done`, `prepare`, `request`, `idle`, `other`). When the compile found a
 run that newer work had stopped (typing: the previous compile's background
 work), `paused_how` says what it did with it first (`continued`,
-`settled`, `abandoned`) and `paused` (ms) and `paused_instr_k` what that
+`went back`, `settled`, `abandoned`) and `paused` (ms) and `paused_instr_k` what that
 took, inside `key` and `find`. `old_kept` and
 `old_rewound` count, since the host started, the old checkpoints' chunks
 the convergence comparisons took from their cache and rewound. On macOS and
@@ -1466,7 +1467,7 @@ and output directories; biber with `--input-directory` the project. Their
 outputs (`.bbl` and `.blg`, `.ind` and `.ilg`) are written into the output
 directory atomically, and only when they changed. When a `.bbl` or `.ind`
 changed, the host compiles again **by itself**: a follow-up compile with
-the same `id`, reported like any compile (`STARTED`, pages, `PAGES`,
+the same `id` (or a newer compile's, if one ended while the tools ran), reported like any compile (`STARTED`, pages, `PAGES`,
 `DIAGNOSTIC`s, `DONE`) with `"cause": "tools"`; the resident engine
 restarts before the first read of the changed file, and its `.aux` passes
 follow (DESIGN.md §5.3, §5.5). Then the host asks again, up to 5 rounds.
