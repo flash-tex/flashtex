@@ -1493,7 +1493,8 @@ pub fn prepare_s0(g: &mut Globals, id: CheckpointId, key: &Key) -> Result<S0Imag
     // The forms the preamble wrote (`\immediate\pdfxform`: pgf's
     // shadings), which a process that opens S₀ never writes and its pages
     // draw (`displaylist::KeptForm`).
-    let forms = crate::displaylist::kept_forms_at(id);
+    let forms =
+        crate::displaylist::kept_forms_at(id).ok_or("the forms written by S0 are not known")?;
     let side_places = crate::displaylist::side_places(side_words.into_iter());
     let tail: Encode = Box::new(move |head: &mut Vec<u8>| {
         sites.enc(head);
@@ -1908,8 +1909,8 @@ pub fn read_s0_keeping(
 // `KeptForm::reads`; v16: the side table by place,
 // `displaylist::SidePlaces`; v17: the records hold the length of the
 // used-character journal, `ExtRecord::marks`; v18: sealed,
-// `persist::Sealed`)
-const MAGIC: &[u8] = b"flashtex S0 v18";
+// `persist::Sealed`; v19: a v18 one may lack the preamble's forms)
+const MAGIC: &[u8] = b"flashtex S0 v19";
 
 /// The granule of S₀'s pages in the file (v5): Apple silicon's page, which
 /// every supported system's page size divides (4 KB elsewhere).
