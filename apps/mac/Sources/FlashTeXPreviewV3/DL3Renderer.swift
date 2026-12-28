@@ -1554,8 +1554,8 @@ public enum DL3Renderer {
     }
 
     /// The one-page PDFs SHADING items are drawn from, by dictionary.
-    private static let shadingPages = NSCache<NSData, DL3ShadingPage>()
-    private static let patternPages = NSCache<NSData, DL3ShadingPage>()
+    private static let shadingPages: NSCache<DL3PageKey, DL3ShadingPage> = DL3ShadingPage.cache()
+    private static let patternPages: NSCache<DL3PageKey, DL3ShadingPage> = DL3ShadingPage.cache()
 
     /// FILL_PATTERN (§4.11): fills `p` with `pattern` as Core Graphics fills
     /// the PDF's path, by drawing a one-page PDF of the fill (`q … cm <path>
@@ -1615,7 +1615,7 @@ public enum DL3Renderer {
         guard dict.count >= 2, dict[0] == UInt8(ascii: "<"), dict[1] == UInt8(ascii: "<") else { return nil }
         var keyData = Data(dict)
         keyData += Data([0]) + Data(cell) + Data([0]) + Data("\(space) \(Double(alpha))".utf8) + Data([0]) + content
-        let key = keyData as NSData
+        let key = DL3PageKey(keyData)
         if let p = patternPages.object(forKey: key) { return p }
         let cs = space.isEmpty ? "" : " /ColorSpace << /CS0 [/Pattern \(space)] >>"
         let gs = alpha == 1 ? "" : " /ExtGState << /A0 << /ca \(num(Double(alpha))) >> >>"
@@ -1628,7 +1628,7 @@ public enum DL3Renderer {
                 + Data("\nendstream".utf8)]
         }
         guard let held = islandPDF(resources: resources, content: content, objects: objects) else { return nil }
-        patternPages.setObject(held, forKey: key)
+        patternPages.setObject(held, forKey: key, cost: held.bytes)
         return held
     }
 
@@ -1654,14 +1654,14 @@ public enum DL3Renderer {
         tail += "trailer\n<< /Size \(offsets.count + 1) /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n"
         out += Data(tail.utf8)
         guard let doc = openPDF(data: out), let p = Self.page(of: doc, at: 1) else { return nil }
-        return DL3ShadingPage(doc, p)
+        return DL3ShadingPage(doc, p, bytes: out.count)
     }
 
     /// A one-page PDF whose content is `/Sh sh` and whose resources hold
     /// `dict` as `/Sh` (§4.8), opened with `openPDF` (so `drawPDFPage` draws
     /// it from this thread's own document). Its MediaBox is the largest PDF
     /// readers take: the shading paints the clip the page is drawn into.
-    private static let hairlinePages = NSCache<NSData, DL3ShadingPage>()
+    private static let hairlinePages: NSCache<DL3PageKey, DL3ShadingPage> = DL3ShadingPage.cache()
 
     /// Strokes `p`, whose pen has width 0 (a PDF's `0 w`, PDF 8.4.3.2: the
     /// thinnest line the device can render), as Core Graphics strokes it in
@@ -1696,7 +1696,7 @@ public enum DL3Renderer {
         }
         s += "S Q"
         let content = Data(s.utf8)
-        let key = content as NSData
+        let key = DL3PageKey(content)
         let island: DL3ShadingPage
         if let held = hairlinePages.object(forKey: key) { island = held } else {
             var out = Data("%PDF-1.4\n".utf8)
@@ -1715,14 +1715,14 @@ public enum DL3Renderer {
             tail += "trailer\n<< /Size \(offsets.count + 1) /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n"
             out += Data(tail.utf8)
             guard let doc = openPDF(data: out), let pg = Self.page(of: doc, at: 1) else { return }
-            island = DL3ShadingPage(doc, pg)
-            hairlinePages.setObject(island, forKey: key)
+            island = DL3ShadingPage(doc, pg, bytes: out.count)
+            hairlinePages.setObject(island, forKey: key, cost: island.bytes)
         }
         _ = drawPDFPage(island.page, in: ctx)
     }
 
     static func shadingPage(_ dict: [UInt8]) -> DL3ShadingPage? {
-        let key = Data(dict) as NSData
+        let key = DL3PageKey(Data(dict))
         if let p = shadingPages.object(forKey: key) { return p }
         var out = Data("%PDF-1.4\n".utf8)
         var offsets: [Int] = []
@@ -1742,8 +1742,8 @@ public enum DL3Renderer {
         tail += "trailer\n<< /Size \(offsets.count + 1) /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n"
         out += Data(tail.utf8)
         guard let doc = openPDF(data: out), let p = Self.page(of: doc, at: 1) else { return nil }
-        let held = DL3ShadingPage(doc, p)
-        shadingPages.setObject(held, forKey: key)
+        let held = DL3ShadingPage(doc, p, bytes: out.count)
+        shadingPages.setObject(held, forKey: key, cost: held.bytes)
         return held
     }
 
@@ -2227,9 +2227,42 @@ final class PDFThreadDocuments {
     }
 }
 
+/// The bytes a one-page PDF is cached by. (`NSData`'s hash is of the first
+/// 80 bytes, which every placement of one pattern shares: a lookup compared
+/// the key with each of them in turn.)
+final class DL3PageKey: NSObject {
+    private let bytes: Data
+    private let bytesHash: Int
+    init(_ bytes: Data) {
+        self.bytes = bytes
+        var h = Hasher()
+        bytes.withUnsafeBytes { h.combine(bytes: $0) }
+        bytesHash = h.finalize()
+    }
+    override var hash: Int { bytesHash }
+    override func isEqual(_ other: Any?) -> Bool { (other as? DL3PageKey)?.bytes == bytes }
+}
+
 /// A SHADING's one-page PDF, held by `DL3Renderer.shadingPages` (with its
 /// document: a CGPDFPage does not keep it).
 final class DL3ShadingPage {
     let doc: CGPDFDocument, page: CGPDFPage
-    init(_ doc: CGPDFDocument, _ page: CGPDFPage) { self.doc = doc; self.page = page }
+    /// The PDF's size.
+    let bytes: Int
+    init(_ doc: CGPDFDocument, _ page: CGPDFPage, bytes: Int) { self.doc = doc; self.page = page; self.bytes = bytes }
+
+    /// A cache of them with a limit. Many are keyed by where on the page they
+    /// are drawn (a pattern fill, a hairline), so every edit that moves the
+    /// lines below it leaves a page's worth that is not drawn again: an
+    /// `NSCache` with no limit kept them all until the Mac ran short of
+    /// memory (40 hatched bars: 0.4 MB per edit). `countLimit` is above
+    /// what a page shows; each takes about 10 KB beside its bytes.
+    static let countLimit = 2048
+    static let byteLimit = 64 << 20
+    static func cache<Key: AnyObject>() -> NSCache<Key, DL3ShadingPage> {
+        let c = NSCache<Key, DL3ShadingPage>()
+        c.countLimit = countLimit
+        c.totalCostLimit = byteLimit
+        return c
+    }
 }
