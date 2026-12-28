@@ -1,5 +1,5 @@
 //! Checkpoints of a resident engine's run (lane XETEX-INCR;
-//! docs/design/xetex/INCREMENTAL.md §4, DESIGN.md §5.1): the begin-document
+//! docs/design/xetex/INCREMENTAL.md §2, DESIGN.md §5.1): the begin-document
 //! snapshot S₀, taken where `changes/checkpoint.ch` asks
 //! (`flashtex_checkpoint_hook`), and what a restore of it puts back.
 //!
@@ -877,7 +877,7 @@ pub fn make_key(t: &Taken, clock: (i64, i32), first_line: &[u8]) -> Result<Key, 
 
 #[cfg(test)]
 mod tests {
-    //! INCREMENTAL.md §4's two beliefs, tested: the objects a checkpoint
+    //! What a checkpoint rests on, tested: the objects a checkpoint
     //! shares with the live run (a font's layout engine with its HarfBuzz
     //! and FreeType objects, a TECkit converter) answer alike whatever was
     //! asked of them in between -- their caches change no answer -- and

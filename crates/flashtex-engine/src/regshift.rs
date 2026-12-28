@@ -33,11 +33,12 @@
 //!   the same in both states but for its value.
 //! * **The barrier** ([`first_touch`]): the old run's first interval that
 //!   sees a shifted register, or whose `\global\advance` gives a value the
-//!   shift cannot carry (not above T, not positive in both numberings, or
+//!   shift cannot carry (below T, not positive in both numberings, or
 //!   with another number of digits in the other numbering).
-//! * **The jump** ([`jump_words`], `incr`): every kept state of the old run
-//!   gets the register's value plus δ and every mark's digits rewritten,
-//!   and every kept record its marks' values and ranges shifted.
+//! * **The jump** ([`apply`], `incr`): every state of the old run from the
+//!   convergence point to the barrier (or the end) gets the register's value
+//!   plus δ and every mark's digits rewritten, and every record there its
+//!   marks' values and ranges shifted.
 
 use crate::generated::consts::{
     advance, call, cs_token_flag, end_match_token, end_template, letter, lo_mem_stat_max,
@@ -1212,8 +1213,9 @@ pub fn digit_spans(recs: &[Rec], shifts: &[Shift]) -> Vec<DigitSpan> {
 }
 
 /// The jump (`incr`): put the shifts in every kept state of the old run
-/// from the convergence point `old` on -- each register's value, every
-/// mark's digits while its list lives -- and in the records. `rec_old` is
+/// from the convergence point `old` up to the barrier's checkpoint `upto`
+/// (`None`: to the end) -- each register's value, every mark's digits while
+/// its list lives -- and in the records. `rec_old` is
 /// the old run's record at `old` (the jump's record there is the new
 /// run's, whose lists are at other places).
 pub fn apply(
