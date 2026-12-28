@@ -216,7 +216,7 @@ enum EditorIntelligence {
                              diagnostics: diagnostics, range: range)
         case nil:
             guard let first = hits.first else { return nil }
-            return QuickInfo(title: first.severity == .error ? "Error" : "Warning", detail: "Diagnostic", documentation: nil,
+            return QuickInfo(title: first.severity == .error ? "Error" : "Warning", detail: "Problem", documentation: nil,
                              diagnostics: diagnostics, range: first.nsRange)
         }
     }

@@ -331,7 +331,7 @@ final class ProjectDocuments {
 
     /// What a detach means today: there is no project file to record an
     /// exclusion in, so a detach lasts for this session only.
-    static let detachScopeNote = "this session only: includes are rediscovered from the entry"
+    static let detachScopeNote = "this session only: includes are found again from the main file"
 
     enum DetachOutcome: Equatable {
         case detached(path: String)
@@ -926,7 +926,7 @@ final class ProjectDocuments {
                 return Discovered(reference: ref, candidates: candidates, resolvedPath: open, state: .open)
             }
             guard let root = projectRoot else {
-                return Discovered(reference: ref, candidates: candidates, resolvedPath: nil, state: .unresolvable("no project root (the entry document is not saved)"))
+                return Discovered(reference: ref, candidates: candidates, resolvedPath: nil, state: .unresolvable("no project folder (the main file is not saved yet)"))
             }
             for candidate in candidates {
                 switch Self.rootedFile(candidate, under: root) {
@@ -937,7 +937,7 @@ final class ProjectDocuments {
                 default: continue
                 }
             }
-            return Discovered(reference: ref, candidates: candidates, resolvedPath: nil, state: .unresolvable("no such file under the project root"))
+            return Discovered(reference: ref, candidates: candidates, resolvedPath: nil, state: .unresolvable("no such file under the project folder"))
         }
     }
 
@@ -1016,7 +1016,7 @@ final class ProjectDocuments {
         for candidate in candidates {
             if let root = projectRoot, case .file(let url) = Self.rootedFile(candidate, under: root),
                !FileManager.default.fileExists(atPath: url.path) {
-                last = .refused("cannot open \(candidate): no such file under the project root")
+                last = .refused("cannot open \(candidate): no such file under the project folder")
                 continue
             }
             last = await openDocument(candidate, role: role)
@@ -1037,7 +1037,7 @@ final class ProjectDocuments {
         catch { return note(.refused("\(rawPath): \(error)")) }
         if isOpen(path) { return .alreadyOpen(path: path) }
         guard let root = projectRoot else {
-            return note(.refused("cannot open \(path): the entry document is not saved, so there is no project root"))
+            return note(.refused("cannot open \(path): the main file is not saved yet, so there is no project folder"))
         }
         // Read off the main thread (FileWork.swift); nothing changes until it is here.
         let generation = model.projectGeneration
@@ -1236,7 +1236,7 @@ final class ProjectDocuments {
     func detachDocument(_ path: String, discardingEdits: Bool = false) async -> DetachOutcome {
         let model = model // unowned: its window may close while the disk is read
         prune()
-        guard path != entryPath else { return note(.refused("cannot detach the entry document \(path)")) }
+        guard path != entryPath else { return note(.refused("cannot detach the main file \(path)")) }
         guard let doc = model.documents.first(where: { $0.path == path }) else { return note(.refused("\(path) is not open")) }
         if isDirty(path), !discardingEdits {
             return note(.refused("\(path) has unsaved edits; save or discard them before closing it"))
@@ -1348,10 +1348,10 @@ final class ProjectDocuments {
     func saveDocumentNow(_ path: String) -> SaveOutcome {
         prune()
         model.files.settleBackgroundSaves() // an autosave in flight may be about to move the baseline
-        guard path != entryPath else { return .failed("\(path) is the entry document; use Save (ShellModel.saveTex)") }
+        guard path != entryPath else { return .failed("\(path) is the main file; choose File › Save") }
         if let why = readOnlyNote(for: path) { return .failed(why) }
         guard let doc = model.documents.first(where: { $0.path == path }) else { return .failed("\(path) is not open") }
-        guard let root = projectRoot else { return .failed("no project root") }
+        guard let root = projectRoot else { return .failed("no project folder") }
         let url = root.appendingPathComponent(path)
         let text = doc.text
         let expectedDisk = diskBaselines[path] ?? nil
@@ -1413,10 +1413,10 @@ final class ProjectDocuments {
     @discardableResult
     func overwriteDocumentOnDisk(_ path: String) -> SaveOutcome {
         prune()
-        guard path != entryPath else { return .failed("\(path) is the entry document; use Overwrite (ShellModel.overwriteOnDisk)") }
+        guard path != entryPath else { return .failed("\(path) is the main file; choose File › Resolve On-Disk Conflict…") }
         if let why = readOnlyNote(for: path) { return .failed(why) }
         guard let doc = model.documents.first(where: { $0.path == path }) else { return .failed("\(path) is not open") }
-        guard let root = projectRoot else { return .failed("no project root") }
+        guard let root = projectRoot else { return .failed("no project folder") }
         let url = root.appendingPathComponent(path)
         switch model.files.save(url, text: doc.text, expected: .any, force: true, recordsState: false) {
         case .saved(let sha):
@@ -1441,12 +1441,12 @@ final class ProjectDocuments {
     /// `found`: what is on disk, read already (`reloadDocumentInBackground`).
     func reloadDocumentFromDisk(_ path: String, found: (text: String, sha256: String)? = nil) -> String? {
         prune()
-        guard path != entryPath else { return "\(path) is the entry document; use Reload (ShellModel.reloadFromDisk)" }
+        guard path != entryPath else { return "\(path) is the main file; choose File › Reload from Disk…" }
         if let why = readOnlyNote(for: path) { return why }
         // Committed after the reload, it would bring the old text back with it.
         if model.isComposing(path) { return "a character is still being composed in it; finish it, then reload" }
         guard let doc = model.documents.first(where: { $0.path == path }) else { return "\(path) is not open" }
-        guard let root = projectRoot else { return "no project root" }
+        guard let root = projectRoot else { return "no project folder" }
         let url: URL
         switch Self.rootedFile(path, under: root) {
         case .file(let u): url = u
@@ -1468,7 +1468,7 @@ final class ProjectDocuments {
         saveConflicts[path] = nil
         model.updateActiveText(disk)
         // A member has no session buffer to restore (the entry's Edit ›
-        // Restore Discarded Buffer): its discarded edits are offered right
+        // Restore Discarded Text): its discarded edits are offered right
         // away, so File › Restore Unsaved Snapshot… brings them back (#2786).
         if wasDirty { model.offerDirtySnapshot(for: url, currentText: disk) }
         status = "reloaded \(path) from disk (\(disk.utf8.count) bytes)"
@@ -1541,7 +1541,7 @@ final class ProjectDocuments {
         }
         let resolved = url.resolvingSymlinksInPath().standardizedFileURL
         guard resolved.path == rootResolved.path || resolved.path.hasPrefix(rootResolved.path + "/") else {
-            return .refused("\(path) resolves outside the project root")
+            return .refused("\(path) resolves outside the project folder")
         }
         return .file(url)
     }
