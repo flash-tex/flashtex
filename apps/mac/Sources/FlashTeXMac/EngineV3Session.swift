@@ -1373,6 +1373,9 @@ final class EngineV3Session {
     /// The project copy's output folder (tests).
     var outputDirectory: URL? { project?.output }
 
+    /// The name TeX gives the document's run and its files (`crop` for `crop.dtx`).
+    var jobName: String { DL3CompileRequest.jobName(main: mainFile, root: project?.root) }
+
     /// Whether the running host is confined (tests and evidence).
     var hostConfineRoots: [String]?? { host.map(\.confineRoots) }
 
@@ -1677,7 +1680,7 @@ final class EngineV3Session {
         nextID += 1
         req.outputDir = project.output.path
         req.format = host?.format ?? EngineV3Mode.classic.format
-        req.jobname = (entry as NSString).lastPathComponent.replacingOccurrences(of: ".tex", with: "")
+        req.jobname = jobName
         req.haveFonts = DL3ResourceCache.shared.heldFontKeys
         req.fontFormats = ["type3", "truetype", "opentype"] // DL3Renderer draws these (lane P3-FONTS-2)
         // `viewport` makes the host typeset up to that page first. For the
@@ -2257,8 +2260,7 @@ final class EngineV3Session {
     /// TeX's `.log` of the last compile (gap A21): `<output dir>/<jobname>.log`.
     var texLogURL: URL? {
         guard let project else { return nil }
-        let job = (mainFile as NSString).lastPathComponent.replacingOccurrences(of: ".tex", with: "")
-        let url = project.output.appendingPathComponent(job + ".log")
+        let url = project.output.appendingPathComponent(jobName + ".log")
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 

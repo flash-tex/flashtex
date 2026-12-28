@@ -1,4 +1,5 @@
 import AppKit
+import FlashTeXDisplayListV3
 import Foundation
 
 /// `File > Export > Export PDF…` (⌘⇧E) — the app's only PDF export route, and the bytes
@@ -41,7 +42,7 @@ extension ShellModel {
     /// An exported PDF's suggested name: the main file's as it is now, not
     /// as it was at the last compile (Save As renames it).
     var exportJobName: String {
-        let job = (EngineV3Session.mainFile(model: self) as NSString).lastPathComponent.replacingOccurrences(of: ".tex", with: "")
+        let job = DL3CompileRequest.jobName(main: EngineV3Session.mainFile(model: self), root: project.projectRoot)
         return job.isEmpty ? "document" : job
     }
 
