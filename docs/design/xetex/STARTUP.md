@@ -4,11 +4,9 @@ Lane M3-FAST, 2026-10-12, under the Commander `kabir-claude`. The M3 gate's
 latency rows failed ([`docs/evidence/unicode-m3-2026-10-11`](../../evidence/unicode-m3-2026-10-11/README.md)
 §3): every Unicode compile is a full run, and the engine's start-up alone
 was 848 M instructions. This note attributes that cost, records what this
-lane changed (each change keeps every output byte), and proposes the path
-to an incremental Unicode host on Classic's machinery.
-[`INCREMENTAL.md`](INCREMENTAL.md) (lane XETEX-FAST) and PR #1779 (lane
-XETEX-INCR, the resident engine) are the other two pieces; this note does
-not repeat them.
+lane changed (each change keeps every output byte). It describes the engine
+before it was incremental: how a key is handled now is
+[`INCREMENTAL.md`](INCREMENTAL.md).
 
 **Verified** below means measured in the runs named; **belief** means not
 measured.
@@ -133,38 +131,10 @@ Belief, not measured: on an M-series core a 473 M-instruction start-up is
 roughly 40–60 ms. The §1.2 rows (edit ≤ 16 ms, reopen ≤ 100 ms) still need
 §5: a cold run cannot meet the edit row.
 
-## 5. The incremental Unicode path (proposal, for later)
+## 5. What came of it
 
-Classic's machinery works on web2rust's word space and on files, not on
-pdfTeX's structures (INCREMENTAL.md §3), so the Unicode host can take it
-over in steps, each gated by `identical.py` (byte identity with cold
-runs) and the host sweep:
-
-- **A. The resident engine, in process** (PR #1779, lane XETEX-INCR): the
-  first run keeps a checkpoint where the format is loaded and later runs
-  restore it, skipping `initialize`, the undump and process start. This
-  lane's changes make that first run cheaper and keep its catalog and
-  build digest across host restarts.
-- **B. The loaded image across processes.** A reopen or a host's first
-  compile still pays §4's ~470 M. Classic's arena can map a persisted
-  space copy-on-write (`Arena::map_pages`, `mark_loaded`, as Classic's
-  persisted sessions do). Write the word space and the scalars after the
-  format load, with the state outside it (`state.rs`'s `Saved`), to
-  `formats-unicode/<build>/<format>/image`, keyed by the engine build, the
-  format file's identity and the pre-load state's inputs (command line,
-  first line, `-etex`); a cold run maps it instead of `initialize` and the
-  undump. Proof of faithfulness, as #1750's `FLASHTEX_FMT_IMAGE=verify`: a
-  verify mode loads as now and compares with the image, which
-  `FLASHTEX_LOADED_STATE` already does block for block.
-- **C. S₀ at `\begin{document}`** (INCREMENTAL.md §5 step 3):
-  `checkpoint.ch` for xetex.web, keyed by the read set. The font
-  identities `kept.rs` records (directories listed, font files visited) are
-  the read set's font part: a changed font directory restarts before the
-  first `\font` that searched it.
-- **D. Body checkpoints, restart and converge, viewport first** (INCREMENTAL.md
-  §5 steps 4–6), after R2 moves Classic's session code (`incr.rs`,
-  `readset.rs`, `revalidate.rs`, `iso.rs` for XeTeX's node types) into the
-  shared runtime.
-
-The edit row (≤ 16 ms) needs C and D; the reopen row (≤ 100 ms) needs B,
-or A with a warm host.
+This note proposed a resident engine, a checkpoint at `\begin{document}`, and restart and
+convergence at pages. All three are built, and [`INCREMENTAL.md`](INCREMENTAL.md) says how they work.
+A stored image of the state after the format load was also proposed, for a host's first compile. It
+exists only as the shared base of the S₀ files; a document without an S₀ file still pays §4's
+start-up.

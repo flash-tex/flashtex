@@ -51,7 +51,7 @@ final class EditorIntelligenceTests: XCTestCase {
             SourceEditorViewTests.mark(NSRange(location: 0, length: 5), .warning, "Overfull"),
         ]
         let plain = EI.quickInfo(in: s, at: 6, marks: marks)
-        XCTAssertEqual(plain?.title, "Error"); XCTAssertEqual(plain?.detail, "Diagnostic")
+        XCTAssertEqual(plain?.title, "Error"); XCTAssertEqual(plain?.detail, "Problem")
         XCTAssertEqual(plain?.diagnostics, [.init(severity: .error, message: "Missing }", lines: ["inserted }"])])
         XCTAssertEqual(plain?.range, NSRange(location: 6, length: 1))
         let onCommand = EI.quickInfo(in: s, at: 1, marks: marks)

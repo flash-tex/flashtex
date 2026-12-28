@@ -34,6 +34,7 @@ What the jump bounds to `[k, m]`:
 - OBJ-RENUMBER's words (`Arena::set_upto`, each later pool stretch's too) and the `avl` entries
   in the records (`patch_records_upto`);
 - REG-SHIFT's register value and digits, and the records' marks (`regshift::apply`'s `upto`);
+- AUX-SHIFT's new meanings (`patch_kept`; AUX-SHIFT.md §5);
 - the memory debt (#2309), and the diagnostics notes' line numbers (`move_lines_in`).
 
 What it still puts into every later state, since it holds whatever the old run does:
@@ -56,11 +57,11 @@ where they are past the change and equal.
 ## 3. Soundness
 
 The old run's checkpoints after `m` are its own states, as it computed them, but for
-corrections that hold for any state of it (positions in files whose bytes moved, sets that only
-grow). A convergence test with one of them compares it with the live state as the first test
-compared its own pair, and finds every difference again: a renumbering, a shifted register, a
-moved line. What it then keeps is the old run's future from there, so the same argument as for
-the first convergence applies, with three things a state does not hold:
+corrections that hold for any state of it (positions in files whose bytes moved, the characters
+used so far, `history`). A convergence test with one of them compares it with the live state as
+the first test compared its own pair, and finds every difference again: a renumbering, a
+shifted register, a moved line. What it then keeps is the old run's future from there, so the
+same argument as for the first convergence applies, with three things a state does not hold:
 
 1. **Files before the restart point.** `written_same` compares a file the runs write only from
    the restart point on, taking the bytes before it as equal. Before `m` they are the spliced

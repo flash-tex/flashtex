@@ -34,7 +34,9 @@ extension ShellModel {
         Task {
             guard let out = await panel.choose(for: self) else { return }
             rememberExportDirectory(of: out)
-            exportPDFEngineV3(to: .recordingCurrentDisk(out))
+            exportPDFEngineV3(to: .recordingCurrentDisk(out)) { [weak self] report in
+                if case .failed(let why) = report.state { self?.reportExportFailure(why) }
+            }
         }
     }
 
@@ -88,7 +90,7 @@ extension ShellModel {
             guard let self else { return }
             switch report.state {
             case .succeeded(let bytes, let sha):
-                self.captureNote = "Exported PDF (\(bytes) bytes, sha256 \(sha.prefix(12))) to \(destination.url.path)"
+                self.captureNote = "Exported the PDF to \(destination.url.path)"
             case .cancelled:
                 self.captureNote = "Export cancelled; nothing was written to \(destination.url.lastPathComponent)."
             case .failed(let reason):

@@ -188,7 +188,7 @@ final class ProjectMoveTests: XCTestCase {
         m.project.switchDocument(to: "sections/a.tex")
 
         // Refused: the entry, unsaved edits, its own folder, a descendant, an existing name.
-        await expect(m.project.moveDocument("main.tex", intoFolder: "chapters"), .refused("cannot move main.tex: main.tex is the entry document"))
+        await expect(m.project.moveDocument("main.tex", intoFolder: "chapters"), .refused("cannot move main.tex: main.tex is the main file"))
         m.updateActiveText("A, edited.\n")
         await expect(m.project.moveDocument("sections/a.tex", intoFolder: "chapters"), .refused("cannot move sections/a.tex: sections/a.tex has unsaved edits; save them first (⌘S)"))
         m.updateActiveText("A.\n")
@@ -209,7 +209,7 @@ final class ProjectMoveTests: XCTestCase {
 
         let outcome = await m.project.moveDocument("sections/a.tex", intoFolder: "chapters")
         XCTAssertEqual(outcome, .moved(from: "sections/a.tex", to: "chapters/a.tex", references: 3, open: ["main.tex"], onDisk: ["notes.tex"]))
-        XCTAssertEqual(m.project.status, "moved sections/a.tex → chapters/a.tex; 3 references updated in main.tex; on disk in notes.tex. ⌘Z takes the move back.")
+        XCTAssertEqual(m.project.status, "Moved sections/a.tex to chapters/a.tex; 3 references updated in main.tex; on disk in notes.tex. ⌘Z takes the move back.")
         // The file moved and the member followed it.
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("sections/a.tex").path))
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("chapters/a.tex"), encoding: .utf8), "A.\n")
@@ -249,7 +249,7 @@ final class ProjectMoveTests: XCTestCase {
         // The entry is not movable from the sheet either.
         m.scaffold.presentMove("main.tex")
         XCTAssertNil(m.scaffold.sheet)
-        XCTAssertEqual(m.navigationNote, "Cannot move main.tex: main.tex is the entry document")
+        XCTAssertEqual(m.navigationNote, "Cannot move main.tex: main.tex is the main file")
     }
 
     /// `main.tex` (open) includes `sections/a`, and `one.tex` and `locked/two.tex`, which are not
