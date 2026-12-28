@@ -421,18 +421,24 @@ fn rules(job: &Job) -> Vec<Rule> {
     }
     // (with biber as with bibtex: latexmk's glossaries rule does not
     // depend on the bibliography's)
-    let gls = aux.as_deref().and_then(|a| glossaries_rule(job, a));
+    // LaTeX's doc package (a `.dtx` file): its index and changes, with its
+    // styles, as the pdfTeX host makes them (`external::uses_doc`). JOB.glo
+    // is the changes unless the glossaries package wrote its style.
+    let doc = read_output(job, &format!("{jn}.log")).is_some_and(|d| log_names(&d, "doc.sty"));
+    let changes = doc
+        && !aux
+            .as_deref()
+            .is_some_and(|a| a.contains("\\@istfilename{"));
+    let gls = aux
+        .as_deref()
+        .filter(|_| !changes)
+        .and_then(|a| glossaries_rule(job, a));
     // A file a glossary makes is makeglossaries' (glossaries.sty's
     // `numbers` glossary is JOB.nlo -> JOB.nls, its `index` JOB.idx ->
     // JOB.ind): makeindex with nomencl.ist (or the default style) accepts
     // none of its `\glossaryentry` lines and would leave an empty file.
     let made_by_glossaries: Vec<String> = gls.iter().flat_map(|g| g.outputs.clone()).collect();
     let glossary_makes = |f: &str| made_by_glossaries.iter().any(|o| o == f);
-    // LaTeX's doc package (a `.dtx` file): its index and changes, with its
-    // styles, as the pdfTeX host makes them (`external::uses_doc`)
-    let (doc, glossaries) = read_output(job, &format!("{jn}.log"))
-        .map(|d| (log_names(&d, "doc.sty"), log_names(&d, "glossaries.sty")))
-        .unwrap_or_default();
     let styled = |ist: &str, input: &str, made: &str, log: &str| {
         let d = external::read(&out.join(format!("{jn}.{input}")))?;
         Some(Rule {
@@ -454,7 +460,7 @@ fn rules(job: &Job) -> Vec<Rule> {
             refused: None,
         })
     };
-    if doc && !glossaries {
+    if changes {
         v.extend(styled("gglo.ist", "glo", "gls", "glg"));
     }
     v.extend(gls);

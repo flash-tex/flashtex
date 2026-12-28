@@ -794,20 +794,17 @@ fn made_by_the_run(j: &ReadLog, out: &Path, base: &str, idx: &[u8]) -> bool {
         })
 }
 
-/// Whether the run read the package `file` (`doc.sty`).
-fn read_package(j: &ReadLog, file: &str) -> bool {
-    j.files
-        .iter()
-        .any(|f| Path::new(&f.path).file_name().is_some_and(|n| n == file))
-}
-
 /// Whether the document is typeset with LaTeX's doc package, as a `.dtx`
 /// file is: its index and its list of changes are for makeindex with
 /// `gind.ist` and `gglo.ist` (doc.sty's own instructions, and what
 /// `l3build doc` runs). Its entries are `level>key=text`, which the default
 /// style reads as other text: LaTeX then stops in the `.ind` (`array.dtx`).
 fn uses_doc(j: &ReadLog) -> bool {
-    read_package(j, "doc.sty")
+    j.files.iter().any(|f| {
+        Path::new(&f.path)
+            .file_name()
+            .is_some_and(|n| n == "doc.sty")
+    })
 }
 
 /// What the tools may need after a compile of `jobname` whose output
@@ -933,7 +930,12 @@ pub fn snapshot(root: &Path, out: &Path, jobname: &str, journal: Option<&ReadLog
         })
         .collect();
     let mut glossary_bases: Vec<String> = vec![];
-    let changes_or_glossary = if doc && !read_package(j, "glossaries.sty") {
+    // (the glossaries package writes a style for its own, and may be loaded
+    // without making any: flowfram.dtx)
+    let wrote_a_style = ["ist", "xdy"]
+        .iter()
+        .any(|e| written.contains(&format!("{jobname}.{e}")));
+    let changes_or_glossary = if doc && !wrote_a_style {
         Tool::DocChanges
     } else {
         Tool::Makeglossaries
