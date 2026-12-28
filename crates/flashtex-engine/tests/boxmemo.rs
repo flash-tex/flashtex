@@ -4953,3 +4953,28 @@ fn a_table_whose_cells_assign_a_million_times_is_replayed() {
     );
     assert!(stat(&s, "span_hits") >= 1, "{s}");
 }
+
+#[test]
+fn a_calls_alignment_names_no_file_once_it_is_set() {
+    // a call that sets an alignment (or breaks a paragraph) leaves the file
+    // its box reports would have named, `ls_pack_tag`, which nothing reads
+    // once the alignment is set. Recorded in `t.tex` and replayed in
+    // `u.tex`, the replay left the first file's where the normal path
+    // leaves the second's, and the whole-state verifier called that a
+    // difference (tools/fuzz-replay, seeds 700664 and 700759)
+    let s = check_files(
+        "pack-tag",
+        &[
+            ("u.tex", "\\measure{5pt}\\show\n"),
+            (
+                "t.tex",
+                "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode \\dimendef\\h=3\n\
+                 \\def\\measure#1{\\setbox0\\vbox{\\halign{##\\cr\\vrule height #1\\cr}}\\global\\h=\\ht0 }\n\
+                 \\def\\show{\\message{[\\the\\h]}}\n\
+                 \\measure{5pt}\\show\\measure{5pt}\\show\\input u \\show\\end\n",
+            ),
+        ],
+        "",
+    );
+    assert!(stat(&s, "hits") >= 2, "{s}");
+}
