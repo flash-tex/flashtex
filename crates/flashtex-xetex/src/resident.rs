@@ -668,6 +668,7 @@ struct Whole {
     eqtb_pointers: HashMap<CheckpointId, (Arc<Vec<i32>>, Arc<crate::iso::Bodies>)>,
     named_dirs: Option<[u64; 2]>,
     named_catalog: Option<[u64; 2]>,
+    stopped_files: Vec<(String, Vec<u8>)>,
 }
 
 /// How many digits a file's size has.
@@ -972,6 +973,7 @@ impl Engine {
             eqtb_pointers: std::mem::take(&mut self.eqtb_pointers),
             named_dirs: self.named_dirs.take(),
             named_catalog: self.named_catalog.take(),
+            stopped_files: std::mem::take(&mut self.stopped_files),
         }
     }
 
@@ -987,6 +989,7 @@ impl Engine {
         self.eqtb_pointers = e.eqtb_pointers;
         self.named_dirs = e.named_dirs;
         self.named_catalog = e.named_catalog;
+        self.stopped_files = e.stopped_files;
     }
 
     /// Forget the engine, its point, S₀ and the pages (memory back; the
@@ -2438,7 +2441,7 @@ impl Engine {
             match restored {
                 Ok(()) => {
                     // (a page checkpoint a convergence jump took over: its
-                    // skip registers as this run has them, `crate::regtrack`)
+                    // skip registers and macros as this run has them, `crate::regtrack`)
                     if let Start::Page(i) = start {
                         let fix = self.pages[i].fix.clone();
                         if !fix.is_empty() {
