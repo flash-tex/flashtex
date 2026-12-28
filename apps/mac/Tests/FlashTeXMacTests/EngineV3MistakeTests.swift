@@ -134,6 +134,38 @@ final class EngineV3MistakeTests: XCTestCase {
         XCTAssertEqual(row.notes?.first, "Add \\end{document} as the last line.")
     }
 
+    /// The status bar's note of a missing .bib goes once the name is right.
+    func testTheNoteOfAMissingBibliographyFileGoesWithTheMistake() {
+        let note = EngineV3ToolNote.notRun("bibtex main", because: "not found: /p/a/refs.bib")
+        XCTAssertEqual(note, "No bibliography was made: refs.bib was not found.")
+        XCTAssertEqual(EngineV3ToolNote.notRun("biber main", because: "a.bib, b.bib not found"), "No bibliography was made: a.bib and b.bib were not found.")
+        XCTAssertEqual(EngineV3ToolNote.notRun("biber main", because: "biber is not installed"), "biber main not run: biber is not installed")
+        XCTAssertEqual(EngineV3ToolNote.settled(note, skip: note, skipped: 1), note)
+        XCTAssertEqual(EngineV3ToolNote.settled(note, skip: note, skipped: nil), note, "an older host does not say")
+        XCTAssertNil(EngineV3ToolNote.settled(note, skip: note, skipped: 0))
+        XCTAssertEqual(EngineV3ToolNote.settled("bibtex main: errors", skip: note, skipped: 0), "bibtex main: errors")
+        XCTAssertNil(EngineV3ToolNote.settled("Running bibtex main…", skip: nil, skipped: nil))
+    }
+
+    /// XeTeX names no place for a character its font lacks.
+    func testACharacterTheFontLacksIsMarked() throws {
+        let main = "\\input{ch}\n% 中\n", ch = "A 中 here, 中 there.\n"
+        func row(_ c: String) throws -> RuntimeV1.Diagnostic {
+            let d: [String: Any] = ["id": 1, "seq": 0, "exact": false, "severity": "warning", "code": "tex/missing-character",
+                                    "message": "Missing character: There is no \(c) in font [lmroman10-regular]"]
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("places-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try ch.write(to: root.appendingPathComponent("ch.tex"), atomically: true, encoding: .utf8)
+            return EngineV3Session.problems(diags: [try DL3Diag.decode(Array(JSONSerialization.data(withJSONObject: d)))], documents: ["main.tex": main],
+                                            roots: EngineV3Session.copyRoots(root), texts: ["main.tex": main])[0]
+        }
+        XCTAssertEqual(try row("中 (U+4E2D)").source, .init(path: "ch.tex", startByte: 2, endByte: 5))
+        let bad = try row("\u{FFFD} (U+FFFD)")
+        XCTAssertNil(bad.source)
+        XCTAssertTrue(bad.notes?.first?.hasSuffix("Save that file again as UTF-8.") ?? false)
+    }
+
     /// LaTeX's "See the LaTeX manual …", its nameless macro and a package's own are not said to the author.
     func testNoNotesAboutLaTeXsInsides() throws {
         let trace: [[String: Any]] = [["kind": "macro", "name": " ", "text": ["", ""], "def": ["file": "main.tex", "line": 1]],
