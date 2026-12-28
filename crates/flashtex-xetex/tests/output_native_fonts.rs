@@ -68,3 +68,16 @@ fn a_symbol_fonts_glyphs_are_drawn() {
     assert_eq!(fonts, "MarVoSym");
     assert!(content.contains("[<00140005>]TJ"), "{content}");
 }
+
+/// A font's PDF name is its PostScript name as the font has it: `_` and a
+/// leading `.` were left out.
+#[test]
+fn a_native_fonts_pdf_name_keeps_its_punctuation() {
+    let Some((_, fonts, _)) = compile(
+        "names",
+        "\\font\\a=\"[nkd04_playing_cards_index.ttf]\" \\shipout\\hbox{\\a A2}",
+    ) else {
+        return;
+    };
+    assert_eq!(fonts, "NKD04_Playing_Cards_Index");
+}
