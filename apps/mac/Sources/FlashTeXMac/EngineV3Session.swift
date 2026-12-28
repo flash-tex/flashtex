@@ -3196,6 +3196,9 @@ final class EngineV3Session {
         }
         var labelSites: [String: [EngineV3DiagPresent.Site]]?
         var loadSites: [String: EngineV3DiagPresent.Site?] = [:]
+        // The first error at each text.
+        struct Text: Hashable { var file: String, line: Int, from: Int, to: Int }
+        var firstAt: [Text: DL3Diag] = [:]
         return diags.enumerated().compactMap { i, d in
             guard d.severity != "info" else { return nil } // \show, tight/loose boxes: not problems
             guard folds[i] == nil else { return nil }
@@ -3206,7 +3209,13 @@ final class EngineV3Session {
                 ? EngineV3DiagPresent.undefinedHeadline(named ?? d.trace.first.flatMap { EngineV3DiagPresent.lastControlWord($0.before) })
                 : EngineV3DiagPresent.headline(code: d.code, message: d.message)
             if EngineV3DiagPresent.endedEarly(d) { message = "The file ended before \\end{document}" }
+            if let whole = EngineV3DiagPresent.packageHeadline(message, code: d.code, detail: d.detail) { message = whole }
             var source: RuntimeV1.SourceRange?
+            var outside: String? // what a message from a file outside the project says about its place
+            var filePrefix = ""
+            func frames() -> [(file: String, line: Int, col: Int?)] {
+                d.trace.filter { $0.kind == "file" }.compactMap { f in f.loc?.file.map { (file: rel($0), line: f.loc?.line ?? 0, col: f.loc?.col) } }
+            }
             if let file = d.file.map(rel) {
                 if let line = d.line, let text = text(file), let lineRange = lines.range(file, text, line: line) {
                     let len = lineRange.count
@@ -3222,8 +3231,11 @@ final class EngineV3Session {
                         end = endLine.lowerBound + min(ec, endLine.count)
                     }
                     source = RuntimeV1.SourceRange(path: file, startByte: lineRange.lowerBound + a, endByte: end)
+                } else if let found = EngineV3Mistake.outside(d, file: file, frames: frames(), texts: projectTexts, text: text, range: { lines.range($0, $1, line: $2) }) {
+                    (source, outside) = (found.source, found.note)
                 } else {
-                    message = "\((file as NSString).lastPathComponent)\(d.line.map { ":\($0)" } ?? "")\(d.col.map { ":\($0 + 1)" } ?? ""): " + message
+                    filePrefix = "\((file as NSString).lastPathComponent)\(d.line.map { ":\($0)" } ?? "")\(d.col.map { ":\($0 + 1)" } ?? ""): "
+                    message = filePrefix + message
                 }
             }
             var notes: [String] = []
@@ -3233,10 +3245,10 @@ final class EngineV3Session {
                 notes.append(note)
                 // TeX's display of the box (fonts and all) only where the row has no text to show.
                 if source == nil, let detail = d.detail, !detail.isEmpty { notes.append(detail) }
-            } else if let detail = d.detail.flatMap(EngineV3Explain.plainDetail) { notes.append(detail) }
+            } else if let detail = d.detail.flatMap(EngineV3Explain.plainDetail), EngineV3Mistake.missingFont(detail) == nil { notes.append(detail) }
             let macros = d.trace.filter { $0.kind == "macro" }
             for (k, f) in macros.enumerated() {
-                let name = (f.name ?? "a macro").trimmingCharacters(in: .whitespaces)
+                let name = (f.name ?? "a macro").trimmingCharacters(in: .whitespacesAndNewlines)
                 var def = f.def.flatMap { l in l.file.map { "\(rel($0))\(l.line.map { ":\($0)" } ?? "")" } }
                 // The definition in the project's text: where the engine says it was made (#1593),
                 // else (the engine names no site) the project's one definition of it.
@@ -3259,13 +3271,16 @@ final class EngineV3Session {
                 // Only a macro with a known definition (the user's, in effect): the
                 // kernel's own (\GenericWarning, \@setref, \use_i:nn) say nothing to the
                 // author, nor does a name with @ that the project's text does not define
-                // (\reserved@a, which LaTeX made while it read the document).
-                if let def, found != nil || !name.contains("@") { notes.append("in \(name) (defined at \(def))") }
+                // (\reserved@a, which LaTeX made while it read the document), nor one a
+                // package outside the project defines, nor LaTeX's nameless and spaced ones.
+                if let def, found != nil || !(name.isEmpty || def.hasPrefix("/") || name.contains { "@_: \n".contains($0) }) {
+                    notes.append("in \(name) (defined at \(def))")
+                }
             }
             // A problem inside a project package or class is also marked where
             // the document loads it (#2824; EditorDiagnostics.packageHints).
             if let source, ProjectManifest.isPackagePath(source.path) {
-                let frames = d.trace.filter { $0.kind == "file" }.compactMap { f in f.loc?.file.map { (file: rel($0), line: f.loc?.line ?? 0) } }
+                let frames = frames().map { (file: $0.file, line: $0.line) }
                 let outer = frames.drop { $0.file == source.path }.first.map { "\($0.file):\($0.line)" } ?? ""
                 let key = source.path + "\u{0}" + outer
                 if loadSites[key] == nil { loadSites[key] = .some(EngineV3PackageSite.site(of: source.path, in: projectTexts, near: frames)) }
@@ -3292,6 +3307,21 @@ final class EngineV3Session {
             // "did you mean \textbf?": the old engine's mechanical fix, only
             // where the range is the very name TeX reports (EngineV3Fixes.swift).
             if undefined, let texts, explained.help?.replacement == nil { explained = EngineV3Fixes.fix(explained, named: named, texts: texts) }
+            if let outside { explained.notes = (explained.notes ?? []) + [outside] }
+            // The mistake itself, where TeX noticed it later or elsewhere (EngineV3Mistake.swift).
+            explained = EngineV3Mistake.apply(explained, code: d.code, message: d.message, detail: d.detail, text: text,
+                                            project: { EngineV3Mistake.withChapters(projectTexts, text: copyTexts.text) })
+            if d.severity == "error", let file = d.file, let line = d.line, let r = d.range, r.1 > r.0 {
+                let here = Text(file: file, line: line, from: r.0, to: r.1)
+                if let first = firstAt[here] {
+                    if EngineV3Mistake.follows(d, first), explained.source == source {
+                        explained.notes = [EngineV3Mistake.consequence]
+                        if explained.help?.replacement == nil { explained.help = nil }
+                    }
+                } else { firstAt[here] = d }
+            }
+            // (a row that has found its place no longer names another in its message)
+            if !filePrefix.isEmpty, explained.source != nil, explained.message.hasPrefix(filePrefix) { explained.message.removeFirst(filePrefix.count) }
             if recovered.contains(i) { explained.message = EngineV3ErrorPolicy.marked(explained.message, engine: engine) }
             return explained
         }
