@@ -491,14 +491,14 @@ struct CompilePreferencesSection: View {
             Toggle("Stop at the first error", isOn: $model.strictTeXErrors)
             SettingsNote(Self.strictNote(on: model.strictTeXErrors))
             if model.strictTeXErrors, model.engineV3.strictModeIgnored {
-                Text("This engine can't stop at the first error, so it goes on. Update FlashTeX to stop there.")
+                Text("This copy of FlashTeX can't stop at the first error, so it goes on. Update FlashTeX to stop there.")
                     .font(DS.Fonts.secondary).foregroundStyle(DS.Colors.severityWarning)
             }
         }
     }
 
     static func autoCompileNote(on: Bool, canCompile: Bool) -> String {
-        guard canCompile else { return "The preview engine is not running." }
+        guard canCompile else { return "The preview isn't running." }
         return on ? "The preview updates as you type. ⌘B compiles at any time."
                   : "The preview changes only when you press ⌘B."
     }

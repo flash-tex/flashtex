@@ -665,7 +665,7 @@ final class EngineV3Session {
         guard host.mode != want.mode || host.format != want.format else { return false }
         log("relaunching the host in \(want.mode.rawValue) mode (\(want.source))")
         pendingMode = want
-        stopRunningCompile(statusNote: "restarting the engine in \(want.mode == .unicode ? "Unicode" : "Classic") mode", firstError: nil)
+        stopRunningCompile(statusNote: "starting again in \(want.mode == .unicode ? "Unicode" : "Classic") mode", firstError: nil)
         stalledTexts = nil
         return true
     }
@@ -679,7 +679,7 @@ final class EngineV3Session {
 
     /// What the preview says when the engine's program, which comes inside
     /// the app, is missing; `PreviewBlankState` gives it a download button.
-    static let missingHostMessage = "FlashTeX can\u{2019}t find its typesetting engine. Reinstalling FlashTeX brings it back."
+    static let missingHostMessage = "Part of this copy of FlashTeX is missing. Reinstalling FlashTeX brings it back."
 
     /// How to build that program: for the log, since only a developer's own
     /// build lacks it for want of being built.
@@ -778,7 +778,7 @@ final class EngineV3Session {
         typesettingID = nil; toolsCycleID = nil; unanswered = [:]; explicitID = nil; explicitOnConnect = false
         if compileRunningLong { compileRunningLong = false }
         heldDuringExport = false
-        finishExport(.failure(.failed("the preview engine was stopped")))
+        finishExport(.failure(.failed("the preview was stopped")))
         // A pending page-snapshot save would write after the session (and,
         // in a test, after its cache setting) is gone.
         snapshotSave?.cancel()
@@ -980,7 +980,7 @@ final class EngineV3Session {
     private func restart(_ why: String) {
         heldDuringExport = false // the restart sends every document again
         typesettingID = nil; if toolsCycleID != nil { toolsCycleID = nil }; unanswered = [:]; newestClientStartedID = 0 // the stall bound's view of the old host
-        finishExport(.failure(.failed("the preview engine stopped (\(why))")))
+        finishExport(.failure(.failed("the preview stopped (\(why))")))
         connection = nil
         host?.terminate()
         host = nil
@@ -988,7 +988,7 @@ final class EngineV3Session {
         restarts = restarts.filter { $0.timeIntervalSinceNow > -Self.restartWindowSeconds } + [Date()]
         restartsWithoutDone += 1
         guard restarts.count <= 3, restartsWithoutDone <= 3 else {
-            phase = .failed("The preview engine stopped repeatedly (\(why)). Compile (⌘B) to restart it.")
+            phase = .failed("The preview stopped repeatedly (\(why)). Press ⌘B to start it again.")
             return
         }
         log("restarting the host: \(why)")
@@ -1037,7 +1037,7 @@ final class EngineV3Session {
             log("host \(pid) exited with status \(status)")
             guard pid == host?.pid else { return } // an earlier host, already replaced
             if case .failed = phase { host = nil; connection = nil; return }
-            restart("the host exited with status \(status)")
+            restart("its typesetting program quit, status \(status)")
         }
     }
 
@@ -1105,7 +1105,7 @@ final class EngineV3Session {
     private func closed(_ err: DL3Error?, connection c: DL3Connection) {
         guard c === connection else { return }
         log("connection closed\(err.map { ": \($0)" } ?? "")")
-        restart("the connection closed\(err.map { ": \($0)" } ?? "")")
+        restart("it lost its connection\(err.map { ": \($0)" } ?? "")")
     }
 
     // MARK: edits → COMPILE
@@ -2052,11 +2052,11 @@ final class EngineV3Session {
     func exportRefusal() -> String? {
         switch phase {
         case .ready: break
-        case .starting: return "The engine-v3 preview is still starting; export once its first compile is done."
-        case .failed(let why): return "The engine-v3 preview stopped (\(why)). Compile (⌘B) to restart it, then export."
-        case .idle: return "The engine-v3 preview is not running."
+        case .starting: return "The preview is still starting. Export once the first compile is done."
+        case .failed(let why): return "The preview stopped (\(why)). Press ⌘B to compile, then export."
+        case .idle: return "The preview isn't running."
         }
-        if connection == nil { return "The engine-v3 preview is reconnecting; try again in a moment." }
+        if connection == nil { return "The preview is reconnecting. Try again in a moment." }
         if exportStage != nil { return "An export is already running." }
         if pageCount == 0 { return "Nothing to export: the last compile produced no pages." }
         return nil
@@ -2098,7 +2098,7 @@ final class EngineV3Session {
     }
 
     private func sendExport(model: ShellModel) {
-        guard let connection, project != nil else { finishExport(.failure(.failed("the preview engine is not connected"))); return }
+        guard let connection, project != nil else { finishExport(.failure(.failed("the preview is not connected"))); return }
         var req = request(model: model)
         req.export = true
         req.haltOnError = false // the exported PDF is nonstopmode's, as pdflatex writes it
@@ -2135,7 +2135,7 @@ final class EngineV3Session {
                 if let data, !data.isEmpty {
                     self.finishExport(.success(data))
                 } else {
-                    self.finishExport(.failure(.failed("the engine wrote no PDF (status \(status))\(self.firstError.map { ": " + $0 } ?? "")")))
+                    self.finishExport(.failure(.failed("TeX wrote no PDF (status \(status))\(self.firstError.map { ": " + $0 } ?? "")")))
                 }
                 // The exported PDF holds the preview's pages (it runs in a copy of the
                 // output directory, `<out>.export`, #2700): pages drawn from a PDF can
@@ -2750,7 +2750,7 @@ final class EngineV3Session {
             if case .running(let id) = exportStage, j["id"]?.int.map(Int.init) == id {
                 // Refused before it started (no STARTED, so no DONE): nothing
                 // of it is on the socket, the held compiles go now.
-                finishExport(.failure(.failed(j["message"]?.string ?? "the host refused the export")))
+                finishExport(.failure(.failed(j["message"]?.string ?? "the export was refused")))
                 sendHeld()
                 return
             }

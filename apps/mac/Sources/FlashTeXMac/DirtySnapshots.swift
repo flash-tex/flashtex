@@ -45,7 +45,7 @@ struct DirtySnapshot: Codable, Equatable, Identifiable {
     var url: URL { URL(fileURLWithPath: file) }
     var id: String { DirtySnapshotStore.key(for: url) }
     var summary: String {
-        "\(url.lastPathComponent): \(text.utf8.count) bytes of unsaved text (\(reason), \(Self.stamp.string(from: savedAt)))"
+        "\(url.lastPathComponent): unsaved text (\(reason), \(Self.stamp.string(from: savedAt)))"
     }
     private static let stamp: DateFormatter = {
         let f = DateFormatter()
@@ -347,7 +347,7 @@ extension ShellModel {
         let target = snapshot.url.standardizedFileURL
         if let documentURL, documentURL.standardizedFileURL == target {
             if project.isDirty(project.entryPath) {
-                captureNote = "Current buffer has unsaved edits; save it before restoring the unsaved snapshot of \(target.lastPathComponent)."
+                captureNote = "This document has unsaved edits. Save it before restoring the unsaved snapshot of \(target.lastPathComponent)."
                 return false
             }
             if activePath != project.entryPath, case .refused(let why) = project.switchDocument(to: project.entryPath) {
@@ -376,7 +376,7 @@ extension ShellModel {
             return false
         }
         files.offeredSnapshots.removeAll { $0.id == snapshot.id }
-        captureNote = "Restored \(snapshot.text.utf8.count) bytes of unsaved text into \(target.lastPathComponent) (unsaved; \(snapshot.reason))."
+        captureNote = "Restored the unsaved text of \(target.lastPathComponent) (\(snapshot.reason)). It is not saved yet."
         return true
     }
 
@@ -422,7 +422,7 @@ extension ShellModel {
         for s in offered {
             let alert = NSAlert()
             alert.messageText = "Restore unsaved text for \(s.url.lastPathComponent)?"
-            alert.informativeText = s.summary + "\nRestoring makes the buffer unsaved again; nothing is written to disk until you save."
+            alert.informativeText = s.summary + "\nRestoring puts the text back in the editor, unsaved. The file on disk changes only when you save."
             alert.addButton(withTitle: "Restore")
             alert.addButton(withTitle: "Discard Snapshot")
             alert.addButton(withTitle: "Later")

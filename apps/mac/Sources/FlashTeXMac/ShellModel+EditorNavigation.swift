@@ -263,7 +263,7 @@ extension ShellModel {
         }
         let skipped = (changed.isEmpty ? "" : " Not renamed in \(changed.joined(separator: ", ")): changed since the plan; plan again.")
             + (refused.isEmpty ? "" : " Not renamed in \(refused.joined(separator: ", ")).")
-        editorNavigation.renameStatus = "\(label): \(applied) of \(plan.documents.count) buffer\(plan.documents.count == 1 ? "" : "s") applied (⌘Z undoes it in each document).\(skipped)"
+        editorNavigation.renameStatus = "\(label): \(applied) of \(plan.documents.count) file\(plan.documents.count == 1 ? "" : "s") changed (⌘Z undoes it in each one).\(skipped)"
         if occurrences > 0 { editorNavigation.renamesApplied.append("\(label): \(occurrences)") }
         editorNavigation.renamePlan = nil
         editorNavigation.renameShown = false

@@ -532,7 +532,7 @@ struct ProjectSection: View {
         }
         if kind == .bibliography { parts.append("bibliography source (declared)") }
         switch doc.origin {
-        case .buffer: parts.append("buffer")
+        case .buffer: parts.append("not saved to a file yet")
         case .disk: parts.append("read from disk")
         case .virtual(let source): parts.append("read-only, from \(source)")
         }

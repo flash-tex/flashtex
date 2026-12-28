@@ -397,7 +397,7 @@ extension ShellModel {
     func stepOccurrence(forward: Bool, panel: DiagnosticsPanelState) {
         showLatestProblems()
         let groups = engineV3Problems.groups
-        guard !groups.isEmpty else { navigationNote = "No diagnostics to step through."; return }
+        guard !groups.isEmpty else { navigationNote = "No problems to step through."; return }
         let group: EditorDiagnostics.Group
         if let g = groups.first(where: { $0.id == panel.selection }) {
             group = g
@@ -420,7 +420,7 @@ extension ShellModel {
     /// Return in the panel: the selected group's current occurrence.
     func goToSelectedOccurrence(panel: DiagnosticsPanelState) {
         guard let g = problems.group(id: panel.selection) else {
-            navigationNote = "Select a diagnostic first (↑/↓), then press Return."; return
+            navigationNote = "Select a problem first (↑/↓), then press Return."; return
         }
         goToOccurrence(panel.currentOccurrence(of: g), of: g, panel: panel)
     }
@@ -452,11 +452,11 @@ extension ShellModel {
     @discardableResult
     func copyDiagnosticsAsText(panel: DiagnosticsPanelState?, pasteboard: NSPasteboard = .general) -> String {
         let text = diagnosticsCopyText(panel: panel)
-        guard !text.isEmpty else { navigationNote = "No diagnostics to copy."; return "" }
+        guard !text.isEmpty else { navigationNote = "No problems to copy."; return "" }
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
         let n = text.split(separator: "\n").count
-        navigationNote = "Copied \(n) diagnostic line\(n == 1 ? "" : "s") as text."
+        navigationNote = "Copied \(n) line\(n == 1 ? "" : "s") of problems as text."
         return text
     }
 
@@ -542,7 +542,7 @@ struct DiagnosticsCommands: Commands {
 
     var body: some Commands {
         CommandGroup(after: .pasteboard) {
-            Button("Copy Diagnostics as Text") { model.copyDiagnosticsAsText(panel: panel) }
+            Button("Copy Problems as Text") { model.copyDiagnosticsAsText(panel: panel) }
                 .keyboardShortcut("c", modifiers: [.command, .option])
                 .disabled(panel == nil)
         }
@@ -564,7 +564,7 @@ struct DiagnosticsListView: View {
     /// Identifier of the list for tests and assistive clients.
     static let listIdentifier = "diagnostics.list"
     /// What VoiceOver calls the list.
-    static let listLabel = "Diagnostics"
+    static let listLabel = "Problems"
 
     /// - Parameter panel: the state to use (tests drive the selection through
     ///   it); the view makes its own when nil.
@@ -610,7 +610,7 @@ struct DiagnosticsListView: View {
         let status = model.resultStatus ?? .ok
         VStack(alignment: .leading, spacing: 0) {
             if showsHeader {
-                Text("Diagnostics (\(diags.count)\(problems.groups.count < diags.count ? " in \(problems.groups.count) groups" : "")) — the preview above is still shown; errors are not hidden")
+                Text("Problems (\(diags.count)\(problems.groups.count < diags.count ? " in \(problems.groups.count) groups" : "")) — the preview above is still shown; errors are not hidden")
                     .font(DS.Fonts.header).padding(.horizontal, DS.Space.m).padding(.vertical, DS.Space.xs)
             }
             if let carriedLine = model.chrome.carriedLine {

@@ -449,7 +449,7 @@ final class ProjectDocumentsTests: XCTestCase {
 
         // The Reload From Disk sheet on this tab: chapter.tex's numbers.
         let summary = ShellModel.memberReloadSummary(path: "chapter.tex", buffer: model.activeText, disk: p.diskText(of: "chapter.tex") ?? "", dirty: p.isDirty("chapter.tex"))
-        XCTAssertEqual(summary, "Reload chapter.tex: 20 → 24 bytes, 2 → 2 lines. Other tabs stay open. Its unsaved edits are kept as a snapshot (File › Restore Unsaved Snapshot…).")
+        XCTAssertEqual(summary, "Reload chapter.tex: 2 → 2 lines. Other tabs stay open. Its unsaved edits are kept as a snapshot (File › Restore Unsaved Snapshot…).")
 
         // Clean and active: the editor shows the disk text.
         XCTAssertNil(p.reloadDocumentFromDisk("chapter.tex"))

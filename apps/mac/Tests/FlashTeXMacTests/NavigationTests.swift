@@ -181,7 +181,7 @@ final class NavigationTests: XCTestCase {
         let before = model.selection
         model.goToDiagnostic(forward: true)
         XCTAssertEqual(model.selection, before)
-        XCTAssertEqual(model.navigationNote, "No diagnostic can be selected: 1 error and 1 warning under edited text not underlined until the next compile.")
+        XCTAssertEqual(model.navigationNote, "No problem can be selected: 1 error and 1 warning under edited text not underlined until the next compile.")
     }
 
     @MainActor
@@ -190,7 +190,7 @@ final class NavigationTests: XCTestCase {
         model.replaceProject(entryText: "plain text\n")
         XCTAssertEqual(model.displayedDiagnostics, [])
         model.goToDiagnostic(forward: true)
-        XCTAssertEqual(model.navigationNote, "The last compile has no diagnostics.")
+        XCTAssertEqual(model.navigationNote, "The last compile has no problems.")
         XCTAssertNil(model.selection)
         // Nothing typeset: the caret maps to no glyph, and the note says so.
         model.revealCaretInPreview()
@@ -206,7 +206,7 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(model.navigationNote, "None of the 2 diagnostics has a source in main.tex.")
         model.engineV3Diagnostics = []
         model.goToDiagnostic(forward: true)
-        XCTAssertTrue(model.navigationNote?.contains("no diagnostics") == true, model.navigationNote ?? "nil")
+        XCTAssertTrue(model.navigationNote?.contains("no problems") == true, model.navigationNote ?? "nil")
         XCTAssertNil(model.selection)
     }
 }
@@ -593,7 +593,7 @@ final class NavigationExactnessTests: XCTestCase {
         model.goToDiagnostic(forward: true)
         XCTAssertEqual(model.selection, before2)
         XCTAssertEqual(model.activePath, "main.tex")
-        XCTAssertEqual(model.navigationNote, "No diagnostic can be selected: 1 warning under edited text not underlined until the next compile.")
+        XCTAssertEqual(model.navigationNote, "No problem can be selected: 1 warning under edited text not underlined until the next compile.")
     }
 }
 

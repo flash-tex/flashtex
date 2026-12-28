@@ -196,7 +196,6 @@ extension DocumentConflict {
         case .alreadyExists: "appeared on disk since you chose it"
         case .modifiedDuringSave: "changed while the PDF was being produced"
         }
-        let hashes = [ours.map { "expected \($0.prefix(12))" }, theirs.map { "found \($0.prefix(12))" }].compactMap { $0 }.joined(separator: ", ")
-        return "Export refused: \(url.lastPathComponent) \(what) (\(hashes)); the existing file is kept. Choose the destination again to overwrite."
+        return "Not exported: \(url.lastPathComponent) \(what). Nothing there was replaced. Choose Export PDF… again."
     }
 }
