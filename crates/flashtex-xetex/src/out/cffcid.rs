@@ -10,7 +10,9 @@
 //! * every Font DICT and Private DICT kept (they are small), the global
 //!   and each Font DICT's local subroutines kept at their indices but
 //!   emptied when no kept glyph reaches them, so that no `callsubr` or
-//!   `callgsubr` operand has to change;
+//!   `callgsubr` operand has to change; an INDEX no kept glyph reaches at
+//!   all is left out (FreeType, so Poppler, refuses a font that ends in an
+//!   INDEX without data);
 //! * the Top DICT, Name and String INDEXes as they were, with the offsets
 //!   rewritten (as 5-byte integers).
 //!
@@ -565,6 +567,9 @@ pub fn subset(cff: &[u8], gids: &BTreeSet<u16>) -> R<Vec<u8>> {
         fds,
     } = font;
     let blank_unused = |idx: &Index, used: &BTreeSet<usize>| -> Vec<u8> {
+        if used.is_empty() {
+            return write_index(&[]);
+        }
         let items: Vec<&[u8]> = idx
             .items
             .iter()
@@ -601,7 +606,9 @@ pub fn subset(cff: &[u8], gids: &BTreeSet<u16>) -> R<Vec<u8>> {
     // its Private DICT
     let mut privs: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
     for (k, f) in fds.iter().enumerate() {
-        let subrs = f.subrs.as_ref().map(|s| blank_unused(s, &used_l[k]));
+        let subrs = (f.subrs.as_ref())
+            .filter(|_| !used_l[k].is_empty())
+            .map(|s| blank_unused(s, &used_l[k]));
         let mut rep = BTreeMap::new();
         let mut p = write_dict(&f.private, &BTreeMap::new(), &[19]);
         if subrs.is_some() {
@@ -711,6 +718,11 @@ mod tests {
         let sub = flashtex_pdf::cff::CffFont::parse(&out).unwrap();
         assert!(sub.is_cid_keyed());
         assert_eq!(sub.glyph_count() as usize, gids.len() + 1);
+        // FreeType refuses a font whose last INDEX has no data
+        let written = parse(&out).unwrap();
+        for subrs in written.fds.iter().filter_map(|f| f.subrs.as_ref()) {
+            assert!(subrs.items.iter().any(|(s, e)| e > s));
+        }
         let (a, b) = (parse(table).unwrap(), parse(&out).unwrap());
         let body = |d: &[u8], i: &Index, k: usize| d[i.items[k].0..i.items[k].1].to_vec();
         for (new, &old) in (1u16..).zip(&gids) {

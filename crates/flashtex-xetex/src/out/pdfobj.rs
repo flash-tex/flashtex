@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 pub use super::num::{fmt_num, push_num};
 
 /// A PDF object, or a reference to a named object (`@name`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Obj {
     Null,
     Bool(bool),
@@ -33,7 +33,7 @@ pub enum Obj {
 
 /// A dictionary: its entries in the order written. A later entry for a key
 /// replaces an earlier one ([`Dict::set`]).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Dict(pub Vec<(Vec<u8>, Obj)>);
 
 impl Dict {

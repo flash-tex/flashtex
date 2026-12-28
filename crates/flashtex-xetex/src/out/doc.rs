@@ -654,6 +654,8 @@ pub struct Doc {
     /// dvipdfmx's paper (`paper_width`, `paper_height`) once a page set
     /// it: the default paper, or the last `papersize` special's.
     pub paper: Option<(Fx, Fx)>,
+    /// Whether a page has had `landscape` (dvipdfmx.c's `landscape_mode`).
+    pub landscape: bool,
     pub pages: Vec<std::sync::Arc<Built>>,
     /// The XDV preamble's comment (` XeTeX output ...`): xdvipdfmx's
     /// `/Creator` when the document gives none.
@@ -695,6 +697,9 @@ pub struct Doc {
     /// one and leaves what it held.
     pub scale_factors: Vec<(f64, f64)>,
     pub scale_depth: usize,
+    /// spc_xtx.c's `overlay_name` (`x:initoverlay`): the overlay
+    /// `x:clipoverlay` shows, among the others it hides.
+    pub overlay: Vec<u8>,
 }
 
 /// A pdfdev.c device font: `pdf_dev_locate_font`'s name (a native font's
@@ -745,6 +750,7 @@ impl Doc {
             tracking,
             scale_factors,
             scale_depth,
+            overlay,
             phantom,
             html_anchor,
             html_base,
@@ -757,6 +763,7 @@ impl Doc {
             diagnostics,
             default_paper,
             paper,
+            landscape,
             pages,
             dvi_comment,
             pictures,
@@ -825,6 +832,7 @@ impl Doc {
             tracking,
             scale_factors,
             scale_depth,
+            overlay,
             phantom,
             html_anchor,
             html_base,
@@ -837,6 +845,7 @@ impl Doc {
             diagnostics,
             default_paper,
             paper,
+            landscape,
             dvi_comment,
             pictures,
             bop,

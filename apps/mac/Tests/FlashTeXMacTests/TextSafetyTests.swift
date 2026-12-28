@@ -81,18 +81,84 @@ final class TextSafetyTests: XCTestCase {
         XCTAssertEqual(offered(again), [mine])
     }
 
-    /// Text on offer from before, and then the same file is kept once more:
-    /// the first text is a version (File › Version History…), not gone.
-    func testKeptTextIsAVersionWhenOtherTextIsKeptOverIt() async throws {
+    /// Text on offer from before, and then the same file is kept once more, and
+    /// again after a crash: all are offered, whatever Version History keeps
+    /// (nothing here), until the user restores or discards each.
+    func testEveryTextKeptOfAFileIsOfferedUntilItIsRestoredOrDiscarded() async throws {
+        let keeps = VersionHistoryRecorder.shared.enabled
+        VersionHistoryRecorder.shared.enabled = false
+        defer { VersionHistoryRecorder.shared.enabled = keeps }
         let first = try await launch()
         first.preserveDirtyText(source + "% first\n", at: main, reason: "quit without saving")
         let second = try await launch()
         XCTAssertEqual(offered(second), [source + "% first\n"])
         second.updateActiveText(source + "% second\n")
         second.preserveDirtyBuffers(reason: "quit without saving")
-        let history = VersionHistoryRecorder.shared.history(for: main)
-        let versions = await VersionHistoryRecorder.shared.after { history.versions().filter(\.pinned).compactMap { history.text($0) } }
-        XCTAssertEqual(versions, [source + "% first\n"])
+        let third = try await launch()
+        XCTAssertEqual(offered(third), [source + "% second\n", source + "% first\n"])
+        chmod(root.path, 0o555)
+        third.updateActiveText(source + "% third\n")
+        XCTAssertFalse(third.saveTex())
+        crash(third)
+        chmod(root.path, 0o755)
+        let fourth = try await launch()
+        XCTAssertEqual(offered(fourth), ["third", "second", "first"].map { source + "% \($0)\n" })
+
+        fourth.discardDirtySnapshot(fourth.files.offeredSnapshots[1])
+        fourth.restoreDirtySnapshot(fourth.files.offeredSnapshots[1])
+        XCTAssertEqual(fourth.activeText, source + "% first\n")
+        XCTAssertTrue(fourth.saveTex())
+        XCTAssertEqual(offered(fourth), [source + "% third\n"])
+        let fifth = try await launch()
+        XCTAssertEqual(offered(fifth), [source + "% third\n"])
+    }
+
+    /// A document that stays open is kept each time its save is refused: that
+    /// is one text as it changes, not one more offer each time.
+    func testAnOpenDocumentKeptAgainIsOneOffer() async throws {
+        let model = try await launch(chapter: true)
+        try "Theirs.\n".write(to: one, atomically: true, encoding: .utf8)
+        for text in ["One, a.\n", "One, b.\n", "One, c.\n"] {
+            model.updateActiveText(text)
+            guard case .conflict = model.project.saveDocumentNow("ch/one.tex") else { return XCTFail(model.project.status) }
+        }
+        model.preserveDirtyBuffers(reason: "quit without saving")
+        let next = try await launch(chapter: true)
+        XCTAssertEqual(offered(next), ["One, c.\n"])
+    }
+
+    /// Without the bundled helper the app writes the file itself: off the main
+    /// thread, and on the disk before the old file goes, so a power cut or a
+    /// disk that fails leaves the old one whole.
+    func testADirectSaveIsOnTheDiskBeforeItReplacesTheFile() async throws {
+        let real = DocumentFilesState.forceToDisk, file = main, seen = Seen()
+        defer { DocumentFilesState.forceToDisk = real }
+        DocumentFilesState.forceToDisk = { fd in
+            seen.note((try? String(contentsOf: file, encoding: .utf8)) ?? "gone")
+            return EIO
+        }
+        let model = try await launch()
+        model.updateActiveText(source + "% mine\n")
+        XCTAssertTrue(model.saveEntryTexInBackground())
+        XCTAssertTrue(model.files.backgroundSavesInFlight, "not made on the main thread")
+        try await ShellModelBridgeTests.waitUntil { !model.files.backgroundSavesInFlight }
+        XCTAssertEqual(seen.texts, [source], "the old file was still there")
+        XCTAssertEqual(seen.onMain, false)
+        XCTAssertEqual(try disk(main), source)
+        XCTAssertEqual(model.files.saveFailures.count, 1)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path).sorted(), ["ch", "main.tex"])
+
+        DocumentFilesState.forceToDisk = real
+        XCTAssertTrue(model.saveEntryTexInBackground())
+        try await ShellModelBridgeTests.waitUntil { !model.files.backgroundSavesInFlight }
+        XCTAssertEqual(try disk(main), source + "% mine\n")
+        XCTAssertFalse(model.isDirty)
+    }
+
+    private final class Seen: @unchecked Sendable {
+        private(set) var texts: [String] = []
+        private(set) var onMain: Bool?
+        func note(_ text: String) { texts.append(text); onMain = Thread.isMainThread }
     }
 
     /// With autosave off, and while a file waits for the answer to a change on
@@ -115,7 +181,7 @@ final class TextSafetyTests: XCTestCase {
         afterOff.flushPendingAutosave(inBackground: true)
         crash(afterOff)
         let afterConflict = try await launch(chapter: true)
-        XCTAssertEqual(offered(afterConflict), ["One, two, three.\n"])
+        XCTAssertEqual(offered(afterConflict), ["One, two, three.\n", "One, mine.\n"], "one text of the open document, and the one on offer before")
         XCTAssertEqual(try disk(one), "Theirs.\n")
     }
 

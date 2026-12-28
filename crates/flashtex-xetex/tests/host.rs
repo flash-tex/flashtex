@@ -6,7 +6,7 @@
 //! outlives the host. Needs TeX Live (the format is FlashTeX's own, built
 //! from it); skipped without.
 
-use flashtex_display_list::client::{Client, CompileRequest, Event};
+use flashtex_display_list::client::{Client, CompileRequest, Edit, Event};
 use flashtex_display_list::json::Json;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -284,6 +284,59 @@ fn cancels_are_never_lost_in(inproc: &str) {
         let (_, done) = events(&mut c, id + 1);
         assert_eq!(done.str_field("status"), Some("ok"), "{done:?}");
     }
+    drop(alarm);
+    c.bye().unwrap();
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A change that cannot be made (here past the end of the file) is an
+/// `ERROR` of its compile even when a newer compile waits and that one is
+/// skipped: the newer one lacks the change too, and nothing said so.
+#[test]
+fn a_change_that_fails_is_reported_when_a_newer_compile_waits() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = scratch("failed-change");
+    let (proj, out) = project(&dir, LOOP);
+    std::fs::write(
+        proj.join("ends.tex"),
+        "\\documentclass{article}\n\\begin{document}\nx\n\\end{document}\n",
+    )
+    .unwrap();
+    let h = start(&dir);
+    let alarm = deadline(h.child.id(), 600);
+    let mut c = Client::connect(&h.sock).unwrap();
+    let mut skipped = 0;
+    for i in 0..10i64 {
+        let id = 1 + 3 * i;
+        c.compile(&request(id, &proj, &out)).unwrap();
+        let mut newer = CompileRequest::new(id + 1, proj.to_str().unwrap(), "ends.tex");
+        newer.output_dir = Some(out.clone());
+        let mut bad = newer.clone();
+        bad.edits = vec![Edit {
+            path: "ends.tex".into(),
+            offset: 1_000_000,
+            delete: 0,
+            insert: "y".into(),
+        }];
+        c.compile(&bad).unwrap();
+        newer.id = id + 2;
+        c.compile(&newer).unwrap();
+        let (ev, done) = events(&mut c, id + 1);
+        skipped += (done.str_field("status") == Some("cancelled")) as i32;
+        assert!(
+            ev.iter().any(|e| matches!(e, Event::Error(j)
+                if j.int_field("id") == Some(id + 1) && j.str_field("code") == Some("files"))),
+            "no ERROR of compile {}: {done:?}",
+            id + 1
+        );
+        let (_, done) = events(&mut c, id + 2);
+        assert_eq!(done.str_field("status"), Some("ok"), "{done:?}");
+    }
+    assert!(skipped > 0, "no compile was skipped");
     drop(alarm);
     c.bye().unwrap();
     drop(h);
@@ -1902,7 +1955,7 @@ fn an_s0_saved_after_a_keystroke_is_the_one_saved_at_once() {
         // nonce of the file written: S₀ refers to it, so it is masked
         // here; the nonce follows the base's magic)
         let base = std::fs::read(&files[1]).unwrap();
-        let magic = b"flashtex xetex S0 base v1";
+        let magic = b"flashtex xetex S0 base v2";
         let at = base
             .windows(magic.len())
             .position(|w| w == magic)
@@ -1918,6 +1971,8 @@ fn an_s0_saved_after_a_keystroke_is_the_one_saved_at_once() {
             .collect();
         assert_eq!(refs.len(), 1, "{tag}: S0 refers to its base once");
         s0[refs[0]..refs[0] + 16].fill(0);
+        // (the seal, a hash of the whole file, goes with the nonce)
+        s0.truncate(s0.len() - flashtex_engine::persist::SEAL);
         s0
     };
     // where two files differ: the header's length, the first differing

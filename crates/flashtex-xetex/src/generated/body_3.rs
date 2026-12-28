@@ -7048,11 +7048,15 @@ impl Globals {
     /// has one and `c` is not the character of a ligature, which is mapped
     /// already. ML\TeX's substitution of a missing character is not
     /// re-specified, because `mltex_enabled_p` is always false here; so `err_p`
-    /// is not used.
+    /// is not used. `c` is a `quarterword`, 16~bits in C: above "FFFF its low half
+    /// is looked up (character "10000 of cmr10 is its character~0).
     /// @<Declare additional functions for ML\TeX
     // §1715
     pub fn effective_char(&mut self, mut err_p: bool, mut f: internal_font_number, mut c: quarterword) -> i32 {
         let mut effective_char: i32 = 0;
+        if (c > 65535i32) {
+            c = (c % 65536i32);
+        }
         if ((!self.xtx_ligature_present) && ((*self.font_mapping.at::<9001>(crate::ix::U((f) as usize))) != nil)) {
             c = self.apply_tfm_font_mapping((*self.font_mapping.at::<9001>(crate::ix::U((f) as usize))), c);
         }
@@ -7079,6 +7083,9 @@ impl Globals {
     // §1716
     pub fn effective_char_info(&mut self, mut f: internal_font_number, mut c: quarterword) -> four_quarters {
         let mut effective_char_info: four_quarters = four_quarters::default();
+        if (c > 65535i32) {
+            c = (c % 65536i32);
+        }
         if ((!self.xtx_ligature_present) && ((*self.font_mapping.at::<9001>(crate::ix::U((f) as usize))) != nil)) {
             c = self.apply_tfm_font_mapping((*self.font_mapping.at::<9001>(crate::ix::U((f) as usize))), c);
         }

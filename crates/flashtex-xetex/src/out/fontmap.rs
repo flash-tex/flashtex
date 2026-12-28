@@ -6,7 +6,9 @@
 //! is `tfmname [psname] ["ps code"] [<file.enc] [<file.pfb]`, with `<<`
 //! (include whole) and `<[` (encoding) prefixes; `SlantFont` and
 //! `ExtendFont` in the quoted code. Lines starting with `%`, `#`, `*`, `;`
-//! or blank are comments.
+//! or blank are comments. A document's own maps (`\pdfmapfile`,
+//! `\pdfmapline`) may also have dvipdfm's lines, `tfmname enc font -s slant
+//! -e extend ...` ([`is_pdfm_mapline`]).
 
 use std::collections::HashMap;
 use std::hash::BuildHasherDefault;
@@ -23,19 +25,44 @@ pub struct MapEntry {
     pub extend: i32,
 }
 
-/// A font map: the first entry for each TFM name wins (a later line for a
-/// name already mapped is ignored).
+/// What a map line does to the map (fontmap.c's `FONTMAP_RMODE_*`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapMode {
+    /// No prefix: the entry replaces the TFM name's.
+    Replace,
+    /// `+`: the entry is added unless the TFM name has one.
+    Append,
+    /// `-`: the TFM name's entry goes.
+    Remove,
+}
+
+impl MapMode {
+    /// The mode of a `mapline` or `mapfile` argument, and what follows its
+    /// prefix. (pdfTeX's `=` is none of xdvipdfmx's: it is the first
+    /// character of the TFM or file name.)
+    pub fn of(arg: &[u8]) -> (MapMode, &[u8]) {
+        let (mode, rest) = match arg.trim_ascii_start() {
+            [b'-', r @ ..] => (MapMode::Remove, r),
+            [b'+', r @ ..] => (MapMode::Append, r),
+            r => (MapMode::Replace, r),
+        };
+        (mode, rest.trim_ascii_start())
+    }
+}
+
+/// A font map: the first entry for each TFM name of the map file wins (TeX
+/// Live's `pdftex.map` has one for each).
 ///
 /// TeX Live's `pdftex.map` has 46,000 lines (5.5 MB) and a document uses
 /// a few of them, so the map is indexed by TFM name when read and a line
 /// is parsed only when its font is asked for ([`FontMap::get`]); what
-/// `x:fontmapline` changes is kept beside the file's lines.
+/// a document's map specials change is kept beside the file's lines.
 #[derive(Clone, Debug, Default)]
 pub struct FontMap {
     /// The map file's lines, indexed: shared by the runs of a resident
     /// engine while the file is unchanged (`crate::out::fonts::FontCache`).
     base: std::sync::Arc<MapIndex>,
-    /// The entries `x:fontmapline` added or replaced, or removed (`None`).
+    /// The entries the map specials added or replaced, or removed (`None`).
     changed: HashMap<Vec<u8>, Option<MapEntry>>,
 }
 
@@ -106,29 +133,48 @@ impl FontMap {
         }
     }
 
-    /// `x:fontmapline` / `pdf:mapline`: `+line` adds unless present,
-    /// `=line` replaces, `-line` removes, a bare line adds.
+    /// `pdf:mapline` and `x:fontmapline` (`spc_handler_pdfm_mapline`):
+    /// `+line` adds unless present, `-tfm` removes, a bare line replaces.
     pub fn apply_line(&mut self, line: &[u8]) {
-        let (mode, rest) = match line.first() {
-            Some(b'+') => (b'+', &line[1..]),
-            Some(b'=') => (b'=', &line[1..]),
-            Some(b'-') => (b'-', &line[1..]),
-            _ => (b'+', line),
-        };
-        let Some(e) = parse_line(rest) else {
-            return;
-        };
+        let (mode, line) = MapMode::of(line);
+        if mode == MapMode::Remove {
+            let end = line.iter().position(u8::is_ascii_whitespace);
+            self.changed
+                .insert(line[..end.unwrap_or(line.len())].to_vec(), None);
+        } else if let Some(e) = parse_any(line, is_pdfm_mapline(line)) {
+            self.apply(mode, e);
+        }
+    }
+
+    /// `pdf:mapfile` and `x:fontmapfile`: every line of the map file `data`
+    /// (`pdf_load_fontmap_file`). A `%` starts a comment anywhere, and a
+    /// line of the other format than the lines before it is ignored.
+    pub fn apply_file(&mut self, mode: MapMode, data: &[u8]) {
+        let mut format = 0;
+        for line in data.split(|&c| c == b'\n' || c == b'\r') {
+            let line = line.split(|&c| c == b'%').next().unwrap_or(line);
+            if line.trim_ascii().is_empty() {
+                continue;
+            }
+            let m = is_pdfm_mapline(line);
+            if format * m < 0 {
+                continue;
+            }
+            format += m;
+            if let Some(e) = parse_any(line, format) {
+                self.apply(mode, e);
+            }
+        }
+    }
+
+    fn apply(&mut self, mode: MapMode, e: MapEntry) {
         match mode {
-            b'-' => {
-                self.changed.insert(e.tfm.clone(), None);
+            MapMode::Remove => {
+                self.changed.insert(e.tfm, None);
             }
-            b'=' => {
-                self.changed.insert(e.tfm.clone(), Some(e));
-            }
+            MapMode::Append if self.contains(&e.tfm) => {}
             _ => {
-                if !self.contains(&e.tfm) {
-                    self.changed.insert(e.tfm.clone(), Some(e));
-                }
+                self.changed.insert(e.tfm.clone(), Some(e));
             }
         }
     }
@@ -233,6 +279,78 @@ fn tfm_of(line: &[u8]) -> Option<&[u8]> {
         }
     }
     None
+}
+
+/// fontmap.c's `is_pdfm_mapline`: more than 0 for a line of dvipdfm's
+/// format, less for one of dvips's and pdfTeX's (it has a `"` or `<`), 0
+/// for two words, `tfmname psname`.
+fn is_pdfm_mapline(line: &[u8]) -> i32 {
+    if line.iter().any(|c| matches!(c, b'"' | b'<')) {
+        return -1;
+    }
+    let mut words = 0;
+    for w in line
+        .split(|c| matches!(c, b' ' | b'\t'))
+        .filter(|w| !w.is_empty())
+    {
+        if w[0] == b'-' {
+            return 1;
+        }
+        words += 1;
+    }
+    i32::from(words != 2)
+}
+
+/// A map line of format `format` ([`is_pdfm_mapline`]).
+fn parse_any(line: &[u8], format: i32) -> Option<MapEntry> {
+    if format > 0 {
+        parse_dvipdfm_line(line)
+    } else {
+        parse_line(line)
+    }
+}
+
+/// `tfmname [enc] [font] [-s slant] [-e extend] ...`, as fontmap.c's
+/// `fontmap_parse_mapdef_dpm` and `fill_in_defaults` read it: `none` or
+/// `default` for no encoding and for the TFM name as the font's. An option
+/// that does not read loses the line. `-b` (fake bold) and the options of
+/// composite fonts are read and have no effect here.
+fn parse_dvipdfm_line(line: &[u8]) -> Option<MapEntry> {
+    let mut words = line
+        .split(u8::is_ascii_whitespace)
+        .filter(|w| !w.is_empty())
+        .peekable();
+    let mut e = MapEntry {
+        tfm: words.next()?.to_vec(),
+        ..MapEntry::default()
+    };
+    let mut field = || {
+        let w = words.next_if(|w| w[0] != b'-')?;
+        Some(w.to_vec()).filter(|w| !matches!(w.as_slice(), b"none" | b"default"))
+    };
+    e.enc_file = field();
+    e.font_file = field();
+    while let Some(w) = words.next() {
+        let [b'-', opt, value @ ..] = w else {
+            return None;
+        };
+        if *opt == b'r' {
+            continue;
+        }
+        // (`-s .2` and `-s.2`)
+        let value = match value {
+            [] => words.next()?,
+            v => v,
+        };
+        let number = || std::str::from_utf8(value).ok()?.parse::<f64>().ok();
+        match opt {
+            b's' => e.slant = (number()? * 1000.0).round() as i32,
+            b'e' => e.extend = (number().filter(|v| *v > 0.0)? * 1000.0).round() as i32,
+            b'b' | b'i' | b'p' | b'u' | b'v' | b'l' | b'm' | b'w' => {}
+            _ => return None,
+        }
+    }
+    Some(e)
 }
 
 fn parse_line(line: &[u8]) -> Option<MapEntry> {
@@ -436,14 +554,49 @@ mod tests {
         let e = m.get(b"pcrr8rn").unwrap();
         assert_eq!(e.extend, 820);
         assert_eq!(e.font_file.as_deref(), Some(&b"ucrr8a.pfb"[..]));
+        let file = |m: &FontMap| m.get(b"cmr10").and_then(|e| e.font_file);
         let mut m = m;
+        m.apply_line(b"+cmr10 CMR10X <x.pfb");
+        assert_eq!(file(&m).as_deref(), Some(&b"cmr10.pfb"[..]));
         m.apply_line(b"=cmr10 CMR10X <x.pfb");
-        assert_eq!(
-            m.get(b"cmr10").unwrap().font_file.as_deref(),
-            Some(&b"x.pfb"[..])
-        );
+        assert_eq!(file(&m).as_deref(), Some(&b"cmr10.pfb"[..]));
+        m.apply_line(b"cmr10 CMR10X <x.pfb");
+        assert_eq!(file(&m).as_deref(), Some(&b"x.pfb"[..]));
         m.apply_line(b"-cmr10");
         assert!(m.get(b"cmr10").is_none());
+    }
+
+    /// dvipdfm's lines, and a map file of a document's own.
+    #[test]
+    fn dvipdfm_lines_and_map_files() {
+        let mut m = FontMap::parse(b"cmr10 CMR10 <cmr10.pfb\n");
+        m.apply_line(b"foo 8r utmr8a -s .167 -e1.5 -r");
+        assert_eq!(
+            m.get(b"foo"),
+            Some(MapEntry {
+                tfm: b"foo".to_vec(),
+                enc_file: Some(b"8r".to_vec()),
+                font_file: Some(b"utmr8a".to_vec()),
+                slant: 167,
+                extend: 1500,
+                ..MapEntry::default()
+            })
+        );
+        m.apply_line(b"bar none cmti10 -q");
+        assert_eq!(m.get(b"bar"), None);
+        let file = b"% a map\ncmr10 CMR10 <mine.pfb % mine\n\nfoo none cmti10\nbaz BAZ <b.pfb\n";
+        let font = |m: &FontMap, n: &[u8]| m.get(n).and_then(|e| e.font_file).unwrap_or_default();
+        let mut added = m.clone();
+        added.apply_file(MapMode::Append, file);
+        assert_eq!(font(&added, b"cmr10"), b"cmr10.pfb");
+        assert_eq!(font(&added, b"baz"), b"b.pfb");
+        // (a dvipdfm line in a file of pdfTeX's)
+        assert_eq!(font(&added, b"foo"), b"utmr8a");
+        m.apply_file(MapMode::Replace, file);
+        assert_eq!(font(&m, b"cmr10"), b"mine.pfb");
+        m.apply_file(MapMode::Remove, file);
+        assert_eq!(m.get(b"cmr10"), None);
+        assert_eq!(font(&m, b"foo"), b"utmr8a");
     }
 
     /// The map as it was read before the index: every line parsed, the
@@ -456,21 +609,16 @@ mod tests {
             }
         }
         for l in lines {
-            let (mode, rest) = match l.first() {
-                Some(b'+') => (b'+', &l[1..]),
-                Some(b'=') => (b'=', &l[1..]),
-                Some(b'-') => (b'-', &l[1..]),
-                _ => (b'+', *l),
-            };
+            let (mode, rest) = MapMode::of(l);
             let Some(e) = parse_line(rest) else { continue };
             match mode {
-                b'-' => {
+                MapMode::Remove => {
                     m.remove(&e.tfm);
                 }
-                b'=' => {
+                MapMode::Replace => {
                     m.insert(e.tfm.clone(), e);
                 }
-                _ => {
+                MapMode::Append => {
                     m.entry(e.tfm.clone()).or_insert(e);
                 }
             }
@@ -484,7 +632,7 @@ mod tests {
             cmr7 CMR7 \"unterminated\n<< only.pfb\ncmr7 SECOND\n\tcmr8\t7 CMR8\n;x\n";
         let lines: [&[u8]; 6] = [
             b"+cmr5 NEW",
-            b"=cmr6 REPL <r.pfb",
+            b"cmr6 REPL <r.pfb",
             b"-cmr7",
             b"+cmr7 BACK",
             b"cmr9 NINE",

@@ -152,6 +152,16 @@ fn miss_hit_touch_change_and_shadow() {
     assert!(c.last.built);
     assert_eq!(p6, p4);
 
+    // Damaged on disk (one bit, the same length): made again, not loaded.
+    let whole = std::fs::read(&p6).unwrap();
+    let mut bad = whole.clone();
+    bad[whole.len() / 2] ^= 1;
+    std::fs::write(&p6, &bad).unwrap();
+    let p7 = c.ensure("mini", "mini", &mut r).unwrap();
+    assert!(c.last.built, "a damaged format was believed");
+    assert_eq!(c.last.stale_reason.as_deref(), Some("format file damaged"));
+    assert_eq!(std::fs::read(&p7).unwrap(), whole);
+
     let _ = std::fs::remove_dir_all(&d);
 }
 
