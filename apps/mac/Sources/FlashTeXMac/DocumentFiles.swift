@@ -1217,6 +1217,7 @@ extension ShellModel {
     enum ReplacementAuthorization: Equatable { case proceed(discarding: RecoverableBuffer?), refused(OpenOutcome) }
 
     func authorizeProjectReplacement(_ dirty: DirtyDisposition, before action: String) -> ReplacementAuthorization {
+        commitComposition()
         guard hasUnsavedDocuments else { return .proceed(discarding: nil) }
         switch dirty {
         case .none:
