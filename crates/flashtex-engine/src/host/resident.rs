@@ -606,6 +606,9 @@ struct Doc {
     /// signature then (`None`: unknown, so it is compared again).
     texts: HashMap<String, Text>,
     tools: DocTools,
+    /// The document was typeset once more for pages nothing held, since the
+    /// client's last edit (`lacks` in `Engine::compile`).
+    gap_filled: bool,
     /// A run from the format was stopped by newer work (past S₀, which it
     /// keeps): S₀ is persisted after the next compile that completes, not
     /// while that work waits.
@@ -1509,6 +1512,7 @@ impl Engine {
             compiles: 0,
             texts: HashMap::new(),
             tools: DocTools::default(),
+            gap_filled: false,
             s0_unsaved: false,
             s0_taken_saved: 0,
             s0_when_idle: false,
@@ -1764,6 +1768,7 @@ impl Engine {
         });
         let mut gap = None;
         if cause.is_none() && has_edits(&req) {
+            doc.gap_filled = false;
             self.keys.push(t0);
             self.keys.drain(..self.keys.len().saturating_sub(GAPS + 1));
             let gaps = self.keys.windows(2).map(|k| k[1] - k[0]);
@@ -2571,6 +2576,10 @@ impl Engine {
         }
         server::send_json(&out, kind::DONE, &Json::Obj(kv));
         let failed = result.is_err();
+        // (pages of the finished document that nothing holds to send)
+        let lacks = matches!(&result, Ok(r) if !r.paused && !r.fatal && !r.deferred)
+            && !t.broken
+            && t.missing.range(..count as u32).next().is_some();
         let cold = matches!(mode.as_str(), "cold");
         let preamble = matches!(&result, Ok(r) if r.restart_preamble);
         let fatal = matches!(&result, Ok(r) if r.fatal);
@@ -2609,6 +2618,18 @@ impl Engine {
         }
         if cancelled {
             return;
+        }
+        // A document is not settled with a page the host cannot send: it is
+        // typeset once more, from the format, with the text it has (once a
+        // text: `Doc::gap_filled`). No known way leads here; one did, and the
+        // pages stayed away until something changed on them.
+        if lacks && conn.queued.load(Ordering::SeqCst) == 0 {
+            let doc = self.doc.as_mut().unwrap();
+            if !std::mem::replace(&mut doc.gap_filled, true) {
+                eprintln!("flashtex-host: pages are missing: the document is typeset again");
+                doc.session.typeset_whole("a page the host does not have");
+                return self.compile(conn, follow_up(req), Instant::now(), Some("tools"));
+            }
         }
         // A compile that stopped on a fatal error runs no tool, as latexmk
         // runs none after a run with errors: makeindex would index the

@@ -8825,6 +8825,11 @@ impl Session {
         self.paused.is_some() || self.owed_stopped
     }
 
+    /// The next compile runs from the format, whatever has changed.
+    pub fn typeset_whole(&mut self, why: &str) {
+        self.force_cold = Some(why.into());
+    }
+
     /// A reopen loaded a stored S₁ or ladder and the fills from it have not
     /// run (nor were they skipped for kept pages it confirmed): the pages
     /// before its last rung are not this process's yet, and the host may
