@@ -1,6 +1,7 @@
 import AppKit
 import XCTest
 import FlashTeXDisplayListV3
+import FlashTeXEditorCore
 @testable import FlashTeXMac
 
 /// The host's copy of a document is the editor's text, byte for byte, after
@@ -135,6 +136,75 @@ final class EngineV3SameTextTests: XCTestCase {
         try await assertHostHas(model.documents[1].text, s, path: "ch.tex", "the other tab's file")
         try await assertHostHas(model.documents[0].text, s, "the file typed in")
         XCTAssertTrue(model.documents[0].text.contains("last wordsx"))
+    }
+
+    /// A second tab `ch.tex`, sent to the host; the editor still shows `main.tex`.
+    private func chapter(_ model: ShellModel, _ s: EngineV3Session) async throws {
+        model.documents.append(.init(path: "ch.tex", text: String(repeating: "chapter words\n", count: 40)))
+        let done = s.doneCount
+        s.compileNow(model: model)
+        try await waitUntil("the chapter sent") { s.doneCount > done && !s.compiling }
+    }
+
+    /// A tab not shown takes a change of the same length that no compile has
+    /// sent yet (a rename's other file); the user goes to it and types.
+    func testAKeyInATabChangedWhileHidden() async throws {
+        let model = ShellModel()
+        let (window, tv, s) = try await editor(model)
+        defer { s.stop(); window.contentView = nil }
+        s.sameTextCheckAfter = 60 // (the idle comparison would mend it too)
+        try await chapter(model, s)
+        model.documents[1].text = model.documents[1].text.replacingOccurrences(of: "chapter", with: "CHAPTER")
+        model.activePath = "ch.tex"
+        try await waitUntil("the editor showing the chapter") {
+            (tv.delegate as? SourceEditorView.Coordinator)?.lastDocumentID == model.editorDocumentIdentity
+                && SourceEditorView.nativeText(of: tv) == model.documents[1].text
+        }
+        tv.setSelectedRange(NSRange(location: 7, length: 0))
+        key(s) { tv.insertText("x", replacementRange: tv.selectedRange()) }
+        XCTAssertTrue(model.documents[1].text.hasPrefix("CHAPTERx words"))
+        try await assertHostHas(model.documents[1].text, s, path: "ch.tex", "the tab changed while hidden")
+        // In step again: the next key goes out by itself.
+        let sent = s.fastEditsSent
+        key(s) { tv.insertText("y", replacementRange: tv.selectedRange()) }
+        XCTAssertEqual(s.fastEditsSent, sent + 1, "the next key went out at once")
+        try await assertHostHas(model.documents[1].text, s, path: "ch.tex", "the key after it")
+        XCTAssertEqual(s.driftsMended, 0)
+    }
+
+    /// An edit of a tab not shown (a rename, Replace All) is compiled without a key.
+    func testAnEditOfAHiddenTabIsCompiled() async throws {
+        let model = ShellModel()
+        let (window, _, s) = try await editor(model)
+        defer { s.stop(); window.contentView = nil }
+        try await chapter(model, s)
+        let text = model.documents[1].text
+        let plan = try XCTUnwrap(ProjectSearch.FileEdits.make(path: "ch.tex", text: text, edits: [.init(location: 0, length: 7, text: "CHAPTER")]))
+        let done = s.doneCount
+        XCTAssertNil(model.editOpenDocument(plan, actionName: "Rename Symbol"))
+        try await waitUntil("a compile of the hidden edit") { s.doneCount > done }
+        try await assertHostHas(model.documents[1].text, s, path: "ch.tex", "the hidden tab's edit")
+        XCTAssertTrue(model.documents[1].text.hasPrefix("CHAPTER words"))
+    }
+
+    /// Two tabs not shown changed by one rename: one compile is asked for, and both reach the host.
+    func testEditsOfHiddenTabsCompileOnce() async throws {
+        let model = ShellModel()
+        let (window, _, s) = try await editor(model)
+        defer { s.stop(); window.contentView = nil }
+        model.documents.append(.init(path: "ch2.tex", text: "second chapter\n"))
+        try await chapter(model, s)
+        let asked = model.fileChanges, done = s.doneCount
+        for path in ["ch.tex", "ch2.tex"] {
+            let text = try XCTUnwrap(model.documents.first { $0.path == path }?.text)
+            let at = (text as NSString).range(of: "chapter")
+            let plan = try XCTUnwrap(ProjectSearch.FileEdits.make(path: path, text: text, edits: [.init(location: at.location, length: at.length, text: "CHAPTER")]))
+            XCTAssertNil(model.editOpenDocument(plan, actionName: "Rename Symbol"))
+        }
+        try await waitUntil("a compile of the hidden edits") { s.doneCount > done }
+        XCTAssertEqual(model.fileChanges, asked + 1)
+        try await assertHostHas("second CHAPTER\n", s, path: "ch2.tex", "the second hidden tab")
+        try await assertHostHas(model.documents[2].text, s, path: "ch.tex", "the first hidden tab")
     }
 
     /// The host refuses an edit (here past the end of a file cut short): it is sent the whole text.

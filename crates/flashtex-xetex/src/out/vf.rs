@@ -268,7 +268,7 @@ impl Tfm {
 
 /// A font a VF file defines (`vf.c`'s `font_def`, less what locating it
 /// gives).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct VfFontDef {
     /// The number the packets select it by.
     pub font_id: i32,

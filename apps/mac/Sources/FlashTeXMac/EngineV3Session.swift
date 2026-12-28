@@ -467,6 +467,9 @@ final class EngineV3Session {
     /// slowly (a malformed font that crashes it after a long compile) never
     /// fits three restarts in the minute, and must stop all the same.
     @ObservationIgnored private var restartsWithoutDone = 0
+    /// `restart` gave up (`phase` `.failed`): the text at hand ends the
+    /// engine, so the next edit tries once more (`textChanged`).
+    @ObservationIgnored private var gaveUpOnText = false
     @ObservationIgnored private var stopping = false
     /// Bumped by every host launch and by `stop()`: an event or a HELLO
     /// exchange started for an earlier host (replaced, or stopped) carries
@@ -934,6 +937,13 @@ final class EngineV3Session {
             : "no output for \(EngineV3StallBound.describe(EngineV3StallBound.silentLimit(explicit: explicit)))"
         let next = EngineV3StallBound.describe(EngineV3StallBound.seconds(explicit: true))
         log("stopping the host while typesetting: \(why); \(Int(worked)) s of processor time, silent for \(Int(silent)) s")
+        // The text was edited while it ran: what looped is the text before
+        // that edit, so the text at hand compiles on the fresh host.
+        if let t = typesettingID, lastSentID > t {
+            stopRunningCompile(statusNote: "starting again: \(why) on the text before your last edit", firstError: nil)
+            stalledTexts = [:] // (no text is held; a ⌘B while the host starts still gets its long limit, `compileNow`)
+            return
+        }
         stopRunningCompile(statusNote: "stopped · \(why) · ⌘B compiles with a \(next) limit",
                            firstError: "TeX did not finish: \(why). The compile was stopped. Compile Again allows up to \(next).")
     }
@@ -1035,7 +1045,9 @@ final class EngineV3Session {
         restarts = restarts.filter { $0.timeIntervalSinceNow > -Self.restartWindowSeconds } + [Date()]
         restartsWithoutDone += 1
         guard restarts.count <= 3, restartsWithoutDone <= 3 else {
-            phase = .failed("The preview stopped repeatedly (\(why)). Press ⌘B to start it again.")
+            log("not restarting the host: \(why)")
+            gaveUpOnText = true
+            phase = .failed("The preview stopped repeatedly on this text. Your next edit, or ⌘B, starts it again.")
             return
         }
         log("restarting the host: \(why)")
@@ -1232,7 +1244,8 @@ final class EngineV3Session {
         defer {
             if !sent {
                 fastAnchors = [:]
-                hostStep.missed(r, delta: delta, marked: tv.hasMarkedText(), whole: r.location == 0 && r.length == storage.length)
+                let whole = r.location == 0 && r.length == storage.length
+                hostStep.missed(r, delta: delta, marked: tv.hasMarkedText(), whole: whole && hostHasText(of: storage, in: tv))
                 if tv.hasMarkedText() { scheduleSameTextCheck() } // given up, it ends in no edit and no compile
             }
         }
@@ -1278,6 +1291,23 @@ final class EngineV3Session {
         attend.typed(.init(path: path, utf16: NSMaxRange(r)))
         fastSentID[path] = req.id
         fastEditsSent &+= 1
+    }
+
+    /// Whether the host was sent, for the document the editor shows, the text
+    /// it now shows whole (a tab switch, a reload). Not when that document
+    /// was changed while hidden (a rename, Replace All) and no compile has
+    /// taken it yet: the first key would be spliced into the old text, and
+    /// with a change of the same length nothing told the two apart until the
+    /// host's files were next compared. One comparison at each replaced text,
+    /// none at a key.
+    private func hostHasText(of storage: NSTextStorage, in tv: NSTextView) -> Bool {
+        guard let model else { return false }
+        if let shown = (tv.delegate as? SourceEditorView.Coordinator)?.lastDocumentID, shown != model.editorDocumentIdentity { return false }
+        let path = model.activePath
+        // (by the model's text, which a text replaced whole comes from, and
+        // the storage's length: its string is not copied out)
+        guard !fastPending.contains(path), let held = sentTexts[path] else { return false }
+        return held.sameBytes(as: model.activeText) && held.utf16.count == storage.length
     }
 
     /// The roots a host compiling `model`'s project must be confined to, or
@@ -1496,6 +1526,12 @@ final class EngineV3Session {
             hostStep.modelChanged(outside: caretEditorOutOfStep)
             problemHold.lastEditNs = MonotonicClock.nowNs()
         }
+        if gaveUpOnText, case .failed = phase, model.autoCompile {
+            // (once: the counts stay, so another stop gives up at once)
+            gaveUpOnText = false
+            restarts = []
+            start(model: model)
+        }
         guard phase == .ready, connection != nil else { return }
         let now = MonotonicClock.nowNs()
         let path = model.activePath
@@ -1553,6 +1589,7 @@ final class EngineV3Session {
         case .idle, .failed:
             restarts = []
             restartsWithoutDone = 0
+            gaveUpOnText = false
             start(model: model)
         }
     }
@@ -1897,8 +1934,11 @@ final class EngineV3Session {
                 w.invalid = caretEditorOutOfStep
                 caretWindows[req.id] = w
             }
-            lastHostActivityNs = MonotonicClock.nowNs()
-            unanswered[req.id] = lastHostActivityNs
+            // (an edit sent while a compile runs is no sign of life of the
+            // host: typing on would put the stall bound off for ever)
+            let now = MonotonicClock.nowNs()
+            if unanswered.isEmpty { lastHostActivityNs = now }
+            unanswered[req.id] = now
             if explicit { explicitID = req.id }
             armStallBound()
             lastSentID = req.id
@@ -2505,7 +2545,10 @@ final class EngineV3Session {
             let status = j["status"]?.string ?? "?"
             switch status {
             case "ok", "warnings": toolNote = nil
-            default: toolNote = "\(name)\(file): \(status)\(j["message"]?.string.map { " (" + $0 + ")" } ?? "")"
+            default:
+                let what = status == "timeout" ? "did not finish" : status == "errors" ? "found errors" : "failed"
+                let why = j["message"]?.string.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+                toolNote = "\(name)\(file) \(what)\(why.isEmpty ? "" : ": " + why)"
             }
             problemsOwed = true // published once per drain (`flushEvents`)
         case "skip":
@@ -2873,6 +2916,10 @@ final class EngineV3Session {
             }
             statusNote = "error: \(j["code"]?.string ?? "?") \(j["message"]?.string ?? "")"
             log(statusNote)
+            // A COMPILE refused before it started (the main file is gone):
+            // no DONE follows, so it is over now.
+            if let id = j["id"]?.int.map(Int.init), typesettingID != id, unanswered.removeValue(forKey: id) != nil,
+               id >= lastSentID, compiling { compiling = false; compileRunningLong = false }
             if let project, !project.exists, let model { compile(model: model, reason: "recover") } else { resendRefused(j) }
         }
     }

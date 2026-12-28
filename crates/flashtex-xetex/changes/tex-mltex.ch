@@ -154,12 +154,14 @@ xetex.ch's font mappings): |c| through the font's \.{TECkit} mapping, if it
 has one and |c| is not the character of a ligature, which is mapped
 already. ML\TeX's substitution of a missing character is not
 re-specified, because |mltex_enabled_p| is always false here; so |err_p|
-is not used.
+is not used. |c| is a |quarterword|, 16~bits in C: above "FFFF its low half
+is looked up (character "10000 of cmr10 is its character~0).
 
 @<Declare additional functions for ML\TeX@>=
 function effective_char(@!err_p:boolean;
                         @!f:internal_font_number;@!c:quarterword):integer;
-begin if (not xtx_ligature_present) and (font_mapping[f]<>nil) then
+begin if c>@"FFFF then c:=c mod @"10000;
+if (not xtx_ligature_present) and (font_mapping[f]<>nil) then
   c:=apply_tfm_font_mapping(font_mapping[f],c);
 xtx_ligature_present:=false;
 effective_char:=c;
@@ -182,7 +184,8 @@ checked read panicked.
 @<Declare additional functions for ML\TeX@>=
 function effective_char_info(@!f:internal_font_number;
                              @!c:quarterword):four_quarters;
-begin if (not xtx_ligature_present) and (font_mapping[f]<>nil) then
+begin if c>@"FFFF then c:=c mod @"10000;
+if (not xtx_ligature_present) and (font_mapping[f]<>nil) then
   c:=apply_tfm_font_mapping(font_mapping[f],c);
 xtx_ligature_present:=false;
 effective_char_info:=orig_char_info(f)(c);

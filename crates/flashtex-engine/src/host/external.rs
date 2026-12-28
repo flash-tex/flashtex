@@ -1285,6 +1285,25 @@ pub struct Memory {
     found: HashMap<(String, String), Option<PathBuf>>,
 }
 
+impl Memory {
+    /// How many programs a `skip` was said of that still holds: 0 takes the
+    /// client's note of one down (`settled`'s `skipped`).
+    pub fn skipped(&self) -> usize {
+        self.said.len()
+    }
+
+    /// Keep the skips of the rules in `now` (with their sources' state): one
+    /// that no longer holds is said again when it comes back.
+    fn keep_skips(&mut self, now: &HashMap<RuleKey, [u64; 2]>) {
+        self.said.retain(|k, s| now.get(k) == Some(s));
+    }
+
+    /// The document needs no program any more.
+    pub fn forget_skips(&mut self) {
+        self.said.clear();
+    }
+}
+
 /// One tool run, as the engine thread learns of it.
 #[derive(Clone, Debug)]
 pub struct Outcome {
@@ -1469,9 +1488,11 @@ impl Job {
     /// Plan and run the snapshot's rules; report to the client as they go.
     pub fn run(self) -> Report {
         let mut outcomes = vec![];
+        let mut now = HashMap::new();
 
         for r in &self.snap.rules {
             let (state, missing) = self.state(r);
+            now.insert(r.key.clone(), state);
             let Some(reason) = self.reason(r, state) else {
                 continue; // up to date
             };
@@ -1538,6 +1559,7 @@ impl Job {
                 ("file", file.clone()),
                 ("reason", js(reason)),
             ]);
+            now.remove(&r.key); // (it runs: no skip of it holds)
             let o = self.run_one(r, &prog);
             let made = made_hash(&self.snap.out, r);
             self.memory
@@ -1547,6 +1569,10 @@ impl Job {
                 .insert(r.key.clone(), (state, made));
             outcomes.push(o);
         }
+        self.memory
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keep_skips(&now);
         Report { outcomes }
     }
 

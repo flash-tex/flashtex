@@ -1689,3 +1689,44 @@ fn files_only_the_output_reads_replaced_in_place() {
     ];
     check("output-reads", &steps);
 }
+
+/// What specials keep from page to page (landscape, overlays, font map
+/// lines, \XeTeXgenerateactualtext, a layer), and a MetaPost figure with
+/// labels used on two pages and changed in place: edits before, between and
+/// after them.
+#[test]
+fn specials_kept_from_page_to_page() {
+    let fig = |label: &str| {
+        format!(
+            "%!PS\n%%BoundingBox: 0 0 60 30\n%%Creator: MetaPost\n%%EndProlog\n\
+             newpath 0 0 moveto 50 0 lineto stroke\n9 9 moveto\n({label}) cmr10 9.96265 fshow\nshowpage\n"
+        )
+    };
+    let doc = format!(
+        "\\documentclass{{article}}\n\\usepackage{{graphicx}}\n\\begin{{document}}\n\
+         {}\\includegraphics{{fig.mps}}\n\n\
+         \\special{{x:initoverlay ov}}\\special{{x:clipoverlay no}}Hidden.\\special{{x:clipoverlay ov}}\n\n\
+         \\special{{landscape}}\\special{{pdf:mapline cmr9 cmr12 <cmr12.pfb}}\n{}\
+         {{\\XeTeXgenerateactualtext=1 Text spelled out.}} \\font\\nine=cmr9 {{\\nine Nine points.}}\n\n\
+         {}\\special{{pdf:literal direct /OC /oc1 BDC}}Layer.\\special{{pdf:literal direct EMC}}\n\n\
+         {}\\includegraphics[width=3cm]{{fig.mps}}\n\n{}\\end{{document}}\n",
+        filler("A", 8),
+        filler("B", 7),
+        filler("C", 7),
+        filler("D", 7),
+        filler("E", 7),
+    );
+    let steps = vec![
+        step(vec![w("main.tex", &doc), w("fig.mps", fig("abc"))]),
+        step(vec![w("main.tex", doc.replacen("E 5.", "E 5, late,", 1))]),
+        step(vec![w("main.tex", doc.replacen("C 2.", "C 2, middle,", 1))]),
+        step(vec![w("fig.mps", fig("xyz"))]),
+        step(vec![w(
+            "main.tex",
+            doc.replacen("\\special{landscape}", "", 1),
+        )]),
+        step(vec![w("main.tex", doc.replacen("A 1.", "A 1, early,", 1))]),
+        step(vec![w("main.tex", &doc), w("fig.mps", fig("abc"))]),
+    ];
+    check("specials-kept", &steps);
+}

@@ -138,3 +138,17 @@ fn a_type1_font_is_a_native_font_with_its_afms_kerns() {
     let want = "[<0043>111<0058>111<0043>111<0059>111<00430030>-332<0056>82<0071>]TJ";
     assert!(content.contains(want), "{content}");
 }
+
+/// A font without Core Text features (AppleGothic, AppleMyungjo) loaded
+/// with any option ended the process.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_core_text_font_without_features_takes_options() {
+    let Some((_, fonts, _)) = compile(
+        "nofeatures",
+        "\\font\\a=\"AppleMyungjo:script=hang\" \\shipout\\hbox{\\a \\char\"D55C}",
+    ) else {
+        return;
+    };
+    assert_eq!(fonts, "AppleMyungjo");
+}

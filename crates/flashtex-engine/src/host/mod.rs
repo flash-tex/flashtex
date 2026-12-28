@@ -50,6 +50,7 @@ pub mod s0cache;
 pub mod s0write;
 pub mod s1;
 pub mod server;
+pub mod outs;
 pub mod settled;
 pub mod tools;
 
@@ -1271,6 +1272,7 @@ impl Session {
             let t = Session::new(o.clone(), Some(key.clock));
             // (first: the cheapest, and it names what changed)
             key.check_config()?;
+            outs::mend(std::path::Path::new(path), key);
             key.check(t.clock, &t.first_line)?;
             key.check_format()?;
             key.check_arm()?;
