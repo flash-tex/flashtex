@@ -414,6 +414,7 @@ final class ShellModel {
     private(set) var resultStatus: RuntimeV1.Status?
     /// Throttled mirror the status bar / preview header / tab bar read (ShellChrome.swift).
     let chrome = ShellChrome()
+    @ObservationIgnored let statusSpeech = StatusSpeech() // VoiceOverSpeech.swift
     @ObservationIgnored private var chromeRefreshPending = false
 
     /// Refreshes the chrome mirror from the current state and re-arms the
@@ -428,6 +429,7 @@ final class ShellModel {
             MainActor.assumeIsolated { self?.scheduleChromeRefresh() }
         }
         if again { scheduleChromeRefresh() }
+        statusSpeech.show(note: navigationNote, captureNote: captureNote)
         if chrome.onClosurePublished == nil {
             chrome.onClosurePublished = { [weak self] in self?.keepUnopenedTreeWarm() }
         }

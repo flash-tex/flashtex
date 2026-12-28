@@ -1108,8 +1108,8 @@ commit that shows the edited page, 144 keys a row at six places in the book:
 - After a first open, the first two rows meet §1.2's 16 ms and the third misses it by 1.7 ms. It is
   inside the 20 ms that §1.2 allows on the slowest supported Mac, but this was not that Mac.
 - After a reopen no row meets it. The restart points a reopen needs were extended the same day
-  (#3395, #3401) and on 12-28 a key may go back into a stopped run after a reopen too (#3464). The
-  table has not been measured again since.
+  (#3395, #3401); the table has not been measured again since. #3464, a further change, was taken
+  out again because it slowed typing after a reopen.
 - This is neither T7 nor *Infinite Descent ×2*, and the program that types is not in the
   repository. The reference run is still to come.
 

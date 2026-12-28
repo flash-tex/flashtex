@@ -60,6 +60,12 @@ enum SignatureHelp {
         /// there is one, else the command's documentation.
         var detail: String { argumentHint ?? description }
 
+        /// What VoiceOver says: the pattern, the argument the caret is in, and its help.
+        var spoken: String {
+            let argument = groups.indices.contains(activeArgument) ? "argument \(activeArgument + 1) of \(groups.count), \(groups[activeArgument])" : ""
+            return [display.text, argument, detail].filter { !$0.isEmpty }.joined(separator: ". ")
+        }
+
         /// Display text `\frac{num}{den}` (or `\cmd` when the pattern is
         /// unknown) and the UTF-16 range of the active group inside it (nil
         /// when the caret is past the pattern's last group).
@@ -389,7 +395,7 @@ final class SignatureHelpPanel: NSPanel {
         pattern.setAccessibilityIdentifier("signature-help-pattern")
         content.addSubview(pattern)
         doc.font = NSFont.systemFont(ofSize: 11)
-        doc.textColor = .secondaryLabelColor
+        doc.textColor = DS.NSColors.textSecondary
         doc.lineBreakMode = .byWordWrapping
         doc.usesSingleLineMode = false
         doc.maximumNumberOfLines = Self.docLines
@@ -414,7 +420,7 @@ final class SignatureHelpPanel: NSPanel {
                        range: NSRange(location: 0, length: min((info.head as NSString).length, (text as NSString).length)))
         if let active {
             s.addAttributes([.font: NSFont.monospacedSystemFont(ofSize: 12, weight: .bold),
-                             .foregroundColor: NSColor.controlAccentColor,
+                             .foregroundColor: DS.Accent.text,
                              .underlineStyle: NSUnderlineStyle.single.rawValue], range: active)
         }
         return s

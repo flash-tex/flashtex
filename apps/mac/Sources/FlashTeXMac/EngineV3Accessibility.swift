@@ -327,6 +327,7 @@ extension EngineV3PageView: PreviewPageAXTarget, NSAccessibilityElementLoading {
         ax.setAccessibilityHelp("Page \(n), line \(line.number)")
         // The click a mouse user makes on the line's first glyph: reverse search.
         guard let first = line.words.first else { ax.setAccessibilityCustomActions([]); return }
+        let links = (owner?.session?.pages[index]?.page.links ?? []).filter { EngineV3Links.rect($0).intersects(line.rect) }
         let i = index, at = CGPoint(x: first.rect.minX + 0.1, y: first.rect.midY)
         ax.setAccessibilityCustomActions([
             NSAccessibilityCustomAction(name: PreviewAccessibility.goToSourceAction) { [weak self] in
@@ -334,7 +335,11 @@ extension EngineV3PageView: PreviewPageAXTarget, NSAccessibilityElementLoading {
                 session.model?.navigateEngineV3(path: src.path, line: src.line, col: src.col, click: session.clickedText(page: i, at: at))
                 return true
             },
-        ])
+        ] + links.map { link in
+            NSAccessibilityCustomAction(name: "Follow link: " + EngineV3Links.spokenName(of: link, in: line)) { [weak self] in
+                self?.owner?.activate(link) != nil
+            }
+        })
     }
 
     /// The page's content changed (a compile sent it): a client that read

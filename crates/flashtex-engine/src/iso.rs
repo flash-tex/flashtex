@@ -3346,6 +3346,16 @@ const DEAD_SCALARS: &[&str] = &[
     "actual_looseness",
     "line_diff",
     "temp_ptr",
+    // NOT dead: a letter due an auto kern after an empty discretionary
+    // tests `link(prev_tail) = tail` (pdftex.web, "If |tmp_k1| is not null
+    // then append that kern"), and the `tail_append` of an earlier command
+    // set it. It is an address, so it is not compared here. A replay sets
+    // it (`Entry::prev_tail` in boxmemo.rs). A run is joined to an old one
+    // only after `build_page`, where no horizontal list is open, and a
+    // paragraph's first node is appended with `tail_append` or follows the
+    // list's head, which is no discretionary (lane restart-audit's reading,
+    // 2026-12-28; not tested). Verification should compare whether
+    // `link(prev_tail) = tail` holds: not done yet.
     "prev_tail",
     "def_ref",
     "cur_box",

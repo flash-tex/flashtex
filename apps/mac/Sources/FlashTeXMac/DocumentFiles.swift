@@ -559,7 +559,7 @@ final class DocumentFilesState {
         switch acquire(for: url) {
         case .direct(let reason):
             note(reason)
-            return saveDirect(url, text: text, expected: expected, force: force, recordsState: recordsState)
+            return directlySaved(Self.saveDirect(url, text: text, expected: expected, force: force), url: url, recordsState: recordsState)
         case .unavailable(let reason):
             return .failed(reason)
         case .client(let client):
@@ -770,11 +770,7 @@ final class DocumentFilesState {
         late: @escaping @MainActor (Result<Reply, LineProcessFailure>, String) -> Void
     ) {
         backgroundJobs.append(job)
-        let settleOnMain: @MainActor () -> Void = { [weak self] in
-            // The window's file state gone: its outcome is still answered, once.
-            guard let self else { job.take(waiting: false)?(); return }
-            settle(job, waiting: false)
-        }
+        let settleOnMain = settling(job)
         Self.backgroundSaveQueue.async {
             let (sent, make) = prepare()
             job.lock.withLock { job.sent = sent }
@@ -783,12 +779,25 @@ final class DocumentFilesState {
                     DispatchQueue.main.async { MainActor.assumeIsolated { late(result, sent) } }
                     return
                 }
-                // A run-loop block, not the main queue: AppKit drains that late under typing.
-                RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated { settleOnMain() } }
-                CFRunLoopWakeUp(CFRunLoopGetMain())
+                Self.onMainSoon(settleOnMain)
             }
         }
         DispatchQueue.main.asyncAfter(deadline: job.deadline) { MainActor.assumeIsolated { settleOnMain() } }
+    }
+
+    /// What applies `job`'s outcome once it is due.
+    private func settling(_ job: BackgroundJob) -> @MainActor () -> Void {
+        { [weak self] in
+            // The window's file state gone: its outcome is still answered, once.
+            guard let self else { job.take(waiting: false)?(); return }
+            settle(job, waiting: false)
+        }
+    }
+
+    /// A run-loop block, not the main queue: AppKit drains that late under typing.
+    private nonisolated static func onMainSoon(_ block: @escaping @MainActor () -> Void) {
+        RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated { block() } }
+        CFRunLoopWakeUp(CFRunLoopGetMain())
     }
 
     /// `save` (never forced) for the timed autosave, without holding the
@@ -798,7 +807,7 @@ final class DocumentFilesState {
     /// off it. At 3 MB that was tens of milliseconds of main thread at every
     /// typing pause, and up to `helperTimeout` with a slow helper.
     /// `completion` gets the result on main, recorded as `save` records it.
-    /// Without the helper (the direct fallback) the save is made here, as `save`.
+    /// Without the helper (the direct fallback) the file is written there too.
     ///
     /// Every main-thread file operation first settles the saves in flight
     /// (`settleBackgroundSaves`), so it never restarts the helper under an
@@ -810,8 +819,24 @@ final class DocumentFilesState {
                           recordsState: Bool = true, applies: @escaping @MainActor () -> Bool = { true },
                           lateReceipt: @escaping @MainActor (String) -> Void = { _ in },
                           completion: @escaping @MainActor (SaveResult) -> Void) {
-        guard case .client(let client) = acquire(for: url) else {
-            completion(save(url, text: text, expected: expectation(), force: false, recordsState: recordsState, lateReceipt: lateReceipt))
+        let client: ProjectFilesClient
+        switch acquire(for: url) {
+        case .client(let c): client = c
+        case .unavailable(let reason): return completion(recorded(.failed(reason), of: url))
+        case .direct(let reason):
+            note(reason)
+            // Waited for however long it takes, as on the main thread: it ends with the write itself.
+            let job = BackgroundRequest<SaveResult>(url: url, isSave: true, timeout: 24 * 3600) { [weak self] outcome, _ in
+                guard let self, case .reply(let result) = outcome else { return completion(.failed("the window closed before \(url.lastPathComponent) was saved")) }
+                completion(recorded(directlySaved(result, url: url, recordsState: recordsState && applies()), of: url))
+                onSaveSettledLate?() // a watcher check parked while this save was in flight runs now
+            }
+            backgroundJobs.append(job)
+            let settleOnMain = settling(job)
+            Self.backgroundSaveQueue.async {
+                _ = job.record(.success(Self.saveDirect(url, text: text, expected: expectation(), force: false)))
+                Self.onMainSoon(settleOnMain)
+            }
             return
         }
         let name = url.lastPathComponent
@@ -936,7 +961,7 @@ final class DocumentFilesState {
         switch acquire(for: url) {
         case .direct(let reason):
             note(reason)
-            result = .success(statusDirect(url, expectedSha256: expectedSha256))
+            result = .success(Self.statusDirect(url, expectedSha256: expectedSha256))
         case .unavailable(let reason):
             result = .failure(.init(reason))
         case .client(let client):
@@ -973,7 +998,7 @@ final class DocumentFilesState {
         return .text(text)
     }
 
-    private func statusDirect(_ url: URL, expectedSha256: String?) -> ProjectFilesV1.Status {
+    private nonisolated static func statusDirect(_ url: URL, expectedSha256: String?) -> ProjectFilesV1.Status {
         let name = url.lastPathComponent
         guard let data = try? Data(contentsOf: url) else {
             return .init(path: name, exists: false, state: expectedSha256 == nil ? .unchanged : .deleted)
@@ -985,7 +1010,36 @@ final class DocumentFilesState {
         return .init(path: name, exists: true, state: state, sha256: sha, bytes: data.count, mtimeUnixMs: mtime)
     }
 
-    private func saveDirect(_ url: URL, text: String, expected: ProjectFilesV1.Expected, force: Bool, recordsState: Bool) -> SaveResult {
+    /// Has the disk itself hold everything written to `fd`, not only its cache
+    /// (`F_FULLFSYNC`; `fsync` where the volume has none, a network one say).
+    /// 0, or why not. Tests put their own here.
+    nonisolated(unsafe) static var forceToDisk: @Sendable (Int32) -> Int32 = { fd in
+        if fcntl(fd, F_FULLFSYNC) == 0 || fsync(fd) == 0 || errno == ENOTSUP || errno == EINVAL { return 0 }
+        return errno
+    }
+
+    /// What `saveDirect` did, recorded as `save` records it.
+    private func directlySaved(_ result: SaveResult, url: URL, recordsState: Bool) -> SaveResult {
+        switch result {
+        case .saved:
+            if recordsState {
+                conflict = nil
+                lastDiskState = .unchanged
+            }
+            note("saved \(url.lastPathComponent) directly (no helper: best-effort conflict check, not locked)")
+        case .conflict(let conflict):
+            if recordsState {
+                self.conflict = conflict
+                lastDiskState = conflict.kind == .deletedExternally ? .deleted : .modified
+            }
+            note(conflict.summary)
+        case .failed(let why):
+            note("direct save of \(url.lastPathComponent) failed: \(why)")
+        }
+        return result
+    }
+
+    private nonisolated static func saveDirect(_ url: URL, text: String, expected: ProjectFilesV1.Expected, force: Bool) -> SaveResult {
         /// The conflict `expected` names against the file as it is right now.
         func conflictNow() -> DocumentConflict? {
             let current = statusDirect(url, expectedSha256: nil)
@@ -1003,22 +1057,15 @@ final class DocumentFilesState {
                                  size: current.bytes, mtimeUnixMs: current.mtimeUnixMs, viaHelper: false)
             }
         }
-        func refuse(_ conflict: DocumentConflict) -> SaveResult {
-            if recordsState {
-                self.conflict = conflict
-                lastDiskState = conflict.kind == .deletedExternally ? .deleted : .modified
-            }
-            note(conflict.summary)
-            return .conflict(conflict)
-        }
-        if !force, let conflict = conflictNow() { return refuse(conflict) }
+        if !force, let conflict = conflictNow() { return .conflict(conflict) }
         do {
             // Write a sibling temp file first, then check the expectation again
             // immediately before the rename: an external change made while the
             // bytes were written is refused instead of replaced (autosave runs
             // this every quiet moment). Still unlocked — a change landing
             // between that re-check and the rename is not caught — but a
-            // `.newFile` expectation is exact (`RENAME_EXCL`).
+            // `.newFile` expectation is exact (`RENAME_EXCL`). The new bytes are
+            // on the disk before the rename: a power cut leaves one of the two.
             let temp = url.deletingLastPathComponent()
                 .appendingPathComponent(".\(url.lastPathComponent).flashtex-save-\(UUID().uuidString)")
             defer { try? FileManager.default.removeItem(at: temp) } // also after a partial write; a no-op once renamed
@@ -1033,18 +1080,15 @@ final class DocumentFilesState {
             if replacing, target.st_flags & UInt32(UF_IMMUTABLE | SF_IMMUTABLE) != 0 {
                 // A locked (Finder "Locked"/uchg) file cannot be replaced; say so
                 // before any temp file exists rather than failing the rename.
-                note("direct save of \(url.lastPathComponent) refused: the file is locked")
                 return .failed("\(url.lastPathComponent) is locked; unlock it in Finder (Get Info) to save")
             }
             if replacing, SaveFailure.isReadOnly(url) {
-                note("direct save of \(url.lastPathComponent) refused: the file is read-only")
                 return .failed("the file is read-only")
             }
             let fd = open(temp.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, replacing ? 0o600 : 0o666)
             guard fd >= 0 else { throw posixError(errno) }
             let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             try handle.write(contentsOf: Data(text.utf8))
-            try handle.close()
             if replacing {
                 // ACL and extended attributes only: `COPYFILE_SECURITY` implies
                 // `COPYFILE_STAT`, which would also copy the OLD mtime/atime (make,
@@ -1054,24 +1098,24 @@ final class DocumentFilesState {
                 // The mode is required: a private file stays private.
                 guard chmod(temp.path, target.st_mode & 0o7777) == 0 else { throw posixError(errno) }
             }
-            if !force, let conflict = conflictNow() { return refuse(conflict) }
+            let unwritten = forceToDisk(fd)
+            guard unwritten == 0 else { throw posixError(unwritten) }
+            try handle.close()
+            if !force, let conflict = conflictNow() { return .conflict(conflict) }
             let exclusive = !force && expected == .newFile
             let renamed = exclusive ? renamex_np(temp.path, url.path, UInt32(RENAME_EXCL)) : rename(temp.path, url.path)
             let renameErrno = errno // before any further I/O
             if renamed != 0 {
-                if exclusive, renameErrno == EEXIST, let conflict = conflictNow() { return refuse(conflict) }
+                if exclusive, renameErrno == EEXIST, let conflict = conflictNow() { return .conflict(conflict) }
                 throw posixError(renameErrno)
             }
-            if recordsState {
-                conflict = nil
-                lastDiskState = .unchanged
-            }
-            note("saved \(url.lastPathComponent) directly (no helper: best-effort conflict check, not locked)")
+            // The rename too. (Failing that, either file is whole.)
+            let folder = open(url.deletingLastPathComponent().path, O_RDONLY | O_CLOEXEC)
+            if folder >= 0 { _ = forceToDisk(folder); close(folder) }
             return .saved(sha256: SourceDigest.sha256Hex(text))
         } catch {
             // Foundation's own sentence says only that it couldn't be saved.
             let why = ((error as NSError).userInfo[NSUnderlyingErrorKey] as? Error)?.localizedDescription ?? error.localizedDescription
-            note("direct save of \(url.lastPathComponent) failed: \(why)")
             return .failed(why)
         }
     }
@@ -1273,12 +1317,13 @@ extension ShellModel {
                     return false
                 }
             }
+            for t in touched { dirtySnapshots.removeRunning(for: t.url) } // an older state of the text just kept
         }
         // Session memory is one slot; the store keeps one per file across
         // sessions. A clean entry (only members dirty) replaces neither.
         if project.isDirty(project.entryPath) {
             recoverableBuffer = discarding
-            if let from = discarding.url { preserveDirtyText(discarding.text, at: from, reason: reason) }
+            if let from = discarding.url, preserveDirtyText(discarding.text, at: from, reason: reason) != nil { dirtySnapshots.removeRunning(for: from) }
         }
         return true
     }
@@ -1486,6 +1531,7 @@ extension ShellModel {
             guard let outcome else { return } // closed, renamed or another project meanwhile
             switch outcome {
             case .saved(let p, _): captureNote = "Saved \(p)"
+                statusSpeech.skip(captureNote: nil) // said again for a second ⌘S
             case .conflict(let c):
                 captureNote = c.summary
                 if !Self.runningUnderXCTest { resolveDocumentConflictPanel(path) } // ⌘S asks, as for the entry
@@ -2154,7 +2200,7 @@ extension ShellModel {
             // Both texts are now recoverable: the disk text through the reviewed
             // reload, the unsaved buffer durably.
             if url == documentURL, project.isDirty(project.entryPath) {
-                preserveDirtyText(entryText, at: url, reason: "file changed on disk while the buffer was unsaved")
+                preserveDirtyText(entryText, at: url, reason: "file changed on disk while the buffer was unsaved", stillOpen: true)
             }
         }
     }
@@ -2346,6 +2392,8 @@ extension ShellModel {
             engineDocumentSaved(from: before, manifest: settings) // EngineChoice.swift: Save As / first save reads the new project's manifest, records the file
             savedText = text
             noteSaveConfirmation("Saved \(url.lastPathComponent)" + (recreated ? " (recreated; it had been deleted on disk)" : ""), for: url)
+            // VoiceOver hears every save asked for, and no autosave.
+            statusSpeech.skip(captureNote: notesFailure ? nil : captureNote)
             if let before, before.standardizedFileURL != url.standardizedFileURL {
                 noteFilesNaming(before, afterSavingAs: url)
                 dirtySnapshots.removeRunning(for: before) // its text is in `url` now
@@ -2358,7 +2406,7 @@ extension ShellModel {
         case .conflict(let conflict):
             captureNote = conflict.summary
             // The buffer now (a background save's `text` may be older: typed on while it was out).
-            if url == documentURL { preserveDirtyText(entryText, at: url, reason: "save refused: file changed on disk") }
+            if url == documentURL { preserveDirtyText(entryText, at: url, reason: "save refused: file changed on disk", stillOpen: true) }
             return false
         case .failed(let reason):
             if notesFailure { captureNote = "Save failed: \(SaveFailure.plain(reason))" }

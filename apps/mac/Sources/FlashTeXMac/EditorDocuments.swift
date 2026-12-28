@@ -102,8 +102,12 @@ extension ShellModel {
         if id == editorDocumentIdentity {
             updateActiveText(new)
         } else {
-            documents[i].text = new // the next compile sends it
+            documents[i].text = new
             scheduleAutosave() // `updateActiveText` does this for the active document
+            // And a compile: the preview kept the old text of a tab not shown
+            // (a rename's other files) until the next key.
+            // One for all the tabs a rename changes (`recompileSoon`).
+            if autoCompile, canCompile { project.recompileSoon() }
         }
         liveShare.reconcile() // to the peers now; nothing outside a session
         return nil

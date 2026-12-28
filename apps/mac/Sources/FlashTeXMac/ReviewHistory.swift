@@ -243,13 +243,13 @@ struct ReviewHistoryView: View {
             HStack {
                 Text("Review history").font(.caption.bold())
                 Spacer()
-                Text("\(recorder.entries.count) decision\(recorder.entries.count == 1 ? "" : "s")").font(.caption2).foregroundStyle(.secondary)
+                Text("\(recorder.entries.count) decision\(recorder.entries.count == 1 ? "" : "s")").font(.caption2).foregroundStyle(DS.Colors.textSecondary)
             }
             if let problem = recorder.persistenceProblem {
                 Text(problem).font(.caption2).foregroundStyle(DS.Colors.severityWarning).lineLimit(2)
             }
             if recorder.entries.isEmpty {
-                Text("No proposals reviewed yet.").font(.caption2).foregroundStyle(.secondary)
+                Text("No proposals reviewed yet.").font(.caption2).foregroundStyle(DS.Colors.textSecondary)
             }
             ForEach(recorder.history.newestFirst) { e in
                 HStack(alignment: .top, spacing: DS.Space.s) {
@@ -258,13 +258,13 @@ struct ReviewHistoryView: View {
                         Text("\(e.captureId) — \(e.outcome.label)" + (e.byteOffset.map { " at byte \($0)" } ?? "") + " (revision \(e.editorRevision))")
                             .font(.caption)
                         Text(e.latex.replacingOccurrences(of: "\n", with: "⏎") + (e.latexClipped ? "…" : ""))
-                            .font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary).lineLimit(2)
+                            .font(.system(.caption2, design: .monospaced)).foregroundStyle(DS.Colors.textSecondary).lineLimit(2)
                         if let why = e.reason {
-                            Text(why).font(.caption2).foregroundStyle(.tertiary).lineLimit(2)
+                            Text(why).font(.caption2).foregroundStyle(DS.Colors.textTertiary).lineLimit(2)
                         }
                     }
                     Spacer()
-                    Text(e.recordedAt, style: .time).font(.caption2).foregroundStyle(.tertiary)
+                    Text(e.recordedAt, style: .time).font(.caption2).foregroundStyle(DS.Colors.textTertiary)
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("\(e.captureId), \(e.outcome.label)" + (e.reason.map { ", \($0)" } ?? ""))

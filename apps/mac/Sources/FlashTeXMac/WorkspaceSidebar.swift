@@ -209,6 +209,7 @@ struct ProjectSection: View {
                         selectedID: model.activePath,
                         onSelect: { id in select(id, listing: listing, closure: closure) },
                         onBrowse: { id in select(id, listing: listing, closure: closure, keepsKeyboard: true) },
+                        onEscape: { model.returnKeyboardToEditor() },
                         menuItems: { id in menu(for: id, listing: listing) },
                         backgroundMenuItems: { backgroundMenu() },
                         accessibilityLabel: "Project tree",
@@ -599,6 +600,7 @@ struct OutlineSection: View {
                                 model.reveal(outlineItem: entry.item, keepsKeyboard: true)
                             }
                         },
+                        onEscape: { model.returnKeyboardToEditor() },
                         accessibilityLabel: "Outline",
                         keepsSelectionInView: true,
                         expansionScope: model.project.projectRoot?.path ?? "")

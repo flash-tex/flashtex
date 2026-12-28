@@ -612,7 +612,16 @@ impl Ser<'_> {
             // character it is for, a list of one)
             t if t == k::margin_kern_node => {
                 let c = self.sub(self.hh(p + 2).lh())?;
-                Ok(self.big(p, k::margin_kern_node_size, false, vec![(2, true, c)]))
+                let mut n = self.big(p, k::margin_kern_node_size, false, vec![(2, true, c)]);
+                // `new_margin_kern` sets the width as an integer and, of
+                // word 2, only the character: the other half of each keeps
+                // what the memory held, and nothing reads it. Kept, the
+                // recorded node and the normal path's differed by it.
+                if let Node::Big { words, .. } = &mut n {
+                    words[1] &= 0xffff_ffff;
+                    words[2] = 0;
+                }
+                Ok(n)
             }
             t if t == k::ligature_node => {
                 let l = self.sub(self.hh(p + 1).rh())?;

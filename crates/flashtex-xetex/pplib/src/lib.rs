@@ -126,6 +126,44 @@ mod tests {
         assert_eq!(get_rect(b"/nonexistent/flashtex-pplib.pdf", 1, 1), None);
     }
 
+    /// A one-page file with these entries in the page tree's root and page.
+    fn tree(name: &str, root: &str, page: &str) -> Vec<u8> {
+        let mut pdf = String::from("%PDF-1.4\n");
+        let mut at = Vec::new();
+        for (i, body) in ["/Type/Catalog/Pages 2 0 R", root, page].iter().enumerate() {
+            at.push(pdf.len());
+            pdf += &format!("{} 0 obj\n<<{body}>>\nendobj\n", i + 1);
+        }
+        let xref = pdf.len();
+        pdf += "xref\n0 4\n0000000000 65535 f \n";
+        for a in at {
+            pdf += &format!("{a:010} 00000 n \n");
+        }
+        pdf += &format!("trailer\n<</Size 4/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n");
+        let p =
+            std::env::temp_dir().join(format!("flashtex-pplib-{}-{name}.pdf", std::process::id()));
+        std::fs::write(&p, pdf).unwrap();
+        p.to_string_lossy().into_owned().into_bytes()
+    }
+
+    /// XeTeX 0.999998 (TeX Live 2026) never finishes with either file.
+    #[test]
+    fn a_page_tree_that_leads_back_to_itself_ends() {
+        let page = "/Type/Page/Parent 2 0 R/MediaBox[0 0 72 72]";
+        let kids = tree("kids", "/Type/Pages/Kids[2 0 R]/Count 1", page);
+        let parent = tree(
+            "parent",
+            "/Type/Pages/Kids[3 0 R]/Count 1/Parent 2 0 R",
+            page,
+        );
+        let r = [get_rect(&kids, 1, 1), get_rect(&parent, 1, 1)];
+        for p in [&kids, &parent] {
+            std::fs::remove_file(std::str::from_utf8(p).unwrap()).unwrap();
+        }
+        // the page has no crop box, so its media box counts
+        assert_eq!(r, [None, Some([0.0, 0.0, 72.27, 72.27])]);
+    }
+
     #[test]
     fn the_linked_library_is_pplib_v2_2() {
         assert_eq!(version(), "v2.2");

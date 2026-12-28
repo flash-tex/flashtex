@@ -6,7 +6,12 @@ import FlashTeXProtocol
 /// Rename Symbol…, Wrap Selection in Environment…, Wrap Selection in
 /// Command…, Go to Symbol…, Go to Line….
 struct EditorNavigationState: Equatable {
-    var renameShown = false
+    /// Closing the sheet (Cancel, Esc) ends an Apply still at work on its plan.
+    var renameShown = false {
+        didSet { if !renameShown, oldValue { renameApply &+= 1 } }
+    }
+    /// Which Apply may still change the documents (`applyRenameSymbol`).
+    var renameApply = 0
     var renameSymbol: EditorNavigation.Symbol?
     /// The name in the field. A plan is for one name only: changing the name
     /// drops it, so Apply (and Return) can never write the earlier name.
@@ -255,7 +260,10 @@ extension ShellModel {
         guard let reviewed = editorNavigation.renamePlan, !editorNavigation.renameApplying else { return } // (a second click)
         editorNavigation.renameApplying = true
         defer { editorNavigation.renameApplying = false }
+        let apply = editorNavigation.renameApply
         await planRenameSymbol()
+        // The sheet was closed while the project was read: nothing is renamed.
+        guard editorNavigation.renameApply == apply else { return }
         guard let plan = editorNavigation.renamePlan else { return } // refused now; the status says why
         guard plan == reviewed else {
             editorNavigation.renameStatus = "The project changed since the plan, so nothing was renamed. Check the new plan. " + editorNavigation.renameStatus
@@ -505,6 +513,7 @@ extension ShellModel {
         switch EditorNavigation.resolveLineTarget(activeText, input: typed, caret: caretUTF16) {
         case .failure(let h):
             editorNavigation.goToLineHint = h.message
+            VoiceOver.say(h.message, .high)
             return false
         case .success(let target):
             editorNavigation.goToLineRestore = nil
@@ -603,14 +612,14 @@ struct RenameSymbolSheet: View {
                         HStack {
                             Text(doc.path).font(.body.monospaced())
                             Spacer()
-                            Text("\(doc.ranges.count) occurrence\(doc.ranges.count == 1 ? "" : "s")").foregroundStyle(.secondary)
+                            Text("\(doc.ranges.count) occurrence\(doc.ranges.count == 1 ? "" : "s")").foregroundStyle(DS.Colors.textSecondary)
                         }
                     }
                 }
                 .frame(minHeight: DS.Layout.diagnosticsListMinHeight, maxHeight: DS.Layout.sheetListMaxHeight)
                 .accessibilityLabel("Rename plan: \(plan.summary)")
             }
-            Text(state.renameStatus).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(state.renameStatus).font(.caption).foregroundStyle(DS.Colors.textSecondary).fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier(Self.identifier + ".status")
             HStack {
                 Spacer()
@@ -743,7 +752,7 @@ struct SymbolPickerSheet: View {
         let rows = entries
         VStack(spacing: 0) {
             HStack(spacing: DS.Space.m) {
-                Image(systemName: "number").foregroundStyle(.secondary)
+                Image(systemName: "number").foregroundStyle(DS.Colors.textSecondary)
                 TextField("Go to heading, environment or label…", text: $query)
                     .textFieldStyle(.plain).font(.title3)
                     .focused($focused)
@@ -752,7 +761,7 @@ struct SymbolPickerSheet: View {
                     .onKeyPress(.upArrow) { move(-1, in: rows); return .handled }
                     .onKeyPress(.return) { if let e = rows.first(where: { $0.id == selected }) ?? rows.first { model.goToSymbol(e) }; return .handled }
                     .onKeyPress(.escape) { model.editorNavigation.symbolPickerShown = false; return .handled }
-                Text("\(rows.count)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                Text("\(rows.count)").font(.caption).foregroundStyle(DS.Colors.textSecondary).monospacedDigit()
             }
             .padding(.horizontal, DS.Space.l).padding(.vertical, DS.Space.m)
             Divider()

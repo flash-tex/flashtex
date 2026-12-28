@@ -361,7 +361,7 @@ struct CitationRenameSheet: View {
                         HStack {
                             Text(file.path).font(.body.monospaced())
                             Spacer()
-                            Text("\(file.edits.count) occurrence\(file.edits.count == 1 ? "" : "s")").foregroundStyle(.secondary)
+                            Text("\(file.edits.count) occurrence\(file.edits.count == 1 ? "" : "s")").foregroundStyle(DS.Colors.textSecondary)
                         }
                         .accessibilityElement(children: .combine)
                     }
@@ -369,7 +369,7 @@ struct CitationRenameSheet: View {
                 .frame(minHeight: DS.Layout.diagnosticsListMinHeight, maxHeight: DS.Layout.sheetListMaxHeight)
                 .accessibilityLabel("Rename plan: \(plan.summary)")
             }
-            Text(state.status).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(state.status).font(.caption).foregroundStyle(DS.Colors.textSecondary).fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier(Self.identifier + ".status")
             HStack {
                 if state.planning { ProgressView().controlSize(.small).accessibilityLabel("Planning") }

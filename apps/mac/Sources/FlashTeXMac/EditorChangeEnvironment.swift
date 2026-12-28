@@ -198,6 +198,7 @@ extension ShellModel {
     func refuseChangeEnvironment(_ message: String) {
         NSSound.beep()
         navigationNote = message
+        statusSpeech.skip(note: message)
         editorNavigation.changeAnnouncements.append(message)
         NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
                              userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
