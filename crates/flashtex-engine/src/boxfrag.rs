@@ -7,21 +7,25 @@
 //! every word of a node is kept as it is, and the pointer fields become
 //! references: a sub-list (a box's list, leaders, a ligature's characters, a
 //! discretionary's texts) by value, a glue specification by value or as one
-//! of the static ones or as the one an `eqtb` entry holds, a token list (a
-//! whatsit's data) by its tokens, and the *hole*: a box node the call moved
-//! out of a register it did not make (`\box\@tempboxa`), which a replay
-//! takes from the register as it is then.
+//! of the static ones or as the one an `eqtb` entry, a sparse register or a
+//! font's interword glue holds, a token list (a whatsit's data) by its
+//! tokens, and the *hole*: a box node the call moved out of a register it
+//! did not make (`\box\@tempboxa`), which a replay takes from the register
+//! as it is then. A span's `\copy` of such a box is `Node::Copy`, copied
+//! again from the register at the replay (§19.6).
 //!
 //! What a node's words do not hold is made as the normal path made it:
 //! `get_node` and `get_avail` write SyncTeX's tag and line and the display
-//! list's source position for the place TeX reads at, which is the same for
-//! every node a call makes (a recorded call reads no file), so the last two
-//! words of a box, rule, glue, kern, math or penalty node are not copied.
+//! list's source position for the place TeX reads at, so the last two words
+//! of a box, rule, glue, kern, math or penalty node are not copied. That
+//! place is the same for every node a macro call makes; a span reads lines,
+//! and BOX-MEMO puts its nodes' own places back afterwards (`bm_put_lines`,
+//! `bm_put_positions`).
 //!
 //! Sharing is kept: a token list or glue specification the fragment uses
 //! more than once is rebuilt once and referenced as often; one also used
-//! from outside the fragment (other than a static specification or one an
-//! `eqtb` glue entry holds) makes the fragment unrecordable.
+//! from outside the fragment (other than a specification named as above)
+//! makes the fragment unrecordable.
 
 use crate::generated::consts as k;
 use crate::generated::Globals;
