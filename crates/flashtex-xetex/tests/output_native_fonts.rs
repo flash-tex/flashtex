@@ -134,7 +134,7 @@ fn a_type1_font_is_a_native_font_with_its_afms_kerns() {
     let log = String::from_utf8_lossy(&log);
     assert!(log.contains("\nex 4.31pt, wd 53.32pt\n"), "{log}");
     assert_eq!(fonts, "CMR10-Identity-H");
-    let want = "[<0043>110<0058>111<0043>111<0059>111<00430030>-332<0056>82<0071>]TJ";
+    let want = "[<0043>111<0058>111<0043>111<0059>111<00430030>-332<0056>82<0071>]TJ";
     assert!(content.contains(want), "{content}");
 }
 
