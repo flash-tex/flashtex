@@ -14,7 +14,8 @@
 //! again from the host's cache (the default, as in 3.0), always in page
 //! order. `PAGES` messages say which of the client's pages are current and
 //! which are stale while the rest is re-typeset; diagnostics come from the
-//! engine's terminal; `DONE` ends each compile.
+//! engine's terminal and, for a `diag-v1` client, from its notes
+//! (`crate::diag`); `DONE` ends each compile.
 //!
 //! With `"external_tools": "auto"` (a trusted project; protocol 3.2) or
 //! `--external-tools auto`, the host also runs bibtex, biber and makeindex
@@ -145,7 +146,8 @@ pub(crate) struct Conn {
     pub out: Out,
     /// COMPILE requests sent to the engine thread and not yet taken: when
     /// one is waiting, the running compile's later output is not sent (the
-    /// newer compile sends what is current then).
+    /// newer compile sends what is current then), but for the page typed on
+    /// (`incr::Session::awaiting`).
     pub queued: AtomicU64,
     /// `ATTEND`s read: a newer one stops what the one before prepares.
     pub attends: AtomicU64,
@@ -600,10 +602,11 @@ pub fn main(args: Vec<String>) -> i32 {
 
 /// Start-up (DESIGN.md 4.4): which TeX Live (or bundle) the engine will
 /// read, and each format made ready, so that the first compile does not pay
-/// for building it (about 4 s; a validated cache hit is milliseconds). The
-/// format is readied by the engine itself, loading it exactly as a compile
-/// will (`system.rs` `find_format`: `FLASHTEX_FORMATS`, else the format
-/// cache, `formats::ensure_format`), so both use the same cache entry.
+/// for building it (about 4 s; a validated cache hit is milliseconds). A
+/// format that a compile takes from the format cache is found or built there
+/// in this process (`ready_in_process`); any other is loaded by an engine
+/// process, as a compile will load it (`system.rs` `find_format`). Both use
+/// the entry the compile uses.
 fn prepare(engine: &Path, formats: &[String]) -> Json {
     #[cfg(feature = "kpathsea")]
     let texlive = crate::resolver::discover_texlive()
@@ -1319,8 +1322,10 @@ impl Job {
             // `\pdffilesize`) would put the chapter's content in S₀'s key,
             // and every keystroke in the focused chapter would be a cold
             // run from the format; after the `.aux` point it is a read of
-            // the body (of the whole chapter: its size, #1724), and an edit
-            // in the chapter restarts at S₀.
+            // the body (of the whole chapter: its size, #1724). An edit in the
+            // chapter restarts before that read, and goes on near the edit
+            // once the read is seen to have left nothing behind
+            // (`crate::revalidate`).
             // LaTeX's `\input` without a brace is the primitive (`\@@input`),
             // so the main file is read exactly as a bare first line reads it.
             Some(list) => format!(
@@ -1998,8 +2003,9 @@ mod job_tests {
         Json::Obj(kv)
     }
 
-    /// The rooted walk refuses links at every component, including after
-    /// a directory is swapped for a link to a pre-existing outside file.
+    /// The rooted walk refuses a link that leads out of the root at every
+    /// component, also after a directory is swapped for a link to a
+    /// pre-existing outside file.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn rooted_open_refuses_swapped_symlinks() {

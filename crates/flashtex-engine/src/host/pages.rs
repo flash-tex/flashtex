@@ -7,9 +7,10 @@
 //! rungs hold only if every file the run read up to them is as it read it,
 //! and a run from the same state ships the same pages. So an idle save
 //! now also keeps the host's pages (their display lists, the forms they
-//! draw, the fonts and images they use, and the writer's span names), and
-//! a reopen whose loaded checkpoints are those of the run they were kept
-//! with sends them at once and runs no fills.
+//! draw, the fonts and images they use, and the writer's span names). A
+//! reopen sends them at once, marked stale. They are current once the
+//! checkpoints it loads turn out to be those of the run they were kept with;
+//! a document of `s1::LADDER_FILLS_BELOW` pages or more then runs no fills.
 //!
 //! **Files.** Beside S₁ (`HASH.s1`): `HASH.s1q`, a pack of records (each a
 //! page, form, font or image, named by the hash of its bytes), to which a
@@ -351,9 +352,9 @@ impl Save {
                     .open(&pp)
                     .map_err(err)?;
                 // (another process's save appends under the same lock, so
-                // the length checked is the one written at. A pack cut
-                // short by a crash is longer than the manifest says: what
-                // is past its records is never named.)
+                // the length checked is the one written at. An append whose
+                // manifest was never written leaves the pack longer than the
+                // manifest says: what is past its records is never named.)
                 f.lock().map_err(err)?;
                 if f.metadata().map_err(err)?.len() != pack_len {
                     return Err("kept pages: the pack changed under the save".into());
@@ -417,8 +418,8 @@ fn pack_id(p: &Path) -> Option<[u64; 2]> {
     <[u64; 2]>::dec(&mut Reader::new(&b[PACK_MAGIC.len()..])).ok()
 }
 
-/// A manifest read at a reopen (its names go back first: the pages are
-/// read meanwhile, [`Head::pages`]).
+/// A manifest read at a reopen. The host reads its pages next
+/// ([`Head::pages()`]), then puts its names back.
 pub struct Head {
     pub s0_data: [u64; 2],
     /// The pages kept and their frames.

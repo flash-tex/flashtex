@@ -23,13 +23,16 @@
 //! * **Stale pages** (`PAGES`, protocol 3.1, incremental clients): after
 //!   the first re-typeset page, pages up to it are current and the client's
 //!   later pages stale; after a `viewport` stop (L4) likewise; at the end,
-//!   all `count` pages are current.
+//!   all `count` pages are current, but those a deferred pass is still to
+//!   replace.
 //! * **Superseded and cancelled compiles (preemption).** The engine runs one
 //!   compile at a time. When a newer `COMPILE` from the same connection is
 //!   waiting (typing), or the client cancelled, the running compile stops at
-//!   its next page or segment checkpoint (`incr::Session::set_preempt`) --
-//!   within a paragraph or two of engine time, in its first pass or in the
-//!   `.aux` passes behind it -- and ends with `DONE` `cancelled`. The next
+//!   a checkpoint it takes at its next command (`checkpoint::PREEMPT_HINT`,
+//!   `incr::Session::set_preempt`), in its first pass or in the `.aux`
+//!   passes behind it, and ends with `DONE` `cancelled`. A first pass on its
+//!   way to the page typed on goes on to it first, unless it is cancelled
+//!   (`incr::Session::set_protect_edit`). The next
 //!   compile keeps what the stopped run typeset when the new edit is behind
 //!   it, and otherwise goes back to the complete run it was replacing
 //!   (`incr::Session::compile`); either way its edited page comes first. A
@@ -37,8 +40,9 @@
 //! * **External tools** (protocol 3.2, [`super::external`]): after a
 //!   compile's `DONE`, bibtex, biber and makeindex run on a worker thread
 //!   when latexmk would run them (and the project allows it); when they
-//!   change a `.bbl` or `.ind`, the host compiles again (a follow-up with the
-//!   same id and `"cause": "tools"`), until nothing changes.
+//!   change a `.bbl` or `.ind`, the host compiles again (a follow-up with
+//!   `"cause": "tools"` and the id of the client's newest compile that has
+//!   ended), until nothing changes or for `external::MAX_ROUNDS` rounds.
 
 use super::external::{self, Policy};
 use super::server::{self, Config, Conn, Job, Out, Req};
@@ -582,7 +586,7 @@ struct Doc {
     /// while that work waits.
     s0_unsaved: bool,
     /// A restart in the preamble took S₀ again (PREAMBLE-FAST): S₀ is
-    /// persisted once the host is idle (`TRIM_AFTER`), not after every
+    /// persisted once the host is idle (`save_idle`), not after every
     /// keystroke in the preamble (20 MB each).
     s0_when_idle: bool,
     /// Lane REOPEN-3: `incr::Session::s0_taken` when S₀ was last saved (or
@@ -610,8 +614,8 @@ struct Doc {
     /// Lane REOPEN: the S₁ ladder this process stored last, each rung's
     /// page, checkpoint and header as encoded (`s1::RungBase`): a later
     /// save keeps the rungs whose checkpoints are still in the run's
-    /// history and writes only those after. With the S₀ file's content
-    /// hash it was stored over and each rung's font map hash.
+    /// history and writes only those after. With each rung's font map hash.
+    /// The headers are dropped once a save is over (`save_s1`).
     ladder: Vec<Rung>,
     /// Lane REOPEN-2: the S₁ this process stored last, which a later idle
     /// save keeps when it is still the one to store (`save_s1`).
@@ -1113,10 +1117,11 @@ impl Engine {
         };
         // `--keep-warm`: after a compile, poll (a busy core) until then.
         let mut hot_until: Option<Instant> = None;
-        // The heap's free pages go back to the system once the host has
-        // been idle for TRIM_AFTER after keep-warm (`give_back_free_memory`): a trim takes
-        // up to ~0.1 s on 1,000 pages and cannot be interrupted, so it never
-        // runs while keystrokes are coming (review of #1300).
+        // The heap's free pages go back to the system once the host has been
+        // idle for the profile's `trim_after_ms` after keep-warm (`trim`,
+        // `give_back_free_memory`): giving them back takes up to ~0.1 s on
+        // 1,000 pages and cannot be interrupted, so it never runs while
+        // keystrokes are coming (review of #1300).
         let mut trim_due = false;
         // (S₀'s key signatures, checked again at each idle moment until they
         // are settled: `save_sigs`)
@@ -1235,7 +1240,6 @@ impl Engine {
                     crate::sched::set(crate::sched::Work::Fill);
                     // DONE is out: prepare the next keystroke's restore
                     // while nothing waits (`incr::Session::prepare_next`)
-                    // (FLASHTEX_NO_PREPARE=1 leaves it out, for A/B)
                     // (the profile's `prepare`; FLASHTEX_NO_PREPARE pins it off)
                     let prepare = self.profile.prepare;
                     if let Some(d) = self.doc.as_mut().filter(|_| prepare) {
@@ -1632,13 +1636,13 @@ impl Engine {
         ps.peer.pattern = conn.pattern;
         ps.peer.line_state = conn.line_state;
         ps.peer.shading_pattern = conn.shading_pattern;
-        // (a save of this S₀ still being written by this process: wait for it)
         // (`FLASHTEX_S1=off`: a reopen never uses a stored S₁, which is
         // still saved)
         let s1_path = s0_path
             .as_ref()
             .map(|p| p.with_extension("s1"))
             .filter(|_| std::env::var("FLASHTEX_S1").as_deref() != Ok("off"));
+        // (a save of these still being written by this process: wait for it)
         if doc.compiles == 0 {
             for p in s0_path.iter().chain(&s1_path) {
                 super::s0write::flush(
@@ -1782,11 +1786,6 @@ impl Engine {
                     .and_then(|l| l.target.as_ref().map(|t| t.changed_pages))
                     .unwrap_or(0)
             })));
-            // Nothing new against the run a newer keystroke stopped (a letter
-            // typed and deleted again): the pages that run shipped are this
-            // compile's. Deliver them now and say they are current, instead
-            // of when the run ships its next page: the edited page among
-            // them is the keystroke's (lane P4-TYPING-200WPM).
             // Edits before the document has converged (DESIGN.md §5.4): a
             // user's compile may run a provisional first pass, whose pages
             // go out at once, marked stale.
@@ -1807,6 +1806,11 @@ impl Engine {
                         t.waits_from = waits.or(t.waits_from);
                     }
                 })));
+            // Nothing new against the run a newer keystroke stopped (a letter
+            // typed and deleted again): the pages that run shipped are this
+            // compile's. Deliver them now and say they are current, instead
+            // of when the run ships its next page: the edited page among
+            // them is the keystroke's (lane P4-TYPING-200WPM).
             let live = self.live.clone();
             doc.session
                 .set_on_continue(Some(std::rc::Rc::new(move |pages: usize| {
@@ -2077,7 +2081,8 @@ impl Engine {
                         "revalidated_after".to_string(),
                         Json::Bool(rep.revalidated_after),
                     ),
-                    // ... in the middle of the main file's line (`crate::midline`)
+                    // a preamble restart in the middle of the main file's
+                    // line (`crate::midline`)
                     (
                         "restart_midline".to_string(),
                         Json::Bool(rep.restart_midline),
@@ -2769,7 +2774,8 @@ impl Engine {
     /// `false`: it gave way to a request, and is still due
     /// (`Doc::s1_when_idle`). The files are then what a host killed at that
     /// moment leaves, each whole or absent (`s0write`): a ladder of fewer
-    /// rungs, the S₁ and the kept pages of the save before. A reopen checks
+    /// rungs, the S₁ of the save before, and the kept pages of this save or
+    /// of the one before. A reopen checks
     /// each against the disk and S₀'s file, and the kept pages against the
     /// ladder it loaded, as it does after such a kill.
     fn save_s1(&mut self, waiting: &dyn Fn() -> bool) -> bool {
@@ -3496,13 +3502,8 @@ fn has_edits(req: &Json) -> bool {
     })
 }
 
-/// Write the `buffers` (whole files) and `edits` (byte splices) of a
-/// `COMPILE` to their files under `root`, as saving them would: the files
-/// end up holding exactly these bytes, which the engine then reads like
-/// any file. `written` keeps what the host wrote last: while a file's stat
-/// signature is still the one the host left, its bytes come from there
-/// instead of a read, and an edit rewrites the file from the edit on
-/// (truncated or extended to the new length) rather than all of it.
+/// The host writes only through a pinned root directory, which needs Unix:
+/// elsewhere a `COMPILE` with buffers or edits is refused.
 #[cfg(not(unix))]
 fn apply_changes(_: &Path, req: &Json, _: &mut Written) -> Result<(), String> {
     if ["buffers", "edits"].iter().any(|k| {
@@ -3516,6 +3517,13 @@ fn apply_changes(_: &Path, req: &Json, _: &mut Written) -> Result<(), String> {
     }
 }
 
+/// Write the `buffers` (whole files) and `edits` (byte splices) of a
+/// `COMPILE` to their files under `root`, as saving them would: the files
+/// end up holding exactly these bytes, which the engine then reads like
+/// any file. `written` keeps what the host wrote last: while a file's stat
+/// signature is still the one the host left, its bytes come from there
+/// instead of a read, and an edit rewrites the file from the edit on
+/// (truncated or extended to the new length) rather than all of it.
 #[cfg(unix)]
 fn apply_changes(root: &Path, req: &Json, written: &mut Written) -> Result<(), String> {
     use crate::system::StatSig;
@@ -3801,8 +3809,9 @@ thread_local! {
 }
 
 thread_local! {
-    /// `apply_changes`' file writes, in µs: open, write, set the length,
-    /// close, and the `stat` after (lane T7-FULL10, measurement only: on
+    /// `apply_changes`' file writes, in µs: nothing (the file is opened
+    /// before), write, set the length, the signature and the close, and the
+    /// host's own copy (lane T7-FULL10, measurement only: on
     /// the M5 Pro's APFS the `ftruncate` of a letter deleted took 0.36-0.78
     /// ms, every other step 0.01-0.07).
     static APPLY_STEPS: std::cell::Cell<[u64; 5]> = const { std::cell::Cell::new([0; 5]) };
@@ -4116,8 +4125,8 @@ fn line_change_lf(
 /// 128-bit vectors (x86_64's SSE2, aarch64's NEON): each byte lane counts
 /// the LFs it saw, at most 255 rounds, and the lanes are then summed. Three
 /// times the eight-byte word count below on a 4 MB source (0.27 -> 0.085 ms
-/// on the NixOS PC), which a keystroke's `line_change` runs over the whole
-/// file (lane P4-PAGE-COST).
+/// on the NixOS PC), which `line_change` runs over the whole file (lane
+/// P4-PAGE-COST; a compile's single edit does not: `line_change_edit`).
 fn lf_count(b: &[u8]) -> usize {
     #[cfg(target_arch = "x86_64")]
     {
@@ -4537,7 +4546,8 @@ mod tests {
     }
 
     /// A project opened through a link (`~/thesis -> Dropbox/thesis`) takes
-    /// buffers and edits; a link *below* the root is still refused.
+    /// buffers and edits; a link *below* the root that leads out of it is
+    /// still refused.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn root_reached_through_symlink_accepts_edits() {

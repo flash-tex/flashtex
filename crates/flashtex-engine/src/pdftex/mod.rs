@@ -105,7 +105,6 @@ thread_local! {
     static GARBAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static UNSET_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static GARBAGE_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static UNSET_EVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Whether this run's memory may hold, in words pdfTeX leaves unset, values
@@ -139,19 +138,10 @@ pub fn set_unset_reads(n: u64) {
 /// memory may differ from a scratch run's there (`garbage`), what it read
 /// may too: the compile is redone from scratch (`take_garbage_read`).
 pub fn note_unset_read() {
-    UNSET_EVER.with(|c| c.set(true));
     UNSET_READS.with(|c| c.set(c.get() + 1));
     if garbage() {
         GARBAGE_READ.with(|c| c.set(true));
     }
-}
-
-/// Whether any run of this thread has read a destination's unset words, one
-/// since undone or replaced too: what makes the memory other than a scratch
-/// run's only to save time is then not done (`flashtex_box_self`), as the
-/// next read would redo the compile from the format.
-pub fn unset_ever() -> bool {
-    UNSET_EVER.with(|c| c.get())
 }
 
 /// Whether a read `note_unset_read` flagged is pending (`take_garbage_read`

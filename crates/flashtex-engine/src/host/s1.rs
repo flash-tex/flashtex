@@ -16,6 +16,7 @@
 //! lookups and their directories), the host record, the output files open
 //! there (their first bytes, the PDF's by length and hash: it is too large
 //! to copy, and the reopen verifies the PDF on disk and truncates it), the
+//! name of the font map's table (a file of its own, [`map_path`]), the
 //! terminal, the diagnostics notes, the output opens, the journal's entries
 //! between S₀ and S₁, the frames of the pages before it, and the display
 //! list's side table by place (file, line, column), which a new process
@@ -28,9 +29,17 @@
 //! a complete run whose `.aux` is the one it read (`incr::Session::prepare_s1`
 //! says why not otherwise). The reopened session's history before S₁ (the
 //! read-set, the line journal, the page checkpoints between S₀ and S₁) is not
-//! in the process: `incr::Session` runs every compile whose restart point is
-//! before S₁ from S₀ with nothing kept, and fills the pages before S₁ from S₀
-//! in the background, converging with S₁'s run like any other run.
+//! in the process: `incr::Session` runs a compile whose restart point is S₀
+//! with nothing kept, and fills the pages before S₁ from S₀ in the
+//! background, converging with S₁'s run like any other run.
+//!
+//! **The ladder.** An idle save also stores rungs: page checkpoints spread
+//! over the document ([`ladder_spacing`]), each over the one before
+//! ([`RUNG_MAGIC`]). A reopen loads them all, in page order, as the old run's
+//! page checkpoints, and goes on from the last; an edit restarts at the rung
+//! before it. Where the pages kept beside them (`super::pages`) are shown and
+//! the document has [`LADDER_FILLS_BELOW`] pages or more, no fill runs for the
+//! whole session.
 
 use super::{hash_prefix, Key, S0Image, Scratch, MAGIC as S0_MAGIC, S0_PAGE};
 use crate::arena::{CheckpointId, CHUNK_BYTES};
@@ -562,7 +571,6 @@ fn side_apply(old: &[(u64, u32)], d: &[(u64, u32)]) -> Vec<(u64, u32)> {
     out
 }
 
-/// The image table's encoding.
 /// The images a checkpoint's record `rec` read since S₀ (whose record is
 /// `s0_rec`) need no reader again (`pdftex::images::State::settled`), or
 /// an S₁ there would hold handles a new process does not have
@@ -576,6 +584,7 @@ pub fn images_held(rec: &ExtRecord, s0_rec: &ExtRecord) -> Result<(), String> {
     Ok(())
 }
 
+/// The image table's encoding.
 fn img_enc(c: &crate::pdftex::CState) -> Vec<u8> {
     let mut w = vec![];
     (*c.img).enc(&mut w);

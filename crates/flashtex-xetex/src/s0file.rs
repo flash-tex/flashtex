@@ -17,8 +17,8 @@
 //! a glyph-info array or a picture's path as its data, a font's layout
 //! engine as its file, face, size and options (made again with FreeType and
 //! HarfBuzz from the file; the last shaping's shaper and script are the
-//! record's), a TECkit mapping as its file, an OpenType assembly as its
-//! parts. Every file an object is made from is kept by its content's hash:
+//! record's), an AAT font (macOS) likewise, a TECkit mapping as its file, an
+//! OpenType assembly as its parts. Every file an object is made from is kept by its content's hash:
 //! a font or mapping file changed while the document was closed refuses S₀.
 //!
 //! **A delta against a base.** Most of S₀'s word space is the state after
@@ -44,7 +44,8 @@
 //!
 //! [`Image::write`] writes through a temporary file of its own and a
 //! rename, on a thread of its own: the engine thread only copies the
-//! chunks out ([`prepare`]).
+//! chunks out ([`prepare`]). In Low Memory the engine thread writes the file
+//! itself, with no copy ([`write_in_place`]).
 
 use crate::ckpt::Record;
 use crate::generated::Globals;
@@ -91,7 +92,8 @@ pub struct Meta {
     pub rec: Record,
     /// The output files the run had opened by S₀, in order.
     pub opens: Vec<String>,
-    /// The user's files open at S₀, as the last run read them.
+    /// The user's files open at S₀, and the runs' own read before it, as the
+    /// last run read them.
     pub texts: Vec<(String, Vec<u8>)>,
 }
 
@@ -530,7 +532,7 @@ fn bit(t: &[u64], c: usize) -> bool {
     t.get(c >> 6).is_some_and(|w| w >> (c & 63) & 1 == 1)
 }
 
-/// How many chunks are copied or written between two reads of `stop`.
+/// How many chunks are copied, or pages written, between two reads of `stop`.
 const STOP_EVERY: usize = 64;
 
 /// The nonzero chunks of the space at checkpoint `view`, among `touched`

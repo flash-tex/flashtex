@@ -8,7 +8,9 @@
 //! pages below still stale. The pages of a newly opened document that the
 //! window does not show, the preparation for the next keystroke, saves, tools
 //! and exports run as utility work, which leaves the cores to the user's
-//! other programs.
+//! other programs. The preparation at a place the user has just gone to
+//! (`incr::Session::attend`) is user-interactive: the first key there may
+//! wait for it.
 //!
 //! macOS takes a thread's user-interactive class only in a process with an
 //! application's role. Without one the request succeeds and changes nothing:
@@ -17,23 +19,26 @@
 //! ([`APP_ENV`]); the command line and the tests do not, and there none of
 //! this applies.
 //!
-//! The engine thread does all of these, one after the other. While it does
-//! one of the later kinds a busy Mac may give it no core for long, so it could
-//! not see that a keystroke has come: the thread that receives the keystroke
+//! The engine thread does the compiles, the preparations and part of the
+//! saves, one after the other. While it does one of the later kinds a busy
+//! Mac may give it no core for long, so it could not see that a keystroke
+//! has come: the thread that receives the keystroke
 //! raises it ([`key_waits`]) until it has begun that keystroke's compile
 //! ([`key_begun`]).
 
 /// Set (to `1`) by the app for the host it starts.
 pub const APP_ENV: &str = "FLASHTEX_HOST_APP";
 
-/// Set by such a host for an engine it runs as a child (an export).
+/// Set by such a host for an engine it runs as a child (an export, a pass
+/// of a settled one).
 #[cfg(target_os = "macos")]
 const CHILD_ENV: &str = "FLASHTEX_CHILD_FILL";
 
 /// What a thread's work is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Work {
-    /// Something the user waits for: a keystroke, the pages in view.
+    /// Something the user waits for: a keystroke, the pages in view, the
+    /// preparation where the user has just gone.
     Key,
     /// The rest of a keystroke's compile, once those pages are out.
     Rest,
