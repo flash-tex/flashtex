@@ -80,9 +80,9 @@ jobs:
           export PATH="/Library/TeX/texbin:$PATH"
           sudo tlmgr update --self
           sudo tlmgr install fontspec unicode-math lm-math tex-ini-files tex-gyre tex-gyre-math \
-            stix2-otf libertinus-fonts polyglossia bidi xecjk pgf xcolor mwe gnu-freefont \
+            stix2-otf libertinus-fonts polyglossia bidi xecjk pgf pgfplots xcolor mwe gnu-freefont \
             zref etoolbox makecmds xkeyval iftex l3packages
-          kpsewhich xelatex.ini fontspec.sty unicode-math.sty polyglossia.sty xeCJK.sty tikz.sty \
+          kpsewhich xelatex.ini fontspec.sty unicode-math.sty polyglossia.sty xeCJK.sty tikz.sty pgfplots.sty \
             example-image-a.png latinmodern-math.otf STIXTwoMath-Regular.otf FreeSerif.otf
           xelatex --version | head -n 1
       - uses: dtolnay/rust-toolchain@stable
