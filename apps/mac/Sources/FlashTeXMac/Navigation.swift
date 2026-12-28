@@ -137,7 +137,7 @@ enum Navigation {
         let here = uses.firstIndex(where: { $0.range.start == caretByte })
             ?? uses.firstIndex(where: { $0.range.start <= caretByte && caretByte <= $0.range.end })
         guard let here else {
-            return .notFound("Caret is not inside \\begin, \\end, \\label, or a \\ref-style command.")
+            return .notFound("The caret is not on \\begin, \\end, \\label or a reference.")
         }
         let use = uses[here]
         let elsewhere = documents.count > 1 ? " or any open document" : ""
@@ -147,21 +147,21 @@ enum Navigation {
             for other in uses[(here + 1)...] where other.arg == use.arg {
                 if other.name == "begin" { depth += 1 }
                 else if other.name == "end" {
-                    if depth == 0 { return .found(path: activePath, other.range, note: "Matched \\begin{\(use.arg)} → \\end{\(use.arg)} at byte \(other.range.start).") }
+                    if depth == 0 { return .found(path: activePath, other.range, note: "Went to the matching \\end{\(use.arg)}.") }
                     depth -= 1
                 }
             }
-            return .notFound("\\begin{\(use.arg)} at byte \(use.range.start) has no matching \\end{\(use.arg)}.")
+            return .notFound("This \\begin{\(use.arg)} has no matching \\end{\(use.arg)}.")
         case "end":
             var depth = 0
             for other in uses[..<here].reversed() where other.arg == use.arg {
                 if other.name == "end" { depth += 1 }
                 else if other.name == "begin" {
-                    if depth == 0 { return .found(path: activePath, other.range, note: "Matched \\end{\(use.arg)} → \\begin{\(use.arg)} at byte \(other.range.start).") }
+                    if depth == 0 { return .found(path: activePath, other.range, note: "Went to the matching \\begin{\(use.arg)}.") }
                     depth -= 1
                 }
             }
-            return .notFound("\\end{\(use.arg)} at byte \(use.range.start) has no matching \\begin{\(use.arg)}.")
+            return .notFound("This \\end{\(use.arg)} has no matching \\begin{\(use.arg)}.")
         case "label":
             // All references in project order, starting with the active document.
             var refs: [(path: String, use: CommandUse)] = []
@@ -178,7 +178,7 @@ enum Navigation {
             let index = (after ?? 0) + 1
             let place = next.path == activePath ? "" : " in \(next.path)"
             return .found(path: next.path, next.use.range,
-                          note: "Reference \(index) of \(refs.count) to label \(use.arg) at byte \(next.use.range.start)\(place).")
+                          note: "Reference \(index) of \(refs.count) to label \(use.arg)\(place).")
         default:
             let key = key(of: use, atByte: caretByte)
             for offset in 0..<documents.count {
@@ -186,7 +186,7 @@ enum Navigation {
                 let docUses = offset == 0 ? uses : commandUses(in: doc.text)
                 if let label = docUses.first(where: { $0.name == "label" && $0.arg == key }) {
                     let place = doc.path == activePath ? "" : " in \(doc.path)"
-                    return .found(path: doc.path, label.range, note: "Definition of \(key): \\label at byte \(label.range.start)\(place).")
+                    return .found(path: doc.path, label.range, note: "Went to \\label{\(key)}\(place).")
                 }
             }
             return .notFound("No \\label{\(key)} in this document\(elsewhere).")
@@ -383,7 +383,7 @@ extension ShellModel {
             self.selection = .init(path: doc.path, nsRange: ns, token: (self.selection?.token ?? 0) + 1)
             self.caretUTF16 = ns.location
             self.caretLengthUTF16 = 0
-            self.navigationNote = "Definition of \(key): \\label at byte \(use.range.start) in \(doc.path)."
+            self.navigationNote = "Went to \\label{\(key)} in \(doc.path)."
         }
         return true
     }
@@ -449,7 +449,7 @@ extension ShellModel {
         showPreview()
         caretFollow.note(.explicit)
         // The pane scrolls to and flashes the target (EngineV3Preview.swift).
-        if engineV3CaretTarget() == nil { navigationNote = "The caret maps to no glyph in the preview (a comment, the preamble, or not typeset yet)." }
+        if engineV3CaretTarget() == nil { navigationNote = "Nothing in the preview comes from where the caret is (a comment, the preamble, or text not typeset yet)." }
     }
 }
 

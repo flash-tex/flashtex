@@ -491,7 +491,7 @@ final class ProjectScaffoldTests: XCTestCase {
         XCTAssertNil(m.scaffold.sheet)
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("extra.tex").path))
         XCTAssertEqual(m.documents.map(\.path), ["main.tex"])
-        XCTAssertEqual(m.project.status, "moved extra.tex to the Trash")
+        XCTAssertEqual(m.project.status, "Moved extra.tex to the Trash.")
         // The reference is now a "missing — create" row.
         XCTAssertEqual(m.project.discoverClosure().nodes.map(\.state), [.unresolvable("no such file under the project folder")])
         await expect(m.project.deleteDocument("extra.tex"), .refused("cannot delete extra.tex: no such file under the project folder"))

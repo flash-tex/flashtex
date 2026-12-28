@@ -751,7 +751,7 @@ struct DiagnosticRow: View {
                         .help("Starts a new \(isClass ? "class" : "package") file next to \(model.project.entryPath) and opens it")
                         .accessibilityIdentifier("problems.package.create")
                     InlineActionButton(title: "Fetch \(name)…") { model.projectPackages.presentFetch([name]) }
-                        .help("Shows what would be downloaded from CTAN. Nothing is until you agree.")
+                        .help("Shows what would be downloaded from CTAN. Nothing is downloaded until you agree.")
                         .accessibilityIdentifier("problems.package.fetch")
                 } else if missing.count > 1 {
                     Menu("\(missing.count) missing packages") {

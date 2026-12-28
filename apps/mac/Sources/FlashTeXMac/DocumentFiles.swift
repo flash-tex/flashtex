@@ -1130,9 +1130,9 @@ extension ShellModel {
         guard hasUnsavedDocuments else { openTex(at: url); return }
         let alert = NSAlert()
         alert.messageText = "Save changes to \(unsavedDocumentsDescription) before opening \(url.lastPathComponent)?"
-        alert.informativeText = "Discarded text stays recoverable: \(discardRecoveryRoutes)"
+        alert.informativeText = "If you don't save, the text can still be brought back: \(discardRecoveryRoutes)"
         alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Discard")
+        alert.addButton(withTitle: "Don't Save")
         alert.addButton(withTitle: "Cancel")
         switch alert.runModal() {
         case .alertFirstButtonReturn:

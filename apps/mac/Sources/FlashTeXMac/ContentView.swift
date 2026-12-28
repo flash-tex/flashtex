@@ -648,7 +648,7 @@ private struct CaretPlaceStatusItem: View {
             Button { model.presentGoToLine() } label: { Text("Ln \(place.line), Col \(place.column)").foregroundStyle(DS.Colors.textSecondary) }
                 .buttonStyle(.plain)
                 .fixedSize()
-                .help("Line and column of the insertion point. Click to go to a line (⌘L)")
+                .help("Line and column of the caret. Click to go to a line (⌘L)")
                 .accessibilityLabel("Line \(place.line), column \(place.column)")
                 .accessibilityHint("Opens Go to Line")
                 .accessibilityIdentifier("status.caret")

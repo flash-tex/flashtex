@@ -449,9 +449,9 @@ struct NewProjectSheet: View {
         guard model.hasUnsavedDocuments else { state.createProject(); return }
         let alert = NSAlert()
         alert.messageText = "Save changes to \(model.unsavedDocumentsDescription) before creating the project?"
-        alert.informativeText = "Discarded text stays recoverable: \(model.discardRecoveryRoutes)"
+        alert.informativeText = "If you don't save, the text can still be brought back: \(model.discardRecoveryRoutes)"
         alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Discard")
+        alert.addButton(withTitle: "Don't Save")
         alert.addButton(withTitle: "Cancel")
         switch alert.runModal() {
         case .alertFirstButtonReturn:

@@ -83,7 +83,7 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          menuItem: "Rename…")
         case .moveFile:
             return Entry(command: self, title: "Move file", shortcuts: ["File › Move To…"], menu: "File",
-                         description: "Opens the Move to… sheet for the active document (also “Move to…” in a project row's context menu; dragging a row onto another row moves it into that row's folder, onto the tree's empty space to the project folder): a rooted folder, never above the project folder; every \\input, \\include, \\includegraphics, \\bibliography, \\addbibresource and \\lstinputlisting that resolved to the file is rewritten — one undoable edit per open document, closed documents of the include tree on disk. Refused for the main file, with unsaved edits, or onto an existing file.",
+                         description: "Opens the Move To… sheet for the active document (also “Move To…” in a project row's context menu; dragging a row onto another row moves it into that row's folder, onto the tree's empty space to the project folder): a rooted folder, never above the project folder; every \\input, \\include, \\includegraphics, \\bibliography, \\addbibresource and \\lstinputlisting that resolved to the file is rewritten — one undoable edit per open document, closed documents of the include tree on disk. Refused for the main file, with unsaved edits, or onto an existing file.",
                          requires: "a saved main file (a project folder) and an active document that is not the main file",
                          menuItem: "Move To…")
         case .projectFonts:
