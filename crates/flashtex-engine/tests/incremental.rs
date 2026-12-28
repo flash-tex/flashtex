@@ -10370,10 +10370,10 @@ fn a_destination_shipped_under_a_matrix_after_a_box_memo_replay() {
 
 /// pdfTeX's `hpack` leaves a line's glue setting unset when font expansion
 /// is on and the line is too wide or too narrow by so little that the ratio
-/// rounds to 0: the line shows whatever its node held before. So every node
-/// an edit's run makes must lie where a scratch run puts it. `\setbox
-/// n=\copy n`, which LaTeX does to every page it ships, once kept its list
-/// there, which moved the nodes after it, and spaces came out too wide.
+/// rounds to 0: the line shows whatever its node held before. In the
+/// resident engine that depends on the edits before (a call put back leaves
+/// no freed nodes, for one), and spaces came out too wide. A preview sets
+/// such a line without stretch or shrink (changes/unsetglue.ch).
 #[test]
 fn lines_whose_glue_pdftex_leaves_unset_are_a_scratch_runs() {
     let Some(e) = env() else {
@@ -10386,14 +10386,17 @@ fn lines_whose_glue_pdftex_leaves_unset_are_a_scratch_runs() {
     let doc = |word: &str| {
         let mut s = String::from(
             "\\documentclass{article}\n\\begin{document}\n\
-             \\pdffontexpand\\font 20 20 5 autoexpand \\pdfadjustspacing=2\n",
+             \\pdffontexpand\\font 20 20 5 autoexpand \\pdfadjustspacing=2\n\
+             \\newdimen\\h \\def\\measure#1{\\begingroup\\setbox0\\vbox{\\hbox to30pt{a\\hskip1pt plus3pt b}#1}\\global\\h=\\ht0 \\endgroup}\n",
         );
         for i in 0..40 {
             s.push_str(&para(i, if i == 6 { word } else { "alpha" }));
-            // (a box whose glue is set, copied over itself; then a line one
-            // scaled point too wide for its paragraph)
+            // (boxes whose glue is set, freed: by a call that is put back,
+            // and by a copy over itself; then a line one scaled point too
+            // wide for its paragraph)
             s.push_str(
-                "\\setbox1\\hbox to30pt{a\\hskip1pt plus3pt\\hbox to9pt{b\\hskip0pt plus2pt}c}%\n\
+                "\\measure{\\hbox to20pt{b\\hskip1pt plus2pt c}}%\n\
+                 \\setbox1\\hbox to30pt{a\\hskip1pt plus3pt\\hbox to9pt{b\\hskip0pt plus2pt}c}%\n\
                  \\setbox1=\\copy1 \\setbox1=\\copy1 \\box1\n\
                  \\setbox0\\hbox{Some words on one line}%\n\
                  {\\hsize=\\wd0 \\advance\\hsize by -1sp \\noindent\\unhbox0\\par}\n",
@@ -10401,15 +10404,7 @@ fn lines_whose_glue_pdftex_leaves_unset_are_a_scratch_runs() {
         }
         s + "\\end{document}\n"
     };
-    // (no macro named: nothing is put back, which moves nodes too)
-    let mut h = Host::start_env(
-        &e,
-        &dir,
-        &[
-            ("FLASHTEX_BOXMEMO_NAMES", "none"),
-            ("FLASHTEX_BOXMEMO_SPANS", ""),
-        ],
-    );
+    let mut h = Host::start_env(&e, &dir, &[("FLASHTEX_BOXMEMO_NAMES", "measure")]);
     for word in ["alpha", "gamma", "alpha", "gammas"] {
         compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(word))], word);
     }
