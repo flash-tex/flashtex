@@ -393,7 +393,7 @@ impl<'a> Resolver<'a> {
                 from: Provenance::Library { name: lib.name.clone(), dir: lib.dir.clone() },
             });
         }
-        match self.cache.lookup(name, policy.pin.as_deref()) {
+        match self.cache.lookup_from(name, policy.pin.as_deref(), &policy.source) {
             Ok(Some(entry)) => match entry.read() {
                 Ok(files) => {
                     return Local::Found(Resolution::Cached { name: name.into(), version: entry.version.clone(), files, from: Provenance::Cache });
@@ -817,6 +817,27 @@ mod tests {
         let r = resolver.resolve_with_consent("mypkg", &Policy { pin: Some("000000000000".into()), ..policy });
         assert!(matches!(&r, Resolution::NotAvailable { reason, .. } if reason.contains(&version) && reason.contains("000000000000")), "{r:?}");
         assert!(!root.join("mypkg").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn one_projects_registry_does_not_supply_another_project() {
+        let root = tmp("sources");
+        let base = "https://registry.example/tex";
+        let fetcher = FakeFetcher::new()
+            .with(&format!("{base}/macros/latex/contrib/mypkg/"), "<a href=\"mypkg.sty\">mypkg.sty</a>")
+            .with(&format!("{base}/macros/latex/contrib/mypkg/mypkg.sty"), "\\def\\x{1}");
+        let resolver = Resolver::new(&root, &fetcher);
+        let theirs = Policy { source: PackageSource::Url(base.into()), fetch: FetchPolicy::Never, pin: None };
+        let r = resolver.fetch("mypkg", &theirs);
+        assert!(matches!(r, Resolution::Fetched { .. }), "{r:?}");
+        // The project that names the registry has it, one that uses CTAN does not.
+        assert!(matches!(resolver.resolve("mypkg", &theirs), Resolution::Cached { .. }));
+        let r = resolver.resolve("mypkg", &Policy::never());
+        assert!(matches!(r, Resolution::NotAvailable { .. }), "{r:?}");
+        let other = Policy { source: PackageSource::Url(format!("{base}2")), ..theirs };
+        let r = resolver.resolve("mypkg", &other);
+        assert!(matches!(r, Resolution::NotAvailable { .. }), "{r:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

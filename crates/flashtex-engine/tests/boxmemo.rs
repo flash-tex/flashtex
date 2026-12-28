@@ -2356,6 +2356,40 @@ fn protrusion_around_a_replayed_call_is_the_normal_paths() {
     assert!(stat(&s, "hits") >= 2, "{s}");
 }
 
+/// pdfTeX's `hpack` leaves a line's glue setting unset when font expansion
+/// is on and the line is too wide by so little that the expansion rounds to
+/// 0 (`\tight`): it shows what its node held before, which a replay changes.
+/// The preview sets such a line without stretch or shrink
+/// (changes/unsetglue.ch).
+#[test]
+fn a_line_whose_glue_pdftex_leaves_unset_does_not_show_a_replay() {
+    let Some(tfm) = cmr10() else {
+        common::no_texlive();
+        return;
+    };
+    ENV.with(|e| e.borrow_mut().push(("FLASHTEX_PREVIEW", "1")));
+    let mut src = String::from(
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\showboxdepth=100 \\showboxbreadth=1000 \\parindent=0pt \\vsize=16000pt\n\
+         \\tolerance=10000 \\hbadness=10000 \\hfuzz=9pt\n\
+         \\font\\f=cmr10 \\f \\pdffontexpand\\f 30 30 10 autoexpand \\pdfadjustspacing=2\n\
+         \\def\\text{some words that a paragraph breaks into a few lines of text, and a few more of them.}\n\
+         \\def\\measure#1{\\begingroup\\setbox0\\vbox{\\hsize=#1 \\text\\par}\\global\\dimen1=\\ht0 \\endgroup}\n\
+         \\def\\tight{\\setbox0\\hbox{Words on one line.}\\setbox0\\vbox{\\hsize=\\wd0 \\advance\\hsize by -1sp \\unhbox0 \\par}\\showbox0 }\n",
+    );
+    // (the paragraphs left on the page use up the memory never used yet, so
+    // that the lines after them are made of freed nodes)
+    for i in 0..40 {
+        src.push_str(&format!(
+            "\\measure{{{}pt}}\\setbox4\\vbox{{\\hsize={}pt \\text\\par}}\\text\\par\\tight\n",
+            90 + 20 * (i % 2),
+            100 + 7 * i
+        ));
+    }
+    let s = check_with("unset-glue", &(src + "\\end\n"), &[("cmr10.tfm", tfm)]);
+    assert!(stat(&s, "hits") >= 30, "{s}");
+}
+
 /// (lane TESTGAPS2, #1977's loops [5]-[7]) `\measure`'s body reads `\foo`
 /// in place (changes/throughput.ch) in the way `read` says, after
 /// `defs`; three calls, then `\foo` becomes `\outer`, which makes the
