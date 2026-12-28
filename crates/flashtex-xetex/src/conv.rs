@@ -1,15 +1,16 @@
-//! Convergence (DESIGN.md §5.3, docs/design/xetex/INCREMENTAL.md §5 item
-//! 5): a run restarted from S₀ or a page checkpoint compares its state
+//! Convergence (DESIGN.md §5.3, docs/design/xetex/INCREMENTAL.md §4): a run restarted from S₀ or a page checkpoint compares its state
 //! after each page with the last complete run's after the same page; where
 //! they are the same up to where dynamic memory put things, the rest of the
 //! old run stands.
 //!
-//! Step 1, measurement only (`FLASHTEX_UNICODE_CONV_DEBUG=1`): the test
-//! runs at each page checkpoint of a restarted run until it passes (where
-//! a jump would be made), and the run goes on to its end as without it.
-//! At the end the claim is checked against what the run made: every page
-//! after the convergence point must be the old run's page (its display
-//! list frame). Notes go to standard error, prefixed `[conv]`.
+//! The test runs at the page checkpoints of a restarted run until it
+//! passes; the run then takes the old run's later pages over and goes on
+//! from the last of them (`Globals::conv_jump`).
+//! `FLASHTEX_UNICODE_CONV=0` turns the test off, and `measure` tests without
+//! the jump, the run going on to its end. `FLASHTEX_UNICODE_CONV_DEBUG=1`
+//! prints notes to standard error, prefixed `[conv]`, and checks the claim at
+//! the end of the run: every page after the convergence point must be the old
+//! run's page (its display list frame).
 //!
 //! The test, after the pdfTeX engine's (`crates/flashtex-engine/src/incr.rs`
 //! `IncrRun::test` and `same_words`):
@@ -174,8 +175,8 @@ pub struct Old {
     pub reg_jump: Option<(Vec<(usize, u64)>, usize)>,
     /// Likewise for pointer values: skip registers, macros ([`PtrJump`]).
     pub glue_jump: Option<PtrJump>,
-    /// The claim's test passed but for `history`, higher in the new run
-    /// ([`Raise`]).
+    /// The claim's test passed but for `history`, higher or lower in the
+    /// new run ([`Raise`]).
     pub raise: Option<Raise>,
 }
 
@@ -359,7 +360,7 @@ impl Globals {
     }
 }
 
-/// Whether the measurement's notes are printed, and its claims checked
+/// Whether the test's notes are printed, and its claims checked
 /// at the end of the run (`FLASHTEX_UNICODE_CONV_DEBUG=1`).
 pub fn on() -> bool {
     std::env::var_os("FLASHTEX_UNICODE_CONV_DEBUG").is_some_and(|v| v != "0")
@@ -559,8 +560,8 @@ impl Globals {
     ///   old run's from its length at the convergence point; the terminal
     ///   likewise; the read journal likewise; a file the old run opened in
     ///   between (an `\include`'s `.aux`), what it held at `L`;
-    /// * the source map: the old run's span and file numbering (the test
-    ///   required this run's to be the same so far);
+    /// * the source map: the old run's (spans and files keep their numbers
+    ///   for the engine's life, `crate::dlsource`);
     /// * the document: the old run's pages after the convergence point
     ///   built again into this run's document from their XDV bytes
     ///   ([`crate::out::replay_page`]), and sent;
@@ -1687,7 +1688,7 @@ fn ptr_fixes(
     let saved_at = |s: i32| -> Result<Option<i32>, String> {
         Ok(saved.iter().find(|x| x.0 == s).map(|x| x.1))
     };
-    // (key, where, forced)
+    // (key, where)
     let mut locs: Vec<(u32, At)> = vec![];
     for w in left.iter() {
         match w.region {

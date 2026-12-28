@@ -3069,7 +3069,7 @@ impl HeldPages {
 }
 
 /// Protocol 3.1 for the Unicode host (docs/design/xetex/INCREMENTAL.md
-/// step 6): a client that asks `"incremental": true` keeps its pages across
+/// §2): a client that asks `"incremental": true` keeps its pages across
 /// compiles; the host sends only the pages whose frames changed (an
 /// unchanged compile none, an edit the pages from it on that differ) and
 /// says with `PAGES` which are current. After every compile the client's

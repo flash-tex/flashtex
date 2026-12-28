@@ -5,12 +5,12 @@
 //! adapted to xetex.web: its command codes, SyncTeX's one word
 //! (changes/synctex.ch), the native whatsits (native words, glyphs,
 //! pictures, `\pdfsavepos`), whose glyph-info handles (changes/ext.ch) are
-//! compared by the objects they refer to; no pdfTeX objects, intrinsics or
-//! line shifts; `eqtb`'s regions 1 to 4 (8M words in XeTeX) read only where
+//! compared by the objects they refer to; no pdfTeX objects or
+//! intrinsics; `eqtb`'s regions 1 to 4 (8M words in XeTeX) read only where
 //! either run wrote since the restore target, plus the pointer entries of
 //! the target elsewhere ([`EqtbScan`]). Below, the pdfTeX engine's text.
 //!
-//! The convergence test (`crate::incr`) compares the live state N with an
+//! The convergence test (`crate::conv`) compares the live state N with an
 //! old run's checkpoint O. Where both runs allocated the same nodes at the
 //! same places, the word spaces are equal but for free cells; where an edit
 //! made the new run allocate differently (a paragraph with one more
@@ -19,20 +19,20 @@
 //! engine's roots in both states at once -- `eqtb`, the save stack parsed as
 //! `show_save_groups` parses it, the semantic nest, the input stack, the
 //! marks, the page builder's lists, the alignment and conditional stacks,
-//! e-TeX's sparse arrays, pdfTeX's pending objects and lists -- pairing each
-//! node of O with the node of N in the same place of the structure
+//! e-TeX's sparse arrays -- pairing each node of O with the node of N in
+//! the same place of the structure
 //! (a bijection: a node is paired once), comparing every data field exactly
 //! and following every pointer field. It then requires that every word that
 //! differs between the two spaces lies in a node the walk compared (or in a
 //! cell free in both), and that every pointer into the middle of a
 //! structure (list tails, `loc`, `best_page_break`) points at paired nodes.
 //!
-//! The node formats are pdftex.web's, section by section: `flush_node_list`
-//! and `copy_node_list` (§202, §206) list what every node type owns; the
-//! whatsits are pdfTeX's (`Wipe out the whatsit node`); the roots are the
+//! The node formats are xetex.web's, section by section: `flush_node_list`
+//! and `copy_node_list` (§202, §206) list what every node type owns, the
+//! whatsits included (`Wipe out the whatsit node`); the roots are the
 //! globals that hold pointers between two commands. [`Iso::walk_one`] walks
 //! one state and says which allocated cells no root reaches: the test that
-//! the root set is complete (`flashtex-host iserve` command `checkmem`).
+//! the root set is complete (`FLASHTEX_UNICODE_CHECKMEM=1`, `crate::conv`).
 
 use crate::generated::types::{in_state_record, list_state_record};
 use crate::generated::Globals;
@@ -52,7 +52,7 @@ const MEM_BOT: i32 = 0;
 const MEM_TOP: i32 = crate::generated::consts::mem_max;
 const LO_MEM_STAT_MAX: i32 = 19; // fil_neg_glue + glue_spec_size - 1
 
-// node sizes with SyncTeX's two words (changes/synctex.ch)
+// node sizes with SyncTeX's one word (changes/synctex.ch)
 const SYNCTEX_FIELD_SIZE: i32 = 1;
 const BOX_NODE_SIZE: i32 = crate::generated::consts::box_node_size;
 const RULE_NODE_SIZE: i32 = crate::generated::consts::rule_node_size;
@@ -257,7 +257,7 @@ pub struct Old<'a> {
 }
 
 /// Words of the old state replaced for the comparison (`crate::conv`'s
-/// skip registers: the old state with a register holding the new run's
+/// registers and macros: the old state with one holding the new run's
 /// value), by byte offset; the chunks they lie in, for a quick miss.
 #[derive(Clone, Debug, Default)]
 pub struct Overlay {
@@ -313,8 +313,9 @@ struct Layout {
     disc_ptr: usize,
     sa_root: usize,
     if_stack: usize,
-    /// The display list's side table (`crate::displaylist`): its offset
-    /// and element count, `usize::MAX`/0 without one.
+    /// A side table in the word space, as the pdfTeX engine's display list
+    /// has: its offset and element count, `usize::MAX`/0 without one. (This
+    /// engine's is outside the word space, `crate::dlsource`.)
     dl_side: (usize, usize),
     scalars: HashMap<&'static str, (usize, usize)>,
 }
@@ -733,8 +734,8 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
         (Self::in_mem(a) && bit(&self.head_o, a)).then(|| self.fwd.get(&a).copied().unwrap_or(a))
     }
 
-    /// The SyncTeX words of a synchronized node of `size` words
-    /// (changes/synctex.ch): the `int` halves of its last two words, the
+    /// The SyncTeX word of a synchronized node of `size` words
+    /// (changes/synctex.ch): the two halves of its last word, the
     /// file tag and the line that `get_node` or a copy wrote there. The
     /// tag is compared. The line is not: only `get_node` writes it and only
     /// `copy_node_list` reads it, into another node's line, since a
@@ -751,7 +752,7 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
     /// A line number the state holds, of the file whose reading level had
     /// SyncTeX tag `tag` (the new state's; the tags are compared as words):
     /// equal, or moved by an edit of that file (DESIGN.md §5.3 rule (c),
-    /// `crate::lineshift::held_ok`).
+    /// `flashtex_engine::lineshift::Active::held`).
     fn eq_line(&mut self, what: &'static str, tag: i32, x: i32, y: i32) {
         match &self.lines {
             Some(l) if l.shifts.held(tag, x) == y => {}
@@ -1304,7 +1305,7 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
     }
 
     /// e-TeX's sparse arrays (pdftex.web "sparse arrays"): four levels of
-    /// index nodes (`find_sa_element`), each with 16 child pointers and its
+    /// index nodes (`find_sa_element`), each with 64 child pointers and its
     /// parent in `link`; the elements below the fourth.
     fn sa_index(&mut self, a: i32, b: i32, level: u8) {
         if std::env::var_os("FLASHTEX_ISO_TRACE").is_some() {
@@ -2587,8 +2588,8 @@ pub struct HostSide<'a> {
     pub eqtb_scan: Option<EqtbScan<'a>>,
     /// READ-TRACK (`crate::dormant`): the dormant input level, or -1.
     pub dormant: i32,
-    /// The old state's words read as these instead (`crate::conv`'s skip
-    /// registers).
+    /// The old state's words read as these instead (`crate::conv`'s
+    /// registers and macros).
     pub overlay: Option<&'a Overlay>,
     /// The lines an edit moved.
     pub lines: Option<MovedLines<'a>>,
@@ -2602,9 +2603,10 @@ pub struct MovedLines<'a> {
     pub new: &'a Globals,
 }
 
-/// The display list's side table for [`Iso::check`]: the chunks of it either
-/// run wrote since the restore target (a bitmap by chunk), and how to get
-/// the old run's value of some of them (`Globals::pending_old_chunks`).
+/// A side table in the word space for [`Iso::check`]: the chunks of it
+/// either run wrote since the restore target (a bitmap by chunk), and how to
+/// get the old run's value of some of them. This engine has none
+/// (`crate::conv` passes `None`).
 pub struct SideOld<'a> {
     pub written: &'a [u64],
     pub fetch: &'a mut OldChunks<'a>,
