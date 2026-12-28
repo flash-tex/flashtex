@@ -16,6 +16,16 @@
 %
 % This file is GPL-2.0-or-later, like the rest of the crate.
 
+% The first case below does not crash TeX Live, and does not stop the run.
+
+@x [5.59] l.1766 - print: the character "FFFF, which is no string number
+else if s<biggest_char then
+@y
+else if s=biggest_char then return
+  {TeX Live reads |str_start[-1]| here, which measurably prints nothing}
+else if s<biggest_char then
+@z
+
 @x [47.1034] l.24646 - #2391: \XeTeXinterwordspaceshaping before the font has a space glue
             if t <> width(font_glue[main_f]) then begin
 @y

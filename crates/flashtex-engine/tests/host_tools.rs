@@ -371,6 +371,22 @@ fn a_missing_bib_file_is_not_run() {
     assert!(cy.events("skip")[0]
         .str_field("reason")
         .is_some_and(|s| s.contains("refs")));
+    let skipped = |cy: &Cycle| cy.events("settled")[0].int_field("skipped");
+    assert_eq!(skipped(&cy), Some(1), "{cy:?}");
+    // The same state: said no more, and it still holds.
+    let cy = cycle(&mut c, &req(2, &d, "auto"));
+    assert_eq!((cy.events("skip").len(), skipped(&cy)), (0, Some(1)));
+    // The name put right: bibtex runs and nothing is skipped; the same
+    // mistake again is said again.
+    let doc = BIB_DOC.replace("{refs}", "{books}");
+    assert_ne!(doc, BIB_DOC);
+    std::fs::write(d.join("books.bib"), BIB).unwrap();
+    std::fs::write(d.join("main.tex"), doc).unwrap();
+    let cy = cycle(&mut c, &req(3, &d, "auto"));
+    assert_eq!((cy.events("run").len(), skipped(&cy)), (1, Some(0)));
+    std::fs::write(d.join("main.tex"), BIB_DOC).unwrap();
+    let cy = cycle(&mut c, &req(4, &d, "auto"));
+    assert_eq!((cy.events("skip").len(), skipped(&cy)), (1, Some(1)));
     let _ = std::fs::remove_dir_all(&d);
 }
 

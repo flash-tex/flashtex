@@ -22,7 +22,7 @@
  * ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
  * OTHER DEALINGS IN THE SOFTWARE.
  *
- * Two differences from the C++, both where XeTeX itself has no result:
+ * Three differences from the C++, all where XeTeX itself has no result:
  *
  * - `pdf_get_rect` dereferences `ppdoc_page`'s result and takes its object
  *   for a dictionary without a test. For a document whose page cannot be
@@ -32,6 +32,9 @@
  *   picture cannot be loaded.
  * - The C++ returns -1 for a page without any box before `ppdoc_free`, so
  *   it leaks the document; here it is freed (no difference in results).
+ * - `ppdoc_page` and `ppdict_get_box` never return for a page tree that
+ *   leads back to itself. `find_page` and `get_box` are the same functions
+ *   with a limit on the depth: no such page, no such box.
  *
  * The box is written as doubles: the caller stores them into `float`s as
  * XeTeX's `realrect` does (crates/flashtex-xetex/src/pic.rs, `round_f32`).
@@ -61,6 +64,94 @@ my_fmin(double x, double y)
 	return (x < y) ? x : y;
 }
 
+/* A page tree deeper than this is a cycle (as in src/pic.rs). */
+#define MAX_DEPTH 1024
+
+/* ppload.c's `pppage_node`: /Kids, /Count and /Type of a page tree node */
+static pparray*
+page_node(ppdict* dict, ppuint* count, ppname** type)
+{
+	ppname	**pkey, *key;
+	ppobj*	obj;
+	pparray*	kids = NULL;
+
+	*count = 0;
+	*type = NULL;
+	for (ppdict_first(dict, pkey, obj); (key = *pkey) != NULL; ppdict_next(pkey, obj)) {
+		if (ppname_is(key, "Type"))
+			*type = ppobj_get_name(obj);
+		else if (ppname_is(key, "Count"))
+			ppobj_rget_uint(obj, *count);
+		else if (ppname_is(key, "Kids"))
+			kids = ppobj_rget_array(obj);
+	}
+	return kids;
+}
+
+#define is_page(type) (type != NULL && ppname_is(type, "Page"))
+
+/* ppload.c's `ppdoc_page`, for a tree of at most MAX_DEPTH levels */
+static ppref*
+find_page(ppdoc* doc, ppuint index)
+{
+	ppuint	count;
+	ppname*	type;
+	ppref*	ref = ppdoc_pages(doc);
+
+	if (ref == NULL)
+		return NULL;
+
+	pparray*	kids = page_node(ref->object.dict, &count, &type);
+	if (kids == NULL)
+		return index == 1 && is_page(type) ? ref : NULL;
+	if (index < 1 || index > count)
+		return NULL;
+
+	for (int depth = 0; depth < MAX_DEPTH; ++depth) {
+		/* from the nearer end, as pplib: it matters when /Count is wrong */
+		size_t	size = kids->size, i;
+		int	back = index > count / 2;
+		pparray*	next = NULL;
+
+		if (back)
+			index = count - index + 1;
+		for (i = 0; i < size && next == NULL; ++i) {
+			ppobj*	r = pparray_at(kids, (back ? size - 1 - i : i));
+			if (r->type != PPREF || r->ref->object.type != PPDICT)
+				return NULL;
+			next = page_node(r->ref->object.dict, &count, &type);
+			if (next != NULL) {
+				if (index > count) {
+					index -= count;
+					next = NULL;
+				}
+				continue;
+			}
+			if (index == 1 && is_page(type))
+				return r->ref;
+			--index;
+		}
+		if (next == NULL)
+			return NULL;
+		if (back)
+			index = count - index + 1;
+		kids = next;
+	}
+	return NULL;
+}
+
+/* ppload.c's `ppdict_get_box`, for at most MAX_DEPTH ancestors */
+static pprect*
+get_box(ppdict* dict, const char* name, pprect* rect)
+{
+	for (int depth = 0; dict != NULL && depth < MAX_DEPTH; ++depth) {
+		if (ppdict_get_rect(dict, name, rect) != NULL)
+			return rect;
+		dict = ppdict_rget_dict(dict, "Parent");
+	}
+	return NULL;
+}
+
 /* The box of page `page_num` converted to TeX points: x, y, wd, ht.
  * 0, or -1 as XeTeX's. */
 int
@@ -81,7 +172,7 @@ flashtex_pdf_get_rect(const char* filename, int page_num, int pdf_box, double* b
 	if (page_num < 1)
 		page_num = 1;
 
-	ppref*	page = ppdoc_page(doc, page_num);
+	ppref*	page = find_page(doc, page_num);
 	if (!page || page->object.type != PPDICT) {
 		/* XeTeX crashes here (see the header) */
 		ppdoc_free(doc);
@@ -95,19 +186,19 @@ flashtex_pdf_get_rect(const char* filename, int page_num, int pdf_box, double* b
 	switch (pdf_box) {
 		default:
 		case pdfbox_crop:
-			r = ppdict_get_box(pdict, "CropBox", &Rect);
+			r = get_box(pdict, "CropBox", &Rect);
 			break;
 		case pdfbox_media:
-			r = ppdict_get_box(pdict, "MediaBox", &Rect);
+			r = get_box(pdict, "MediaBox", &Rect);
 			break;
 		case pdfbox_bleed:
-			r = ppdict_get_box(pdict, "BleedBox", &Rect);
+			r = get_box(pdict, "BleedBox", &Rect);
 			break;
 		case pdfbox_trim:
-			r = ppdict_get_box(pdict, "TrimBox", &Rect);
+			r = get_box(pdict, "TrimBox", &Rect);
 			break;
 		case pdfbox_art:
-			r = ppdict_get_box(pdict, "ArtBox", &Rect);
+			r = get_box(pdict, "ArtBox", &Rect);
 			break;
 	}
 
@@ -116,19 +207,19 @@ flashtex_pdf_get_rect(const char* filename, int page_num, int pdf_box, double* b
  *  "MediaBox",  "BleedBox", "TrimBox", "ArtBox" in this order.
  */
 	if (!r) {
-		r = ppdict_get_box(pdict, "CropBox", &Rect);
+		r = get_box(pdict, "CropBox", &Rect);
 	}
 	if (!r) {
-		r = ppdict_get_box(pdict, "MediaBox", &Rect);
+		r = get_box(pdict, "MediaBox", &Rect);
 	}
 	if (!r) {
-		r = ppdict_get_box(pdict, "BleedBox", &Rect);
+		r = get_box(pdict, "BleedBox", &Rect);
 	}
 	if (!r) {
-		r = ppdict_get_box(pdict, "TrimBox", &Rect);
+		r = get_box(pdict, "TrimBox", &Rect);
 	}
 	if (!r) {
-		r = ppdict_get_box(pdict, "ArtBox", &Rect);
+		r = get_box(pdict, "ArtBox", &Rect);
 	}
 
 /*

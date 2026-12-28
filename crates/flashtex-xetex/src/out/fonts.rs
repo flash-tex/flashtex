@@ -37,7 +37,7 @@
 //! §5.1), and the pages using it are flagged INCOMPLETE.
 
 use super::agl::Agl;
-use super::fontmap::{enc_name, parse_enc, FontMap, MapIndex};
+use super::fontmap::{enc_name, parse_enc, FontMap, MapIndex, MapMode};
 use super::vf::{sqxfw, Tfm, Vf, VfFontDef};
 use flashtex_display_list::json::Json;
 use flashtex_display_list::sha256::{hex, sha256, Sha256};
@@ -1090,6 +1090,25 @@ impl Fonts {
         }
     }
 
+    /// `x:fontmapfile` / `pdf:mapfile` (`\pdfmapfile`): `[+-]file`. An
+    /// `Err` where there is no such map file, which changes nothing.
+    pub fn map_file(&mut self, arg: &[u8]) -> Result<(), String> {
+        let (mode, name) = MapMode::of(arg);
+        let end = name.iter().position(u8::is_ascii_whitespace);
+        let name = String::from_utf8_lossy(&name[..end.unwrap_or(name.len())]).into_owned();
+        if name.is_empty() {
+            return Err("No fontmap file specified.".into());
+        }
+        let data = find_suffixed(&name, ".map", Format::Map)
+            .and_then(|p| std::fs::read(p).ok())
+            .ok_or_else(|| format!("Couldn't open font map file \"{name}\"."))?;
+        self.font_map();
+        if let Some(m) = self.map.as_mut() {
+            m.apply_file(mode, &data);
+        }
+        Ok(())
+    }
+
     fn add(&mut self, key: [u8; 32], info: Json, program: Arc<Vec<u8>>, kind: ResKind) -> u16 {
         if let Some(&id) = self.by_key.get(&key) {
             return id;
@@ -1464,13 +1483,40 @@ impl Fonts {
                 tfm: Some(tfm),
                 ..self.load_tfm(&t)
             },
-            Err(e) => self.missing(&name, format!("TFM font {name}: {e}")),
+            Err(e) => self.stops(&name, format!("TFM font {name}: {e}"), e),
         };
         self.located[id] = Loaded {
             def: FontDef::Tfm(t),
             ..loaded
         };
         id
+    }
+
+    /// mpost.c's `mp_setfont`: the font a MetaPost picture names, at `size`
+    /// (DVI units), located as a virtual font's own fonts are.
+    pub fn locate_named(&mut self, name: &[u8], size: i32) -> FontRef {
+        let same =
+            |l: &Loaded| matches!(&l.def, FontDef::Tfm(t) if t.name == name && t.size == size);
+        if let Some(id) = self.located.iter().position(same) {
+            return FontRef::Located(id);
+        }
+        let d = VfFontDef {
+            name: name.to_vec(),
+            ..VfFontDef::default()
+        };
+        let id = self.locate(&d, size);
+        let l = &self.located[id];
+        match (&l.problem, l.vf) {
+            (Some(_), _) => {}
+            (None, Some(v)) => self.select_vf(v),
+            (None, None) => self.locate_dev(FontRef::Located(id)),
+        }
+        FontRef::Located(id)
+    }
+
+    /// mpost.c's `is_fontname`.
+    pub fn is_font_name(&mut self, name: &[u8]) -> bool {
+        self.font_map().get(name).is_some() || self.tfm_file(name).is_ok()
     }
 
     /// The VF file of font `name` (`kpse_vf_format`), read once.
@@ -1518,21 +1564,21 @@ impl Fonts {
     /// The font program map entry `e` names for a TFM font.
     fn load_entry(&mut self, t: &TfmDef, e: super::fontmap::MapEntry) -> Loaded {
         let tfm = String::from_utf8_lossy(&t.name).into_owned();
-        let Some(ff) = e
+        // (fill_in_defaults: an entry without a font file means the TFM's
+        // name)
+        let ff = e
             .font_file
             .as_ref()
-            .map(|f| String::from_utf8_lossy(f).into_owned())
-        else {
-            return self.missing(
-                &tfm,
-                format!("TFM font {tfm}: the map entry names no font file"),
-            );
-        };
+            .map_or_else(|| tfm.clone(), |f| String::from_utf8_lossy(f).into_owned());
         let is_t1 = ff.ends_with(".pfb") || ff.ends_with(".pfa") || !ff.contains('.');
         if !is_t1 {
             return self.load_truetype(t, &tfm, &e, &ff);
         }
-        let Some(path) = flashtex_engine::system::find_file(&ff, Format::Type1) else {
+        let Some(path) = find_suffixed(&ff, ".pfb", Format::Type1) else {
+            // (`lmroman10-regular`, a name that says no format)
+            if !ff.contains('.') {
+                return self.load_truetype(t, &tfm, &e, &ff);
+            }
             let names = map_encoding(&e).ok().flatten();
             let why = format!("TFM font {tfm}: cannot find {ff}");
             return self.load_pk(t, &tfm, &ff, names, why);
@@ -1633,8 +1679,7 @@ fn map_encoding(
         return Ok(None);
     };
     let enc = String::from_utf8_lossy(file).into_owned();
-    let data =
-        flashtex_engine::system::find_file(&enc, Format::Enc).and_then(|p| std::fs::read(p).ok());
+    let data = find_suffixed(&enc, ".enc", Format::Enc).and_then(|p| std::fs::read(p).ok());
     let names = data.as_deref().and_then(parse_enc).ok_or(enc)?;
     // (no `/Name`: a NULL xdvipdfmx would crash on; the file's)
     let name = data
@@ -1659,14 +1704,14 @@ impl Fonts {
     ) -> Loaded {
         // pdf_font_open_type1c: the file as an OpenType font, else as a
         // TrueType one, if it is a CFF font
-        let otf = flashtex_engine::system::find_file(ff, Format::OpenType)
-            .or_else(|| flashtex_engine::system::find_file(ff, Format::TrueType))
+        let otf = find_suffixed(ff, ".otf", Format::OpenType)
+            .or_else(|| find_suffixed(ff, ".ttf", Format::TrueType))
             .and_then(|path| Some((self.read_program(&path)?, path)))
             .filter(|((program, _), _)| super::cffsimple::open(program, 0).is_some());
         if let Some(((program, sha), path)) = otf {
             return self.load_type1c(t, tfm, e, program, sha, path);
         }
-        let found = flashtex_engine::system::find_file(ff, Format::TrueType)
+        let found = find_suffixed(ff, ".ttf", Format::TrueType)
             .and_then(|path| Some((self.read_program(&path)?, path)))
             .filter(|((program, _), _)| super::ttsimple::is_truetype(program, 0));
         let Some(((program, sha), path)) = found else {
@@ -1832,11 +1877,15 @@ impl Fonts {
     /// output...") when a page first selects it. Under FlashTeX's confined
     /// reads (its own mode) the font is only noted and the PDF is made.
     fn no_physical(&mut self, tfm: &str, problem: String) -> Loaded {
+        let stop = "Cannot proceed without .vf or \"physical\" font for PDF output...";
+        self.stops(tfm, problem, stop.into())
+    }
+
+    /// A font xdvipdfmx stops at with `stop`.
+    fn stops(&mut self, tfm: &str, problem: String, stop: String) -> Loaded {
         let mut l = self.missing(tfm, problem);
         if !flashtex_engine::system::reads_are_confined() {
-            l.locate = Locate::Fatal(
-                "Cannot proceed without .vf or \"physical\" font for PDF output...".into(),
-            );
+            l.locate = Locate::Fatal(stop);
         }
         l
     }
@@ -1994,13 +2043,10 @@ pub fn builtin_encoding(program: &[u8]) -> Vec<Vec<u8>> {
     } else {
         program
     };
-    let map = flashtex_pdf::type1::builtin_encoding(clear);
-    (0..256)
-        .map(|c| {
-            map.get(&(c as u8))
-                .map(|n| n.as_bytes().to_vec())
-                .unwrap_or_else(|| b".notdef".to_vec())
-        })
+    super::type1c::builtin_encoding(clear)
+        .unwrap_or_else(|| vec![None; 256])
+        .into_iter()
+        .map(|n| n.unwrap_or_else(|| b".notdef".to_vec()))
         .collect()
 }
 

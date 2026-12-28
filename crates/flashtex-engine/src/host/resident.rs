@@ -2661,6 +2661,13 @@ impl Engine {
             waiting() || cut.is_some_and(|(s, l)| s == nth && n + 1 >= l)
         };
         let done = (!s0 || self.save_s0(&waiting)) && (!s1 || self.save_s1(&waiting));
+        let kept = self.doc.as_ref().filter(|_| done).and_then(|d| {
+            let (key, files) = d.session.rewritten()?;
+            Some(super::outs::keep(&self.s0_path(&d.job)?, key, &files))
+        });
+        if let Some(Err(e)) = kept {
+            eprintln!("flashtex-host: keeping the files a run rewrites: {e}");
+        }
         let (n, last, longest) = looks.get();
         server::say(&format!(
             "flashtex-host: {}",
@@ -3270,6 +3277,9 @@ impl Engine {
                 doc.tools.rounds += 1;
                 return self.compile(conn, follow_up(req), Instant::now(), Some("tools"));
             }
+            let mut m = doc.tools.memory.lock().unwrap_or_else(|e| e.into_inner());
+            m.forget_skips();
+            drop(m);
             settle(doc, &conn, id, false);
             return;
         }
@@ -3456,7 +3466,8 @@ fn drop_a_bad_tool_file(
 
 /// The client's compile and its follow-ups are over, as far as external
 /// tools go: say so (`TOOL` `settled`, once per cycle, to 3.2 clients):
-/// whether tools ran, and how many follow-up compiles there were.
+/// whether tools ran, how many follow-up compiles there were, and how many
+/// programs are still skipped.
 fn settle(doc: &mut Doc, conn: &Conn, id: i64, limit: bool) {
     let ran = std::mem::take(&mut doc.tools.active);
     if conn.minor < 2 {
@@ -3468,6 +3479,9 @@ fn settle(doc: &mut Doc, conn: &Conn, id: i64, limit: bool) {
         ("ran".to_string(), Json::Bool(ran)),
         ("rounds".to_string(), Json::Int(doc.tools.rounds as i64)),
     ];
+    let m = doc.tools.memory.lock().unwrap_or_else(|e| e.into_inner());
+    kv.push(("skipped".to_string(), Json::Int(m.skipped() as i64)));
+    drop(m);
     if limit {
         kv.push(("limit".to_string(), Json::Bool(true)));
     }
