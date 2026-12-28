@@ -573,7 +573,7 @@ fn side_apply(old: &[(u64, u32)], d: &[(u64, u32)]) -> Vec<(u64, u32)> {
 /// The images a checkpoint's record `rec` read since S₀ (whose record is
 /// `s0_rec`) need no reader again (`pdftex::images::State::settled`), or
 /// an S₁ there would hold handles a new process does not have
-/// (`load_into`). The save skips such a checkpoint (lane REOPEN-3: a
+/// (`load_into_with`). The save skips such a checkpoint (lane REOPEN-3: a
 /// figure read early and shipped pages later made every rung of a short
 /// paper's ladder one its reopen refused), and the open refuses one.
 pub fn images_held(rec: &ExtRecord, s0_rec: &ExtRecord) -> Result<(), String> {
@@ -714,7 +714,7 @@ impl S0Chunks {
     }
 }
 
-/// What [`prepare`] takes from the session.
+/// What [`prepare_with_head`] takes from the session.
 pub struct Input<'a> {
     pub s0_id: CheckpointId,
     pub s0_key: &'a Key,
@@ -752,12 +752,6 @@ fn region(g: &Globals, name: &str) -> std::ops::Range<usize> {
         .map_or(0..0, |r| r.off..r.off + r.bytes)
 }
 
-/// Take S₁ out of the engine for writing (`super::s0write` writes it), on
-/// the engine's thread. `Err` says why there is none.
-pub fn prepare(g: &mut Globals, i: Input) -> Result<(S0Image, MapTable), String> {
-    prepare_with_head(g, i, &|| false).map(|(img, _, map)| (img, map))
-}
-
 /// What [`prepare_with_head`] fails with when its `stop` held: a request
 /// came, and the save gives way to it (`resident::Engine::save_s1`).
 pub const GAVE_WAY: &str = "a request came";
@@ -765,7 +759,8 @@ pub const GAVE_WAY: &str = "a request came";
 /// How many chunks it goes through between two looks at `stop`.
 const LOOK_EVERY: usize = 16;
 
-/// [`prepare`], with the header as encoded (a ladder's next rung is stored
+/// Take S₁ out of the engine for writing (`super::s0write` writes it), on
+/// the engine's thread, with the header as encoded (a ladder's next rung is stored
 /// as a difference from it: `RungBase::head`), its hash and the font map table it
 /// names ([`MapTable`]), which the caller stores unless it is there.
 pub fn prepare_with_head(
@@ -1661,12 +1656,7 @@ impl File {
     /// output files (the PDF truncated), the files written and closed
     /// before it, the terminal, notes and output opens, and the host
     /// record. The caller applies `head.reloc`, extends the journal and
-    /// takes the checkpoint.
-    pub fn load_into(&self, g: &mut Globals, s0: CheckpointId) -> Result<(), String> {
-        self.load_into_with(g, s0, true)
-    }
-
-    /// [`load_into`](Self::load_into), the PDF left as it is unless `pdf`
+    /// takes the checkpoint. The PDF is left as it is unless `pdf`
     /// (a rung of a ladder below its last: the PDF on disk holds the old
     /// run's bytes past this rung's length, which the last rung's load cuts
     /// at its own; `check` verified its prefix for every rung).
@@ -1869,7 +1859,7 @@ impl File {
     }
 
     /// The journal's files between S₀ and S₁, read before anything is
-    /// written (`load_into` writes the output files, the `.aux` among them,
+    /// written (`load_into_with` writes the output files, the `.aux` among them,
     /// which the run read before it wrote them). An input file open at S₁
     /// is taken as it is now (the key checked the bytes consumed), as S₀'s
     /// open files are; another user file's content is read again, and must
@@ -1944,12 +1934,7 @@ impl File {
 
     /// The journal's entries between S₀ and S₁ (`reads`, from
     /// [`journal_reads`](Self::journal_reads)), appended to `j` (S₀'s, as
-    /// `incr::Session::open_s0` rebuilds it).
-    pub fn extend_journal(&self, j: &mut ReadLog, reads: Vec<FileRead>) {
-        self.extend_journal_after(j, reads, None)
-    }
-
-    /// [`extend_journal`](Self::extend_journal) past `prev`'s entries (a
+    /// `incr::Session::open_s0` rebuilds it), past `prev`'s entries (a
     /// ladder's rung before, whose entries `j` holds): `reads` are this
     /// rung's past `prev`'s.
     pub fn extend_journal_after(&self, j: &mut ReadLog, reads: Vec<FileRead>, prev: Option<&File>) {

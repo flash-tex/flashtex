@@ -143,11 +143,6 @@ fn place_in<'a>(spans: &[(u32, u32)], files: &'a [String], l: Loc) -> Place<'a> 
 }
 
 impl DlSnap {
-    /// How many spans and files the source map had named.
-    pub fn lens(&self) -> (usize, usize) {
-        (self.spans, self.files)
-    }
-
     /// Node `p`'s position in this snapshot.
     pub fn at(&self, p: i32) -> Loc {
         self.side.get(p as u32 as usize)

@@ -1479,7 +1479,6 @@ impl Globals {
                 free_o.as_deref(),
                 free_n.as_deref(),
                 &bad_mem,
-                None,
                 g.hyph_list.len(),
                 host,
                 &mut stopping,

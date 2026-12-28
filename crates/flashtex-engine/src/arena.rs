@@ -893,9 +893,6 @@ impl Branch {
             .sum::<usize>()
             + self.redo.len() * CHUNK_BYTES
     }
-    pub fn redo_chunks(&self) -> usize {
-        self.redo.len()
-    }
 }
 
 pub(crate) struct Core {

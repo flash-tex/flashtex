@@ -188,7 +188,6 @@ const MMODE: i32 = HMODE + MAX_COMMAND + 1;
 // input stack (§303, §307)
 const TOKEN_LIST: i32 = 0;
 const MACRO: i32 = 5;
-const PARAMETER: i32 = 0;
 const U_TEMPLATE: i32 = 1;
 const V_TEMPLATE: i32 = 2;
 
@@ -313,23 +312,10 @@ struct Layout {
     disc_ptr: usize,
     sa_root: usize,
     if_stack: usize,
-    /// A side table in the word space, as the pdfTeX engine's display list
-    /// has: its offset and element count, `usize::MAX`/0 without one. (This
-    /// engine's is outside the word space, `crate::dlsource`.)
-    dl_side: (usize, usize),
     scalars: HashMap<&'static str, (usize, usize)>,
 }
 
 impl Layout {
-    /// The space's chunk holding node `p`'s side-table entry.
-    fn side_chunk(&self, p: i32) -> Option<u32> {
-        let (off, n) = self.dl_side;
-        if off == usize::MAX || p < 0 || p as usize >= n {
-            return None;
-        }
-        Some(((off + p as usize * 8) >> CHUNK_SHIFT) as u32)
-    }
-
     fn new(g: &Globals, slots: &[ScalarSlot]) -> Layout {
         let off = |n: &str| {
             g.arena
@@ -352,12 +338,6 @@ impl Layout {
             disc_ptr: off("disc_ptr"),
             sa_root: off("sa_root"),
             if_stack: off("if_stack"),
-            dl_side: g
-                .arena
-                .regions
-                .iter()
-                .find(|r| r.name == "dl_side")
-                .map_or((usize::MAX, 0), |r| (r.off, r.bytes / r.elem.max(1))),
             scalars: slots.iter().map(|s| (s.name, (s.off, s.size))).collect(),
         }
     }
@@ -405,14 +385,6 @@ impl<S: Space> St<'_, S> {
     }
     fn eqtb(&self, p: i32) -> u64 {
         self.sp.word(self.l.eqtb + (p as usize - 1) * 8)
-    }
-    /// The display list's side-table entry of node `p` (0 without one).
-    fn side(&self, p: i32) -> u64 {
-        let (off, n) = self.l.dl_side;
-        if off == usize::MAX || p < 0 || p as usize >= n {
-            return 0;
-        }
-        self.sp.word(off + p as usize * 8)
     }
     fn save(&self, k: i32) -> u64 {
         self.sp.word(self.l.save_stack + k as usize * 8)
@@ -525,11 +497,6 @@ pub struct Iso<'a, O: Space, N: Space> {
     /// Asked every [`STOP_EVERY`] tasks: newer work stops the walk
     /// ([`STOPPED`]).
     stop: Option<&'a mut dyn FnMut() -> bool>,
-    /// The convergence test's side-table comparison (`check`): the chunks of
-    /// the table either run wrote since the restore target, and the paired
-    /// live nodes whose old entries lie there, with their live entries.
-    side_written: Option<&'a [u64]>,
-    side_later: Vec<(i32, u64)>,
     steps: usize,
     /// The save stack's saved `eqtb` words below `int_base` (or above
     /// `eqtb_size`) as the walk met them: (position, location).
@@ -646,8 +613,6 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
             skip_doubt: false,
             skip_unpaired: false,
             stop: None,
-            side_written: None,
-            side_later: Vec::new(),
             steps: 0,
             saved: Vec::new(),
         }
@@ -879,25 +844,6 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
         if let Some(f) = self.side_eq {
             if !f(a, b) {
                 fail!(self, "a node's source position differs ({a}/{b})");
-            }
-        }
-        if let Some(written) = self.side_written {
-            // (the live state's entry; the old run's is the live one where
-            // neither run wrote the table since the restore target, and is
-            // rewound once the walk is done otherwise: `check`)
-            let sn = self.n.side(b);
-            match self.n.l.side_chunk(a) {
-                Some(c) if bit(written, c as i32) => self.side_later.push((a, sn)),
-                Some(_) => {
-                    let so = self.n.side(a);
-                    if so != sn {
-                        fail!(
-                            self,
-                            "a node's source position differs ({so:#x} vs {sn:#x})"
-                        );
-                    }
-                }
-                None => {}
             }
         }
         let w0o = self.o.mem(a);
@@ -2340,7 +2286,6 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
             } else if !skip_limit {
                 self.eq("limit", x.limit_field, y.limit_field);
             }
-            let _ = PARAMETER;
         } else {
             self.eq("start", x.start_field, y.start_field);
             self.eq("loc", x.loc_field, y.loc_field);
@@ -2414,14 +2359,6 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
             self.ptr(K::Glue, a, b);
         }
         // hyph_list[0..hyph_size]
-        let hs = self
-            .o
-            .l
-            .scalars
-            .get("hyph_size")
-            .map(|_| self.o.sc("hyph_size"))
-            .unwrap_or(0);
-        let _ = hs;
         let n_hyph = self.hyph_len;
         for k in 0..n_hyph {
             // a list only where the slot holds a word (hyph_word 0: empty,
@@ -2603,18 +2540,6 @@ pub struct MovedLines<'a> {
     pub new: &'a Globals,
 }
 
-/// A side table in the word space for [`Iso::check`]: the chunks of it
-/// either run wrote since the restore target (a bitmap by chunk), and how to
-/// get the old run's value of some of them. This engine has none
-/// (`crate::conv` passes `None`).
-pub struct SideOld<'a> {
-    pub written: &'a [u64],
-    pub fetch: &'a mut OldChunks<'a>,
-}
-
-/// The old run's chunks `cs` by chunk (`None`: stopped for newer work).
-pub type OldChunks<'a> = dyn FnMut(&[u32]) -> Result<Option<HashMap<u32, Vec<u64>>>, String> + 'a;
-
 /// The entry points (the walk's types are chosen here).
 impl<'a> Iso<'a, Old<'a>, Live<'a>> {
     /// Compare O (the old run's checkpoint, through `d`) with the live state.
@@ -2629,7 +2554,6 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
         free_o: Option<&[u64]>,
         free_n: Option<&[u64]>,
         bad_mem: &[usize],
-        side: Option<SideOld<'a>>,
         hyph_len: usize,
         host: HostSide<'a>,
         stop: &'a mut dyn FnMut() -> bool,
@@ -2663,12 +2587,6 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
             hi_mem_min: hn,
             ..n
         };
-        let mut fetch = None;
-        let mut side_written = None;
-        if let Some(sd) = side {
-            side_written = Some(sd.written);
-            fetch = Some(sd.fetch);
-        }
         // (the chunks where the states may differ: [`EqtbScan::bodies`])
         let differ = host.eqtb_scan.filter(|s| s.bodies.is_some()).and_then(|s| {
             let mut bits = s.written_bits.to_vec();
@@ -2689,7 +2607,6 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
             w.dormant = host.dormant;
             w.lines = host.lines;
             w.stop = Some(&mut *stop);
-            w.side_written = side_written;
             w.differ = differ.clone();
             w.skip_bodies = std::mem::take(&mut skip);
             w.roots();
@@ -2717,32 +2634,6 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
         };
         if let Some(e) = w.err {
             return Err(e);
-        }
-        // The old run's side-table entries of the live nodes in chunks
-        // either run wrote: those chunks alone rewound.
-        if let Some(fetch) = fetch.filter(|_| !w.side_later.is_empty()) {
-            let l = w.n.l;
-            let mut cs: Vec<u32> = w
-                .side_later
-                .iter()
-                .filter_map(|&(a, _)| l.side_chunk(a))
-                .collect();
-            cs.sort_unstable();
-            cs.dedup();
-            let Some(old) = fetch(&cs)? else {
-                return Err(STOPPED.into());
-            };
-            for &(a, sn) in &w.side_later {
-                let (off, _) = l.dl_side;
-                let at = off + a as usize * 8;
-                let c = (at >> CHUNK_SHIFT) as u32;
-                let so = old[&c][(at & (CHUNK_BYTES - 1)) >> 3];
-                if so != sn {
-                    return Err(format!(
-                        "a node's source position differs ({so:#x} vs {sn:#x}, node {a})"
-                    ));
-                }
-            }
         }
         for &p in bad_mem {
             let p = p as i32;

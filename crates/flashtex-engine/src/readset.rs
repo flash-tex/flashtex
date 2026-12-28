@@ -150,11 +150,6 @@ impl ReadSet {
         self.events.truncate(n);
     }
 
-    /// A read-set holding `events`.
-    pub fn from_events(events: Vec<Event>) -> ReadSet {
-        ReadSet::from_parts(events, vec![])
-    }
-
     /// A read-set holding `events`, in segments beginning at `segs`.
     pub fn from_parts(events: Vec<Event>, mut segs: Vec<usize>) -> ReadSet {
         segs.retain(|&b| b > 0 && b <= events.len());

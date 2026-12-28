@@ -785,8 +785,6 @@ struct Obs {
     /// Compare structures when nodes were allocated elsewhere
     /// (`crate::iso`), and what that cost.
     relabel: bool,
-    iso_s: f64,
-    iso_nodes: usize,
     /// Walk each checkpoint's state alone and report cells no root reaches
     /// (`FLASHTEX_CHECKMEM`, a test of `crate::iso`'s root set).
     checkmem: bool,
@@ -2225,7 +2223,6 @@ impl Obs {
             if n > 0 && dead_verify_mode() {
                 self.dormant = None;
                 self.dead_verify = Some((self.pages_so_far(), n));
-                self.iso_s += t.elapsed().as_secs_f64();
                 return Err(format!(
                     "dead-cell verify: converged at page {} with {n} words in dead cells; going on live",
                     self.pages_so_far()
@@ -2236,10 +2233,7 @@ impl Obs {
             self.hist = hist;
             self.rerun_from = rerun_from;
         }
-        self.iso_s += t.elapsed().as_secs_f64();
-        r.map(|nodes| {
-            self.iso_nodes = nodes;
-        })
+        r.map(|_| ())
     }
 }
 
@@ -6744,16 +6738,6 @@ impl Session {
         self.open_s1(path, None, stop_at)
     }
 
-    /// [`open_s1`](Self::open_s1) from one stored S₁.
-    pub fn open_s1_file(
-        &mut self,
-        path: &str,
-        s1: Option<Result<host::s1::File, String>>,
-        stop_at: Option<usize>,
-    ) -> Result<Report, String> {
-        self.open_s1(path, s1.map(|r| r.map(|f| vec![f])), stop_at)
-    }
-
     /// [`open_s0`](Self::open_s0), then S₁ (`host::s1`, saved by
     /// `prepare_s1` in this or another process) from `s1` if it is there,
     /// holds and is before the viewport `stop_at`: the run goes on from S₁,
@@ -10449,7 +10433,7 @@ impl Session {
         };
         let ids = g.checkpoints();
         let pos = |id: CheckpointId| ids.iter().position(|&i| i == id);
-        let (Some(pp), Some(pq)) = (pos(p_aux), pos(q)) else {
+        let (Some(_), Some(pq)) = (pos(p_aux), pos(q)) else {
             note.push("the .aux point or the end of its read is not retained".into());
             return None;
         };
@@ -10508,7 +10492,6 @@ impl Session {
             note.push("another change is before the end of the .aux read".into());
             return None;
         }
-        let _ = pp;
         let before = self
             .defpatch
             .get(&q)
@@ -11945,8 +11928,6 @@ impl Session {
             positions: vec![],
             pdf_len_r: 0,
             relabel: self.opts.relabel,
-            iso_s: 0.0,
-            iso_nodes: 0,
             checkmem: std::env::var_os("FLASHTEX_CHECKMEM").is_some(),
             page_times: vec![],
             cpu0: thread_cpu_s(),
@@ -15336,10 +15317,6 @@ impl RelocWords {
         }
     }
 }
-
-// Silence unused warnings for items only the host binary uses.
-#[allow(dead_code)]
-fn _unused(_: &FileRead, _: &Key) {}
 
 #[cfg(test)]
 mod tests {

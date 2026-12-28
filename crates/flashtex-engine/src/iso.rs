@@ -978,7 +978,6 @@ const MMODE: i32 = HMODE + MAX_COMMAND + 1;
 // input stack (§303, §307)
 const TOKEN_LIST: i32 = 0;
 const MACRO: i32 = 5;
-const PARAMETER: i32 = 0;
 const U_TEMPLATE: i32 = 1;
 const V_TEMPLATE: i32 = 2;
 
@@ -4331,7 +4330,6 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
             } else if !skip_limit {
                 self.eq("limit", x.limit_field, y.limit_field);
             }
-            let _ = PARAMETER;
         } else {
             self.eq("start", x.start_field, y.start_field);
             self.eq("loc", x.loc_field, y.loc_field);
@@ -4413,14 +4411,6 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
             self.ptr(K::Glue, a, b);
         }
         // hyph_list[0..hyph_size]
-        let hs = self
-            .o
-            .l
-            .scalars
-            .get("hyph_size")
-            .map(|_| self.o.sc("hyph_size"))
-            .unwrap_or(0);
-        let _ = hs;
         let n_hyph = self.hyph_len;
         for k in 0..n_hyph {
             // a list only where the slot holds a word (hyph_word 0: empty,

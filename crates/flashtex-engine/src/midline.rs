@@ -449,7 +449,7 @@ impl Globals {
                 f.path, f.at
             ));
         }
-        let (buf, nb) = fill(|c| self.xord[c as usize], m.start, &line, m.eol);
+        let (buf, _) = fill(|c| self.xord[c as usize], m.start, &line, m.eol);
         // `input_ln`'s high-water mark (accounting: DESIGN.md §1.1)
         if !line.is_empty() {
             self.max_buf_stack = self.max_buf_stack.max(m.start + line.len() as i32);
@@ -458,7 +458,6 @@ impl Globals {
             self.buffer[m.start as usize + i] = c;
         }
         let limit = m.start + buf.len() as i32 - 1;
-        let _ = nb;
         // Every buffer place used since the line was read (the package's
         // lines, from `first = limit + 1` on) moves with the line's end in
         // a run from the format: `last`, which the last `input_ln` set.

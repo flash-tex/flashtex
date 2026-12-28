@@ -675,8 +675,6 @@ pub struct Layer {
     /// whole read made between there and the anchor changed
     /// (`incr::Session::arm_window`).
     pub arm_ck: Option<CheckpointId>,
-    /// Stop the run with `EngineExit(-1)` right after S₀ is taken.
-    pub stop_at_s0: bool,
     /// Errors the hook met (a checkpoint it could not take).
     pub errors: Vec<String>,
     /// Hash of the whole word space at each checkpoint the hook takes, for
@@ -1158,14 +1156,8 @@ impl Globals {
         crate::boxmemo::after_restore(self, now);
     }
 
-    /// The whole engine state as bytes (scalars spilled first): what "bit
-    /// identical" compares.
-    pub fn state_bytes(&mut self) -> &[u8] {
-        self.spill_scalars();
-        self.arena.bytes()
-    }
-
-    /// A hash of `state_bytes` (every nonzero chunk of the word space).
+    /// A hash of the whole engine state (every nonzero chunk of the word
+    /// space, scalars spilled first).
     pub fn state_hash(&mut self) -> [u64; 2] {
         self.spill_scalars();
         self.arena.hash_nonzero()
@@ -3235,9 +3227,6 @@ impl Globals {
                 l.seconds += t.elapsed().as_secs_f64();
                 l.last_checkpoint = Some(std::time::Instant::now());
                 l.lines_at_checkpoint = l.lines;
-                if why == Point::BeginDocument && l.stop_at_s0 {
-                    std::panic::resume_unwind(Box::new(system::EngineExit(-1)));
-                }
                 if let Some(mut obs) = self.layer().observer.take() {
                     let a = obs.on_checkpoint(self, id, why);
                     self.layer().observer = Some(obs);

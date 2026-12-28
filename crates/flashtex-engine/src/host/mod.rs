@@ -1738,7 +1738,7 @@ pub fn read_s0(
 /// [`read_s0`], and with `keep_pdf` (a stored S₁ is to be checked next) a
 /// PDF S₀ has open stays as it is on disk when it starts with S₀'s bytes
 /// of it: S₁ verifies the PDF the last run left by its prefix and cuts it
-/// at its own length (`s1::File::check`, `load_into`), and S₀'s bytes
+/// at its own length (`s1::File::check`, `load_into_with`), and S₀'s bytes
 /// written over it left nothing to verify (lane REOPEN-3: every reopen of
 /// a document whose preamble opens the PDF, a beamer one's, refused S₁).
 /// The file is then longer than S₀'s length, as a restore in a session
