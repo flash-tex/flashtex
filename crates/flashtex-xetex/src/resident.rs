@@ -140,6 +140,10 @@ pub const STOPPED: u8 = 2;
 /// newer work may stop it (the pdfTeX engine's `incr::PROTECT_PAGES`).
 const PROTECT_PAGES: usize = 3;
 
+/// The most the checkpoints of an engine set aside whole hold
+/// ([`Kept::Engine`]).
+const ASIDE_BYTES: usize = 256 << 20;
+
 /// Where the text of a compile differs from the compile's before it: until
 /// a changed page is out from there, newer work does not stop the run (the
 /// pdfTeX engine's `Obs::protect_edit`). Stopped at every key, the runs of a
@@ -631,11 +635,45 @@ pub struct Report {
 /// to read what it wrote (`Engine::start_for`): stopped, the pass puts it
 /// back. Without it a key typed during that pass had no page to go on from.
 struct Aside {
-    branch: flashtex_engine::arena::Branch,
+    kept: Kept,
     s0: Option<S0>,
     pages: Vec<PageCk>,
     /// Its log, which `Resident::guard_out` leaves out.
     logs: Vec<(String, Vec<u8>)>,
+}
+
+impl Aside {
+    /// The engine set aside, where it is one.
+    fn engine(&mut self) -> Option<&mut Box<Globals>> {
+        match &mut self.kept {
+            Kept::Engine(e) => e.g.as_mut(),
+            Kept::Branch(_) => None,
+        }
+    }
+}
+
+/// What the last complete run's state is kept in while another goes on.
+enum Kept {
+    /// A branch of the same engine.
+    Branch(flashtex_engine::arena::Branch),
+    /// The engine itself, one that went on from a persisted S₀: it has no
+    /// point after the format load to start the pass from, which has an
+    /// engine of its own.
+    Engine(Box<Whole>),
+}
+
+/// An engine, and what goes by its checkpoints.
+struct Whole {
+    g: Option<Box<Globals>>,
+    opened: Option<(PointKey, Option<FormatFile>)>,
+    s0_saved: Option<CheckpointId>,
+    pending_save: Option<PendingSave>,
+    regs: Arc<crate::regtrack::Log>,
+    lines: Arc<Vec<flashtex_engine::lineshift::LineRead>>,
+    eqtb_pointers: HashMap<CheckpointId, (Arc<Vec<i32>>, Arc<crate::iso::Bodies>)>,
+    named_dirs: Option<[u64; 2]>,
+    named_catalog: Option<[u64; 2]>,
+    stopped_files: Vec<(String, Vec<u8>)>,
 }
 
 /// How many digits a file's size has.
@@ -928,6 +966,37 @@ impl Engine {
         }
     }
 
+    /// The engine and what goes by its checkpoints ([`Kept::Engine`]).
+    fn take_engine(&mut self) -> Whole {
+        Whole {
+            g: self.g.take(),
+            opened: self.opened.take(),
+            s0_saved: self.s0_saved.take(),
+            pending_save: self.pending_save.take(),
+            regs: std::mem::take(&mut self.regs),
+            lines: std::mem::take(&mut self.lines),
+            eqtb_pointers: std::mem::take(&mut self.eqtb_pointers),
+            named_dirs: self.named_dirs.take(),
+            named_catalog: self.named_catalog.take(),
+            stopped_files: std::mem::take(&mut self.stopped_files),
+        }
+    }
+
+    /// Put `e` back in place of the engine.
+    fn put_engine(&mut self, e: Whole) {
+        self.point = None;
+        self.g = e.g;
+        self.opened = e.opened;
+        self.s0_saved = e.s0_saved;
+        self.pending_save = e.pending_save;
+        self.regs = e.regs;
+        self.lines = e.lines;
+        self.eqtb_pointers = e.eqtb_pointers;
+        self.named_dirs = e.named_dirs;
+        self.named_catalog = e.named_catalog;
+        self.stopped_files = e.stopped_files;
+    }
+
     /// Forget the engine, its point, S₀ and the pages (memory back; the
     /// next run starts from the start).
     pub fn clear(&mut self) {
@@ -1110,17 +1179,25 @@ impl Engine {
         let Some(g) = self.g.as_ref() else {
             return Ok(None);
         };
-        let texts = s0
-            .rec
-            .files
-            .iter()
-            .filter_map(|f| match &f.stream {
-                crate::system::Stream::In { path, .. } => {
-                    self.texts.get(path).map(|b| (path.clone(), b.to_vec()))
-                }
-                _ => None,
-            })
+        let open = s0.rec.files.iter().filter_map(|f| match &f.stream {
+            crate::system::Stream::In { path, .. } => Some(path),
+            _ => None,
+        });
+        // (and those it read before S₀ that the runs write, beamer's `.nav`:
+        // `rewritten` tells one of them by its text)
+        let outputs: HashSet<String> = (self.opens.iter())
+            .map(|p| flashtex_engine::system::out_key(p))
             .collect();
+        let written = (s0.key.files.iter()).filter(|(p, hash, _)| {
+            outputs.contains(&flashtex_engine::system::out_key(p))
+                && (self.texts.get(p))
+                    .is_some_and(|t| flashtex_engine::persist::hash128(t) == *hash)
+        });
+        let texts: std::collections::BTreeMap<String, Vec<u8>> = open
+            .chain(written.map(|f| &f.0))
+            .filter_map(|p| Some((p.clone(), self.texts.get(p)?.to_vec())))
+            .collect();
+        let texts = texts.into_iter().collect();
         let meta = crate::s0file::Meta {
             point: k.enc(&f),
             key: s0.key.clone(),
@@ -1375,7 +1452,7 @@ impl Engine {
             s0.key.files.extend::<Vec<_>>(theirs);
             match others {
                 Ok(()) if go_on => checked = Ok(()),
-                others => *aside = others.is_ok() && point_ok,
+                others => *aside = others.is_ok(),
             }
         }
         // (one look at every font file for both checks below)
@@ -2181,11 +2258,35 @@ impl Engine {
         // Put the kept state back: from a page, else S₀, else the format
         // point, else the start (a restore that fails -- a file it reopens
         // gone -- falls back to the next).
+        // (a large one goes: two engines at once would hold too much)
+        let holds = self.g.as_ref().map_or(0, |g| g.kept_estimate());
+        let whole = keep
+            && start == Start::Fresh
+            && !retention.low
+            && holds <= ASIDE_BYTES.min(retention.budget);
+        if crate::conv::on() && keep && start == Start::Fresh {
+            let what = if whole { "set aside" } else { "dropped" };
+            eprintln!(
+                "[conv] the last run's engine {what}: its checkpoints hold {} MB",
+                holds >> 20
+            );
+        }
         loop {
             if start == Start::Fresh {
+                let old = whole.then(|| Aside {
+                    logs: logs(&self.pages),
+                    s0: self.s0.take(),
+                    pages: std::mem::take(&mut self.pages),
+                    kept: Kept::Engine(Box::new(self.take_engine())),
+                });
                 // the old engine's memory goes before the new one's comes
                 self.clear();
-                self.g = Some(Globals::new());
+                let mut g = Globals::new();
+                aside = old;
+                if let Some(old) = aside.as_mut().and_then(Aside::engine) {
+                    old.hand_names(&mut g);
+                }
+                self.g = Some(g);
                 break;
             }
             let g = self.g.as_mut().expect("kept with its point");
@@ -2199,7 +2300,7 @@ impl Engine {
                     };
                     back.map(|branch| {
                         aside = branch.map(|branch| Aside {
-                            branch,
+                            kept: Kept::Branch(branch),
                             logs: logs(&self.pages),
                             s0: self.s0.take(),
                             pages: std::mem::take(&mut self.pages),
@@ -2358,7 +2459,7 @@ impl Engine {
             match restored {
                 Ok(()) => {
                     // (a page checkpoint a convergence jump took over: its
-                    // skip registers as this run has them, `crate::regtrack`)
+                    // skip registers and macros as this run has them, `crate::regtrack`)
                     if let Start::Page(i) = start {
                         let fix = self.pages[i].fix.clone();
                         if !fix.is_empty() {
@@ -2664,6 +2765,7 @@ impl Engine {
         // (`conv::Old::joined_files` of a run cancelled after its jump)
         let mut joined = None;
         let mut put_aside_back = false;
+        let mut old_engine = None;
         if let Some(mut r) = g.host.resident.take() {
             self.fonts = Some(r.fonts);
             catalog_dirs = r.catalog_dirs;
@@ -2733,19 +2835,32 @@ impl Engine {
                     joined = Some(c.joined_files);
                 }
             }
-            match aside {
-                Some(a) if rep.cancelled => match g.arena.reattach(a.branch) {
+            if let Some(a) = aside {
+                let back = match a.kept {
+                    Kept::Branch(b) if rep.cancelled => g.arena.reattach(b),
+                    Kept::Branch(b) => {
+                        g.arena.drop_branch(b);
+                        Err(String::new())
+                    }
+                    Kept::Engine(e) if rep.cancelled => {
+                        old_engine = Some(e);
+                        Ok(())
+                    }
+                    Kept::Engine(_) => Err(String::new()),
+                };
+                match back {
                     Ok(()) => {
                         (self.s0, self.pages) = (a.s0, a.pages);
                         r.guard
                             .extend(a.logs.into_iter().map(|(p, d)| (p, Some(d))));
-                        taken = None;
+                        (taken, kept) = (None, None);
                         put_aside_back = true;
                     }
-                    Err(e) => eprintln!("flashtex-host-unicode: the old run is lost: {e}"),
-                },
-                Some(a) => g.arena.drop_branch(a.branch),
-                None => {}
+                    Err(e) if rep.cancelled => {
+                        eprintln!("flashtex-host-unicode: the old run is lost: {e}")
+                    }
+                    Err(_) => {}
+                }
             }
             if let Some(files) = &joined {
                 // Cancelled after it converged: the old run's pages are this
@@ -2850,6 +2965,13 @@ impl Engine {
                 None if g.host.font_mgr.is_some() => self.named_dirs,
                 None => None,
             };
+        }
+        if let Some(mut e) = old_engine {
+            // (after `unfollow_lines`: they name the lines they did)
+            if let Some(old) = e.g.as_mut() {
+                g.hand_names(old);
+            }
+            self.put_engine(*e);
         }
         rep.run_again |= held_back && !rep.cancelled && rep.failure.is_none();
         self.ran_again = rep.run_again;
@@ -2956,7 +3078,7 @@ impl Engine {
         if !rep.run_again {
             self.retain(retention);
         }
-        if start == Start::Fresh {
+        if start == Start::Fresh && !undone {
             // the pages `initialize` cleared and the format left empty go
             // back when the engine is next idle, after the S₀ save that
             // follows the run (`release_zero_pages`)

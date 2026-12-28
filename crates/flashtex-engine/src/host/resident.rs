@@ -3863,16 +3863,12 @@ fn move_spans(doc: &mut Doc, written: &Written) {
         };
         *sig = new_sig;
         if !Arc::ptr_eq(&new, old) && new.as_slice() != old.as_slice() {
-            let ((from, old_end, new_end), now) = match edit {
-                Some(e) => {
-                    let had = ends.unwrap_or_else(|| Ends::of(old));
-                    let (c, n) = line_change_edit(old, &new, e.at, e.del, &e.ins, had);
-                    (c, Some(n))
-                }
-                None => (line_change(old, &new), None),
-            };
-            *ends = now;
-            displaylist::follow_text(path, old, &new, (from, old_end, new_end));
+            let change = edit.map(|e| {
+                let had = ends.unwrap_or_else(|| Ends::of(old));
+                line_change_edit(old, &new, e.at, e.del, &e.ins, had)
+            });
+            *ends = change.map(|(_, n)| n);
+            displaylist::follow_text(path, old, &new, change.map(|(c, _)| c));
         } else {
             displaylist::set_span_text(path, new.clone());
         }

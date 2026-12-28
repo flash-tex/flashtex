@@ -136,9 +136,10 @@ final class ProjectWindows {
     // MARK: the front window compiles first
 
     /// While the frontmost window compiles, the hosts of the windows behind
-    /// it run at background priority (`EngineV3Session.inBackground`), so
-    /// the window you look at finishes first when several compile at once
-    /// (a restore, a file several projects share). Only while it compiles:
+    /// it do their idle work (saves, preparation) at background priority
+    /// (`EngineV3Session.inBackground`), out of the way of the window you
+    /// look at. A window behind that opens or compiles an edit keeps normal
+    /// priority (`hostInBackground`). Only while the front one compiles:
     /// Darwin's background state can hold a process off the CPU entirely on
     /// a busy machine (seen at a load average of 198: a background host ran
     /// nothing for minutes), so the others get their turn as soon as the
@@ -184,7 +185,7 @@ final class ProjectWindows {
     /// Tests: whether the front window compiles, in place of its session's `compiling`.
     @ObservationIgnored var frontCompilingOverride: Bool?
 
-    /// Puts every window's host at normal or background priority.
+    /// Tells every window whether it is behind one that compiles.
     func updateBackground() {
         let frontBusy = frontCompilingOverride ?? frontmost?.engineV3.compiling ?? false
         let behind = backgroundHosts && entries.count > 1 && frontBusy
@@ -636,10 +637,9 @@ final class ProjectWindows {
     }
 
     /// After a restore: the last window reopened is the one in front. The
-    /// others' hosts wait for its first DONE (or `staggerTimeout`), and
-    /// run in the background after it; their stored pages show meanwhile.
-    /// The launch window's host may have started already (it appeared
-    /// first): it is only put in the background.
+    /// others' hosts wait for its first DONE (or `staggerTimeout`);
+    /// their stored pages show meanwhile. The launch window's host may have
+    /// started already (it appeared first): it opens beside the front one.
     private func stagger(_ restored: [ShellModel]) {
         guard let front = restored.last, let frontID = entry(for: front)?.id else { return }
         becameKey(frontID)

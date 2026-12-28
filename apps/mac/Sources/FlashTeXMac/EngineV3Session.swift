@@ -76,7 +76,7 @@ final class EngineV3Session {
     private(set) var staleCount = 0
     /// A COMPILE is out and its DONE has not come back.
     private(set) var compiling = false {
-        didSet { if compiling != oldValue { compilingChanged?(compiling) } }
+        didSet { if compiling != oldValue { compilingChanged?(compiling); setHostPriority() } }
     }
     /// Told when `compiling` changes (ProjectWindows: the windows behind
     /// run in the background only while the front one compiles).
@@ -525,11 +525,22 @@ final class EngineV3Session {
 
     // MARK: lifecycle
 
-    /// This window is not the frontmost project window: its host runs at
-    /// background priority (`EngineV3HostProcess.background`; ProjectWindows.swift).
+    /// This window is behind one that compiles: its host may run at
+    /// background priority (`hostInBackground`; ProjectWindows.swift).
     var inBackground = false {
-        didSet { if inBackground != oldValue { host?.background = inBackground } }
+        didSet { if inBackground != oldValue { setHostPriority() } }
     }
+
+    /// The host runs at background priority: this window is behind, and
+    /// what the host still does (saves, preparation) nobody waits for. An
+    /// opening or an edit's compile always runs at normal priority, where
+    /// the host itself gives way with the pages out of view (`sched.rs`):
+    /// in the background state a busy Mac holds it off the CPU (at a load
+    /// average of 45, a 41-page deck opened in 36 to 50 s instead of 3).
+    var hostInBackground: Bool { inBackground && settledGeneration == hostGeneration && !compiling && !toolsRunning }
+    /// The host (`hostGeneration`) that finished a compile last.
+    @ObservationIgnored private var settledGeneration = 0
+    private func setHostPriority() { host?.background = hostInBackground }
 
     /// Restoring several windows: this one's host waits until the front
     /// window's first compile is done (`releaseStart`); its stored pages
@@ -736,7 +747,6 @@ final class EngineV3Session {
                 EngineV3Session.onMain { ref.value?.hostEvent(event, generation: generation) }
             }
             host = h
-            h.background = inBackground // a background window's new host starts in the background
             hostStarts += 1
         } catch {
             phase = .failed("could not start \(exe.lastPathComponent): \(error.localizedDescription)")
@@ -839,12 +849,18 @@ final class EngineV3Session {
     /// engine for good and every later edit queues behind it. pdflatex would
     /// run until killed; the old engine's path had a 10 s bound. Here
     /// (`EngineV3StallBound`): while the host is typesetting a compile (its
-    /// STARTED came, its DONE not yet) and runs no external tool, and sends
-    /// nothing for the bound (30 s after a keystroke, 5 min for ⌘B), the host
-    /// is stopped and started again, the pane says why, and the text that
-    /// looped is not compiled again until an edit or ⌘B. The pane also offers
-    /// Stop Compile while a compile runs long.
+    /// STARTED came, its DONE not yet) and runs no external tool, and works
+    /// for the bound without sending anything (1 min of processor time after
+    /// a keystroke, 5 min for ⌘B), the host is stopped and started again, the
+    /// pane says why, and the text that looped is not compiled again until an
+    /// edit or ⌘B. Processor time, because on a busy Mac, or in a window
+    /// behind (`inBackground`), a healthy opening gets so little of it that
+    /// its first page can take minutes. The pane also offers Stop Compile
+    /// while a compile runs long.
     @ObservationIgnored private var lastHostActivityNs: UInt64 = 0
+    /// The host's processor time when the bound first saw it silent after
+    /// the message at `activityNs`.
+    @ObservationIgnored private var silentSince: (activityNs: UInt64, cpuSeconds: Double)?
     /// Invalidated in `stop()` and deinit (the run loop keeps a repeating timer until then).
     @ObservationIgnored nonisolated(unsafe) private(set) var stallTimer: Timer?
     /// After a stop: the texts that looped. The restarted host's opening
@@ -856,7 +872,9 @@ final class EngineV3Session {
     /// to its `settled`, or until a newer client compile starts (a cycle a
     /// newer compile superseded may never settle), or the host restarts.
     /// Observed: the status bar says the document is still compiling (ShellChrome).
-    private(set) var toolsCycleID: Int?
+    private(set) var toolsCycleID: Int? {
+        didSet { if toolsCycleID != oldValue { setHostPriority() } }
+    }
     /// The newest client compile (not a tools follow-up) whose STARTED came.
     @ObservationIgnored private var newestClientStartedID = 0
     /// Bibtex, biber or makeindex, and the compiles they cause, run (silent phases are normal).
@@ -893,13 +911,29 @@ final class EngineV3Session {
         if compileRunningLong != long { compileRunningLong = long }
         guard connection != nil else { return }
         let explicit = explicitCompileOut
-        guard EngineV3StallBound.shouldStop(typesetting: compiling && typesettingID != nil, toolsRunning: toolsRunning,
-                                            exporting: exportRunning, explicit: explicit,
-                                            silentSeconds: Double(nowNs &- lastHostActivityNs) / 1e9) else { return }
-        let s = EngineV3StallBound.describe(EngineV3StallBound.seconds(explicit: explicit))
-        log("no output from the host for \(s) while typesetting: stopping it (an endless loop?)")
-        stopRunningCompile(statusNote: "stopped · no output for \(s) (an endless loop?) · ⌘B compiles with a \(EngineV3StallBound.describe(EngineV3StallBound.seconds(explicit: true))) limit",
-                           firstError: "TeX did not finish: no output for \(s) (an endless loop?). The compile was stopped; ⌘B compiles again with a \(EngineV3StallBound.describe(EngineV3StallBound.seconds(explicit: true))) limit.")
+        let typesetting = compiling && typesettingID != nil
+        let silent = Double(nowNs &- lastHostActivityNs) / 1e9
+        let worked = typesetting ? workInSilence(silentSeconds: silent) : 0
+        guard EngineV3StallBound.shouldStop(typesetting: typesetting, toolsRunning: toolsRunning, exporting: exportRunning,
+                                            explicit: explicit, workedSeconds: worked, silentSeconds: silent) else { return }
+        let limit = EngineV3StallBound.seconds(explicit: explicit)
+        let why = worked > limit ? "no output in \(EngineV3StallBound.describe(limit)) of work (an endless loop?)"
+            : "no output for \(EngineV3StallBound.describe(EngineV3StallBound.silentLimit(explicit: explicit)))"
+        let next = EngineV3StallBound.describe(EngineV3StallBound.seconds(explicit: true))
+        log("stopping the host while typesetting: \(why); \(Int(worked)) s of processor time, silent for \(Int(silent)) s")
+        stopRunningCompile(statusNote: "stopped · \(why) · ⌘B compiles with a \(next) limit",
+                           firstError: "TeX did not finish: \(why). The compile was stopped; ⌘B compiles again with a \(next) limit.")
+    }
+
+    /// The processor time the host has used since its last message, read by
+    /// each check: at most a check's interval too little. The wall-clock time
+    /// where the system does not say.
+    private func workInSilence(silentSeconds: Double) -> Double {
+        guard let cpu = host?.cpuSeconds else { return silentSeconds }
+        // (less than before: another host, or its engine's process ended)
+        if let from = silentSince, from.activityNs == lastHostActivityNs, cpu >= from.cpuSeconds { return cpu - from.cpuSeconds }
+        silentSince = (lastHostActivityNs, cpu)
+        return 0
     }
 
     static let userStoppedNote = "stopped · ⌘B to compile again"
@@ -2733,7 +2767,7 @@ final class EngineV3Session {
             if compileID >= lastSentID, compiling { compiling = false; compileRunningLong = false }
             if let t = typesettingID, compileID >= t { typesettingID = nil }
             for k in unanswered.keys where k <= compileID { unanswered[k] = nil }
-            if status != "cancelled" { lastDoneID = max(lastDoneID, compileID); contentStamp &+= 1; scheduleCaretMark() }
+            if status != "cancelled" { settledGeneration = hostGeneration; setHostPriority(); lastDoneID = max(lastDoneID, compileID); contentStamp &+= 1; scheduleCaretMark() }
             restartsWithoutDone = 0 // this host finishes compiles
             maybeSendExport()
         case .progress:
@@ -4641,18 +4675,26 @@ enum EngineV3StallBound {
     /// explicit one is then ten times it.
     static var override: Double? { ProcessInfo.processInfo.environment["FLASHTEX_V3_STALL_S"].flatMap(Double.init).map { max($0, 0.5) } }
 
-    /// 30 s after a keystroke's compile; 5 min for ⌘B.
+    /// Processor time without a message: 1 min after a keystroke's compile
+    /// (a whole pass of a 592-page book that makes no page is some 20 s of
+    /// it on an M5 Pro), 5 min for ⌘B.
     static func seconds(explicit: Bool) -> Double {
-        let automatic = override ?? 30
+        let automatic = override ?? 60
         return explicit ? (override.map { $0 * 10 } ?? 300) : automatic
     }
+
+    /// Wall-clock time without a message, for a host that waits for
+    /// something that never comes: far longer (20 min; 30 min for ⌘B), as a
+    /// host that is only short of processor time looks the same.
+    static func silentLimit(explicit: Bool) -> Double { min(seconds(explicit: explicit) * 20, 1800) }
 
     /// Stop only while the host is typesetting a compile (STARTED, no DONE),
     /// runs no external tool (bibtex, biber and makeindex and their
     /// compiles have long silent phases), is not exporting (its own bound),
-    /// and has sent nothing for the bound.
-    static func shouldStop(typesetting: Bool, toolsRunning: Bool, exporting: Bool, explicit: Bool, silentSeconds: Double) -> Bool {
-        typesetting && !toolsRunning && !exporting && silentSeconds > seconds(explicit: explicit)
+    /// and has sent nothing for one of the two limits.
+    static func shouldStop(typesetting: Bool, toolsRunning: Bool, exporting: Bool, explicit: Bool, workedSeconds: Double, silentSeconds: Double) -> Bool {
+        typesetting && !toolsRunning && !exporting
+            && (workedSeconds > seconds(explicit: explicit) || silentSeconds > silentLimit(explicit: explicit))
     }
 
     static func describe(_ s: Double) -> String {

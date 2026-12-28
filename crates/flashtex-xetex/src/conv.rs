@@ -296,6 +296,21 @@ impl Old {
         Some(out)
     }
 
+    /// All the old run wrote of output file `path`, open after its first
+    /// `opens` output opens: what it held when the run opened it again later
+    /// (closed, read and written anew), else what the run left at its end.
+    fn old_bytes(&self, path: &str, opens: usize) -> Option<&[u8]> {
+        let same = |q: &String| out_key_of(q) == out_key_of(path);
+        let (before, since) = self.old_opens.split_at_checked(opens)?;
+        if !since.iter().any(same) {
+            return self.old_files.get(path).map(|d| &d[..]);
+        }
+        match self.old_instances.get(before.iter().rposition(same)?)? {
+            Some(Instance::Bytes(d)) => Some(&d[..]),
+            _ => None,
+        }
+    }
+
     /// Where the jump from old page checkpoint `i` goes on from: [`target`](Self::target),
     /// or before the old run reads a dormant line (`crate::dormant`).
     pub fn jump_target(&self, i: usize) -> usize {
@@ -666,9 +681,7 @@ impl Globals {
         let mut contents = vec![];
         for (p, nl, ol) in &splice {
             let now = std::fs::read(p).map_err(|e| format!("{p}: {e}"))?;
-            let old = c
-                .old_files
-                .get(p)
+            let old = (c.old_bytes(p, op.opens))
                 .ok_or_else(|| format!("{p}: the old run's bytes are not kept"))?;
             if (now.len() as u64) < *nl || (old.len() as u64) < *ol {
                 return Err(format!("{p} is shorter than the runs wrote"));
@@ -1081,7 +1094,7 @@ impl Globals {
                 continue;
             };
             let now = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-            let old = c.old_files.get(path).ok_or("its bytes are not kept")?;
+            let old = (c.old_bytes(path, op.opens)).ok_or("its bytes are not kept")?;
             let len_of = |v: &[u8]| v.get(..*len as usize).map(<[u8]>::to_vec);
             if len != n || len_of(&now).is_none() || len_of(&now) != len_of(old) {
                 return Err(format!("{path} differs"));
