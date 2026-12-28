@@ -1491,7 +1491,16 @@ impl Job {
             Tool::Biber => super::macho::thin_program(prog, &super::macho::default_cache()),
             _ => prog.to_path_buf(),
         };
-        let mut cmd = Command::new(&prog);
+        let mut cmd = match r.key.tool {
+            Tool::Biber => {
+                // (it takes instructions from the document: `super::contain`)
+                let c = super::contain::Contained::biber(&prog, &[], &scratch);
+                let mut cmd = Command::new(&c.program);
+                cmd.args(&c.args).envs(c.env);
+                cmd
+            }
+            _ => Command::new(&prog),
+        };
         match r.key.tool {
             Tool::Bibtex => {
                 cmd.arg(base);
@@ -1869,7 +1878,10 @@ fn makeindex_args(tool: Tool, base: &str) -> Vec<String> {
 
 /// Run `cmd`; `Ok(Some(code))` when it exits (-1 when killed by a signal),
 /// `Ok(None)` when it ran out of time (it is killed then, and only it).
-fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<Option<i32>, String> {
+pub(super) fn run_with_timeout(
+    cmd: &mut Command,
+    timeout: Duration,
+) -> Result<Option<i32>, String> {
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     let t0 = Instant::now();
     loop {
