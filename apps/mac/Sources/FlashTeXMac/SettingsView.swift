@@ -415,7 +415,7 @@ struct EditorSettingsPane: View {
                 Toggle("Line numbers", isOn: $prefs.showLineNumbers)
                 Toggle("Relative line numbers", isOn: $prefs.relativeLineNumbers)
                     .disabled(!prefs.showLineNumbers)
-                    .help("Shows each line's distance from the insertion point. The current line keeps its own number.")
+                    .help("Shows each line's distance from the caret. The current line keeps its own number.")
                 Toggle("Highlight current line", isOn: $prefs.highlightCurrentLine)
                 Toggle("Show invisible characters", isOn: $prefs.showInvisibles)
                     .help("Draws faint marks for spaces, tabs and line ends. The text itself doesn't change.")

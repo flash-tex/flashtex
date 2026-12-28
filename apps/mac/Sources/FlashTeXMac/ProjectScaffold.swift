@@ -865,21 +865,21 @@ extension ProjectDocuments {
     // MARK: status
 
     private func noteCreate(_ o: CreateOutcome) -> CreateOutcome {
-        switch o { case .created(let p): noteStatus("created \(p)" + model.liveShareNewFileNote); case .refused(let why): noteStatus(why) }
+        switch o { case .created(let p): noteStatus("Created \(p)" + model.liveShareNewFileNote); case .refused(let why): noteStatus(why) }
         FlashTeXLog.write("project: " + status)
         return o
     }
 
     private func noteRename(_ o: RenameOutcome, _ done: Relocated = .init()) -> RenameOutcome {
         switch o {
-        case .renamed(let f, let t, _): noteStatus("renamed \(f) to \(t)" + done.summary + ". ⌘Z takes the rename back.")
+        case .renamed(let f, let t, _): noteStatus("Renamed \(f) to \(t)" + done.summary + ". ⌘Z takes the rename back.")
         case .refused(let why): noteStatus(why)
         }
         return o
     }
 
     private func noteDelete(_ o: DeleteOutcome) -> DeleteOutcome {
-        switch o { case .trashed(let p): noteStatus("moved \(p) to the Trash"); case .refused(let why): noteStatus(why) }
+        switch o { case .trashed(let p): noteStatus("Moved \(p) to the Trash."); case .refused(let why): noteStatus(why) }
         return o
     }
 }

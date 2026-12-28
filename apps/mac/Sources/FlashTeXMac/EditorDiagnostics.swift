@@ -208,7 +208,7 @@ enum EditorDiagnostics {
         summary(counts(diagnostics))
     }
     static func summary(_ c: (errors: Int, warnings: Int, gaps: Int)) -> String {
-        "\(c.errors) error\(c.errors == 1 ? "" : "s") · \(c.warnings) warning\(c.warnings == 1 ? "" : "s") · \(c.gaps) FlashTeX gap\(c.gaps == 1 ? "" : "s")"
+        "\(c.errors) error\(c.errors == 1 ? "" : "s") · \(c.warnings) warning\(c.warnings == 1 ? "" : "s") · \(c.gaps) not supported"
     }
 
     /// 0 = author error, 1 = warning, 2 = FlashTeX gap. The Problems list,

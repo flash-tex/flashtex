@@ -683,7 +683,7 @@ extension ProjectDocuments {
 
     private func noteMove(_ o: MoveOutcome, _ done: Relocated = .init()) -> MoveOutcome {
         switch o {
-        case .moved(let f, let t, _, _, _): noteStatus("moved \(f) → \(t)" + done.summary + ". ⌘Z takes the move back.")
+        case .moved(let f, let t, _, _, _): noteStatus("Moved \(f) to \(t)" + done.summary + ". ⌘Z takes the move back.")
         case .refused(let why): noteStatus(why)
         }
         return o

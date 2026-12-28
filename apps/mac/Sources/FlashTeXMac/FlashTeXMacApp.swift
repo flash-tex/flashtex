@@ -433,7 +433,7 @@ struct ProjectCommands: Commands {
                 .keyboardShortcut("s")
             Button("Save As…") { model.saveTexAsInBackground() }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
-            Button("Reload From Disk…") { model.reloadFromDiskInteractive() }
+            Button("Reload from Disk…") { model.reloadFromDiskInteractive() }
                 .disabled(model.documentURL == nil || model.sheetIsOpen)
             if model.canResolveDiskConflict { // the entry's conflict or the active member's
                 Button("Resolve On-Disk Conflict…") { model.resolveConflictPanel() }

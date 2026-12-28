@@ -26,7 +26,7 @@ final class NavigationTests: XCTestCase {
         let refByte = byte(of: "\\ref{sec:naïve}", in: text)
         guard case .found(let r, let note) = Navigation.matchingRange(in: text, caretByte: refByte + 3) else { return XCTFail() }
         XCTAssertEqual(slice(text, r), "\\label{sec:naïve}")
-        XCTAssertTrue(note.contains("Definition of sec:naïve"), note)
+        XCTAssertTrue(note.contains("\\label{sec:naïve}"), note)
 
         // From the label: first reference after it, then wrap to the first.
         let labelByte = byte(of: "\\label{sec:naïve}", in: text)
@@ -64,7 +64,7 @@ final class NavigationTests: XCTestCase {
 
         guard case .found(let a, let noteA) = Navigation.matchingRange(in: text, caretByte: outerBegin) else { return XCTFail() }
         XCTAssertEqual(a.start, outerEnd)
-        XCTAssertTrue(noteA.contains("→ \\end{itemize} at byte \(outerEnd)"), noteA)
+        XCTAssertTrue(noteA.contains("matching \\end{itemize}"), noteA)
         guard case .found(let b, _) = Navigation.matchingRange(in: text, caretByte: innerBegin + 7) else { return XCTFail() }
         XCTAssertEqual(b.start, innerEnd)
         guard case .found(let c, _) = Navigation.matchingRange(in: text, caretByte: innerEnd + 1) else { return XCTFail() }
@@ -75,7 +75,7 @@ final class NavigationTests: XCTestCase {
 
         let lonely = byte(of: "\\begin{lonely}", in: text)
         guard case .notFound(let why) = Navigation.matchingRange(in: text, caretByte: lonely + 3) else { return XCTFail() }
-        XCTAssertEqual(why, "\\begin{lonely} at byte \(lonely) has no matching \\end{lonely}.")
+        XCTAssertEqual(why, "This \\begin{lonely} has no matching \\end{lonely}.")
         // An `\end` with no begin, and malformed arguments, never trap.
         guard case .notFound = Navigation.matchingRange(in: "\\end{x} \\begin{ \\end{", caretByte: 2) else { return XCTFail() }
         XCTAssertEqual(Navigation.commandUses(in: "\\begin{ \\end{\n\\ref{a").count, 0)
@@ -92,7 +92,7 @@ final class NavigationTests: XCTestCase {
         let sel = try XCTUnwrap(model.selection)
         XCTAssertEqual(ns.substring(with: sel.nsRange), "\\end{itemize}")
         XCTAssertEqual(model.caretUTF16, sel.nsRange.location)
-        XCTAssertTrue(model.navigationNote?.hasPrefix("Matched \\begin{itemize}") == true, model.navigationNote ?? "nil")
+        XCTAssertTrue(model.navigationNote?.hasPrefix("Went to the matching \\end{itemize}") == true, model.navigationNote ?? "nil")
         // Back again from the end.
         model.goToMatching()
         XCTAssertEqual(ns.substring(with: model.selection!.nsRange), "\\begin{itemize}")
@@ -194,7 +194,7 @@ final class NavigationTests: XCTestCase {
         XCTAssertNil(model.selection)
         // Nothing typeset: the caret maps to no glyph, and the note says so.
         model.revealCaretInPreview()
-        XCTAssertEqual(model.navigationNote, "The caret maps to no glyph in the preview (a comment, the preamble, or not typeset yet).")
+        XCTAssertEqual(model.navigationNote, "Nothing in the preview comes from where the caret is (a comment, the preamble, or text not typeset yet).")
         XCTAssertNil(model.selection)
 
         // Rows with no source in the active document.
@@ -400,7 +400,7 @@ final class NavigationExactnessTests: XCTestCase {
         guard case .found(let p2, let r2, let n2) = Navigation.matchingRange(in: docs, activePath: "chapter.tex", caretByte: labelByte) else { return XCTFail() }
         XCTAssertEqual(p2, "main.tex")
         XCTAssertEqual(MultiFileFixture.slice(p2, r2.start, r2.end), "\\ref{sec:b}")
-        XCTAssertEqual(n2, "Reference 1 of 1 to label sec:b at byte \(r2.start) in main.tex.")
+        XCTAssertEqual(n2, "Reference 1 of 1 to label sec:b in main.tex.")
         // sec:a is labelled in main.tex but referenced nowhere.
         let labelA = MultiFileFixture.main.utf8.distance(from: MultiFileFixture.main.startIndex, to: MultiFileFixture.main.range(of: "\\label{sec:a}")!.lowerBound)
         guard case .notFound(let why) = Navigation.matchingRange(in: docs, activePath: "main.tex", caretByte: labelA + 1) else { return XCTFail() }
@@ -630,7 +630,7 @@ final class NavigationHelperTests: XCTestCase {
         model.goToMatching()
         XCTAssertEqual(model.activePath, "chapter.tex")
         XCTAssertEqual(selected(model), "\\label{sec:b}")
-        XCTAssertTrue(model.navigationNote?.hasPrefix("Definition of sec:b: \\label at byte") == true, model.navigationNote ?? "nil")
+        XCTAssertTrue(model.navigationNote?.hasPrefix("Went to \\label{sec:b}") == true, model.navigationNote ?? "nil")
         // \cite has no in-buffer resolver: explained, nothing selected.
         model.activePath = "main.tex"
         model.caretUTF16 = (Self.main as NSString).range(of: "\\cite").location + 1

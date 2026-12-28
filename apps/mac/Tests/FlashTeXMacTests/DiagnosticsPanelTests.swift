@@ -268,17 +268,17 @@ final class DiagnosticsPanelTests: XCTestCase {
         diags += (0..<46).map { i in
             RuntimeV1.Diagnostic(severity: .error, message: "gap \(i)", source: nil, recovery: nil, code: "unsupported_feature")
         }
-        XCTAssertEqual(EditorDiagnostics.summary(diags), "2 errors · 5 warnings · 46 FlashTeX gaps")
-        XCTAssertEqual(EditorDiagnostics.summary([]), "0 errors · 0 warnings · 0 FlashTeX gaps")
+        XCTAssertEqual(EditorDiagnostics.summary(diags), "2 errors · 5 warnings · 46 not supported")
+        XCTAssertEqual(EditorDiagnostics.summary([]), "0 errors · 0 warnings · 0 not supported")
         XCTAssertEqual(EditorDiagnostics.summary([
             .init(severity: .error, message: "e", source: nil, recovery: nil, code: "unknown_command"),
-        ]), "1 error · 0 warnings · 0 FlashTeX gaps")
+        ]), "1 error · 0 warnings · 0 not supported")
         XCTAssertEqual(EditorDiagnostics.summary([
             .init(severity: .warning, message: "w", source: nil, recovery: nil),
-        ]), "0 errors · 1 warning · 0 FlashTeX gaps")
+        ]), "0 errors · 1 warning · 0 not supported")
         XCTAssertEqual(EditorDiagnostics.summary([
             .init(severity: .error, message: "g", source: nil, recovery: nil, code: "unsupported_feature"),
-        ]), "0 errors · 0 warnings · 1 FlashTeX gap")
+        ]), "0 errors · 0 warnings · 1 not supported")
         XCTAssertEqual(EditorDiagnostics.listBucket(diags[0]), 0)
         XCTAssertEqual(EditorDiagnostics.listBucket(diags[2]), 1)
         XCTAssertEqual(EditorDiagnostics.listBucket(diags[7]), 2)

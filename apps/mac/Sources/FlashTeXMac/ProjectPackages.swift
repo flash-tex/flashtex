@@ -232,7 +232,7 @@ final class ProjectPackagesState {
     /// manifest forbids fetching for this project, or the entry is unsaved.
     func presentFetch(_ names: [String]) {
         guard let projectRoot = model.project.projectRoot else {
-            model.navigationNote = "Save the main file first (⌘S): packages are resolved for a project."
+            model.navigationNote = "Save the main file first (⌘S): packages are looked up for a saved project."
             return
         }
         if root != projectRoot { reset(for: projectRoot) }
@@ -248,8 +248,8 @@ final class ProjectPackagesState {
         let wanted = names.filter { delivered[$0] == nil && !inFlight.contains($0) }
         guard !wanted.isEmpty else {
             let done = names.filter { delivered[$0] != nil }
-            model.navigationNote = done.isEmpty ? "\(names.joined(separator: ", ")): already being resolved"
-                : "\(done.joined(separator: ", ")) already resolved: " + done.map { "\($0) from \(delivered[$0]!.source)" }.joined(separator: "; ")
+            model.navigationNote = done.isEmpty ? "\(names.joined(separator: ", ")): already being looked up"
+                : "\(done.joined(separator: ", ")) already found: " + done.map { "\($0) from \(delivered[$0]!.source)" }.joined(separator: "; ")
             return
         }
         if wanted.allSatisfy(pending.contains) { shown = true; return }
@@ -438,7 +438,7 @@ final class ProjectPackagesState {
     /// not find, declined or not, or says why there is nothing to ask.
     func present() {
         guard let projectRoot = model.project.projectRoot else {
-            model.navigationNote = "Save the main file first (⌘S): packages are resolved for a project."
+            model.navigationNote = "Save the main file first (⌘S): packages are looked up for a saved project."
             return
         }
         if root != projectRoot { reset(for: projectRoot) }
@@ -450,7 +450,7 @@ final class ProjectPackagesState {
         if !offers.isEmpty { shown = true; return }
         let names = model.engineV3Problems.unresolvedPackages.filter { delivered[$0] == nil && !inFlight.contains($0) }
         guard !names.isEmpty else {
-            model.navigationNote = delivered.isEmpty ? "Every package the last compile asked for was found." : "Every package the last compile asked for is resolved: \(delivered.keys.sorted().joined(separator: ", "))."
+            model.navigationNote = delivered.isEmpty ? "Every package the last compile asked for was found." : "Every package the last compile asked for was found: \(delivered.keys.sorted().joined(separator: ", "))."
             return
         }
         if manifestFetch == "never" || manifestSource == "none" {
@@ -909,7 +909,7 @@ final class ProjectPackagesState {
     }
 
     nonisolated static func friendlyResolveError(source: String) -> String {
-        source == "ctan" ? "Couldn't reach CTAN; check your connection, then try again." : "Couldn't resolve packages; check your connection, then try again."
+        source == "ctan" ? "Couldn't reach CTAN; check your connection, then try again." : "Couldn't look up the packages; check your connection, then try again."
     }
 }
 
