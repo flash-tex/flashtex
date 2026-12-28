@@ -1244,7 +1244,7 @@ final class DocumentFilesTests: XCTestCase {
 
         // The entry cannot be closed: `:wq` there is a save.
         XCTAssertEqual(model.activePath, "paper.tex")
-        XCTAssertEqual(model.writeQuit(), "E37: cannot close the entry document paper.tex")
+        XCTAssertEqual(model.writeQuit(), "E37: cannot close the main file paper.tex")
     }
 
     /// REVIEW-E (#2297): an autosave the timer asks for while a ⌘S's

@@ -115,7 +115,7 @@ final class DirtySnapshotsTests: XCTestCase {
         let helper = try requireRealHelper()
         let dir = try tempDir("entry")
         let store = privateStore(dir)
-        let url = dir.appendingPathComponent("paper.tex") // not main.tex: the entry document keeps its real name
+        let url = dir.appendingPathComponent("paper.tex") // not main.tex: the main file keeps its real name
         try "v1\n".write(to: url, atomically: true, encoding: .utf8)
 
         let model = ShellModel()

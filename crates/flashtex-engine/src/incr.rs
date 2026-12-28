@@ -10958,15 +10958,16 @@ impl Session {
                     .entry(f.path.clone())
                     .or_insert_with(|| StatSig::of(&f.path))
             };
+            // (the display list's spans follow the text the run reads: also one
+            // it knows, put back since the host moved them for an edit)
+            if let (Some(_), Some(n)) = (&f.content, &now) {
+                crate::displaylist::catch_up(&f.path, n);
+            }
             if same && !moved {
                 if let Some(s) = sig_now() {
                     f.stat = s;
                 }
                 continue;
-            }
-            // (the display list's spans follow the text the run reads)
-            if let (Some(_), Some(n)) = (&f.content, &now) {
-                crate::displaylist::catch_up(&f.path, n);
             }
             if !changed.contains(&f.path) {
                 changed.push(f.path.clone());

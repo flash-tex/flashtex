@@ -265,7 +265,7 @@ struct EditorPane: View {
     /// the entry document cannot be closed, which the command line reports.
     private func closeActiveDocument(discardingEdits: Bool) -> String? {
         let path = model.activePath
-        guard path != model.project.entryPath else { return "E37: cannot close the entry document \(path)" }
+        guard path != model.project.entryPath else { return "E37: cannot close the main file \(path)" }
         Task { await model.project.detachDocument(path, discardingEdits: discardingEdits) }
         return nil
     }

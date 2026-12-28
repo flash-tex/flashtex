@@ -232,7 +232,7 @@ final class ProjectPackagesState {
     /// manifest forbids fetching for this project, or the entry is unsaved.
     func presentFetch(_ names: [String]) {
         guard let projectRoot = model.project.projectRoot else {
-            model.navigationNote = "Save the entry document first (⌘S): packages are resolved for a project."
+            model.navigationNote = "Save the main file first (⌘S): packages are resolved for a project."
             return
         }
         if root != projectRoot { reset(for: projectRoot) }
@@ -438,7 +438,7 @@ final class ProjectPackagesState {
     /// not find, declined or not, or says why there is nothing to ask.
     func present() {
         guard let projectRoot = model.project.projectRoot else {
-            model.navigationNote = "Save the entry document first (⌘S): packages are resolved for a project."
+            model.navigationNote = "Save the main file first (⌘S): packages are resolved for a project."
             return
         }
         if root != projectRoot { reset(for: projectRoot) }
