@@ -119,6 +119,8 @@ struct Step {
     ops: Vec<Op>,
     /// Cancel the compile this long after it is sent.
     cancel_ms: Option<u64>,
+    /// Cancel the compile once it has sent this many pages.
+    cancel_pages: Option<usize>,
     /// End the host before this compile and start a new one (the document
     /// closed and reopened; its persisted S₀ is kept).
     reopen: bool,
@@ -411,6 +413,12 @@ fn run(
             std::thread::sleep(Duration::from_millis(*ms));
             apply(&proj, &fonts, 1000 + i, ops);
         }
+        if let Some(n) = s.cancel_pages.filter(|_| resident) {
+            for _ in 0..n {
+                while !matches!(c.next_event().unwrap(), Some(Event::Page(_))) {}
+            }
+            c.cancel(id).unwrap();
+        }
         let (mut ev, done) = events(c, id);
         ev.iter_mut().for_each(|e| lines.place(e));
         if let Some((_, ops)) = s.during.as_ref().filter(|_| !resident) {
@@ -585,6 +593,9 @@ fn check_noting(name: &str, steps: &[Step], notes: &[&str]) {
                     o.images.join("\n"),
                 )
                 .unwrap();
+                for (n, d) in &o.written {
+                    std::fs::write(keep.join(format!("{}-{tag}-{n}", i + 1)), d).unwrap();
+                }
                 for (k, p) in o.pages.iter().enumerate() {
                     std::fs::write(keep.join(format!("{}-{tag}-page{}.dl", i + 1, k + 1)), p)
                         .unwrap();
@@ -1284,6 +1295,41 @@ fn files_written_on_after_a_stopped_run() {
         }
     }
     check("files-after-stop", &steps);
+}
+
+/// The same, stopped further on than the next key is: that one's run takes
+/// its checkpoints from a file that ends where it goes on, without the rest
+/// of the stopped run's. Their lengths had counted that rest, and a second
+/// key's run, from one of them, wrote its lines behind it.
+#[test]
+fn files_after_a_stopped_run_end_where_the_next_goes_on() {
+    let doc = |early: &str, typed: &[usize]| {
+        // (each part takes a while, for the stop to come among them)
+        let mut body = String::new();
+        for i in 1..=14 {
+            let key = if typed.contains(&i) { "a" } else { "" };
+            body.push_str(&format!(
+                "\\wait Here{key} {}\n\n\\immediate\\write\\nw{{part {i}}}\n",
+                filler(&format!("S{i}"), 6)
+            ));
+        }
+        format!(
+            "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\newwrite\\nw\n\\def\\early{{{early}}}\n\\def\\wait{{{{\\count255=0 \\loop\\advance\\count255 1 \\ifnum\\count255<60000 \\repeat}}}}\n\\begin{{document}}\n\\immediate\\openout\\nw=notes.txt\n\\immediate\\write\\nw{{\\early}}\n{body}\\end{{document}}\n"
+        )
+    };
+    check(
+        "files-end-after-stop",
+        &[
+            step(vec![w("main.tex", doc("early", &[]))]),
+            Step {
+                ops: vec![w("main.tex", doc("early longer", &[]))],
+                cancel_pages: Some(7),
+                ..Step::default()
+            },
+            step(vec![w("main.tex", doc("early longer", &[4]))]),
+            step(vec![w("main.tex", doc("early longer", &[4, 7]))]),
+        ],
+    );
 }
 
 /// A file written, closed, read and opened again in every part (a part's

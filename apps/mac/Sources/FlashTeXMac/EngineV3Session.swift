@@ -422,6 +422,10 @@ final class EngineV3Session {
     @ObservationIgnored private var hostStep = EngineV3HostStep()
     /// The compile that last sent every document whole after a refusal (`resendRefused`).
     @ObservationIgnored private var resentID = 0
+    /// Compares the host's files with the texts sent, while nothing happens (`scheduleSameTextCheck`).
+    @ObservationIgnored private var sameTextCheck = EngineV3SameTextCheck()
+    /// Open documents renamed since the last compile: nothing has their old names (`compile`).
+    @ObservationIgnored private var renamedAway: Set<String> = []
     @ObservationIgnored private var project: EngineV3Mirror?
     /// The project copy the host compiles in (tests).
     var projectCopyRoot: URL? { project?.root }
@@ -816,6 +820,7 @@ final class EngineV3Session {
         phase = .idle
         EngineV3MemoryPressure.shared.unregister(self)
         sentTexts = [:]; hostBytes = [:]; fastPending = []; fastAnchors = [:]; fastCheck = [:]; compiledTexts = [:]; fastSentID = [:]; caretWindows = [:]; caretWindow = nil
+        renamedAway = []; sameTextCheck.checked([])
         dropPages()
         layoutRevision &+= 1
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
@@ -1228,6 +1233,7 @@ final class EngineV3Session {
             if !sent {
                 fastAnchors = [:]
                 hostStep.missed(r, delta: delta, marked: tv.hasMarkedText(), whole: r.location == 0 && r.length == storage.length)
+                if tv.hasMarkedText() { scheduleSameTextCheck() } // given up, it ends in no edit and no compile
             }
         }
         guard hostStep.allows(r, delta: delta) else { return }
@@ -2077,8 +2083,10 @@ final class EngineV3Session {
                 sentTexts[path] = nil; hostBytes[path] = nil; fastAnchors[path] = nil; fastCheck[path] = nil
                 fastPending.remove(path)
             }
-            Self.sendQueue.async { for path in closed { project.relink(path) } }
+            let gone = renamedAway
+            Self.sendQueue.async { for path in closed { project.relink(path, renamed: gone.contains(path)) } }
         }
+        if !renamedAway.isEmpty { renamedAway = [] }
         var req = request(model: model)
         hostStep.sent(shown: activeText != nil && !caretEditorOutOfStep)
         for doc in docs {
@@ -2839,6 +2847,7 @@ final class EngineV3Session {
             for k in caretWindows.keys where k <= compileID { caretWindows[k] = nil }
             latency.done(compile: compileID, cancelled: status == "cancelled", hostFirstPageMs: j["first_page_ms"]?.double)
             if compileID >= lastSentID, compiling { compiling = false; compileRunningLong = false }
+            if !compiling { scheduleSameTextCheck() }
             if let t = typesettingID, compileID >= t { typesettingID = nil }
             for k in unanswered.keys where k <= compileID { unanswered[k] = nil }
             if status != "cancelled" { settledGeneration = hostGeneration; setHostPriority(); lastDoneID = max(lastDoneID, compileID); contentStamp &+= 1; scheduleCaretMark() }
@@ -2876,6 +2885,73 @@ final class EngineV3Session {
         sentTexts = [:]; hostBytes = [:]; fastPending = []; fastAnchors = [:]; fastCheck = [:]
         resentID = nextID
         compile(model: model, reason: "recover")
+    }
+
+    /// An open document has another name now.
+    func documentRenamed(from path: String) { renamedAway.insert(path) }
+
+    // MARK: the host's texts
+
+    /// Seconds without a key or a compile before the host's files are compared (tests shorten it).
+    @ObservationIgnored var sameTextCheckAfter: TimeInterval = 2
+    /// Documents sent whole again because the host's file was another text (tests).
+    @ObservationIgnored private(set) var driftsMended = 0
+
+    /// Once after each run of keys, when nothing has been typed or compiled
+    /// for a moment: does the model have the text the editor shows, and is
+    /// each open document's file in the copy, which the host reads and
+    /// writes, the text sent? For a key this is one timer at most (its
+    /// compile's end sets it), and texts and files are compared off the main thread.
+    private func scheduleSameTextCheck() {
+        guard !sameTextCheck.waiting else { return }
+        sameTextCheck.waiting = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + sameTextCheckAfter) { [weak self] in
+            guard let self else { return }
+            self.sameTextCheck.waiting = false
+            // (a compile, a key held back or an export under way ends in a compile's end, which asks again)
+            guard self.phase == .ready, !self.compiling, !self.exportRunning, !self.editsWaiting, self.fastPending.isEmpty,
+                  self.problemHold.editor?.hasMarkedText() != true,
+                  let project = self.project, project.exists, self.recreatingCopy !== project else { return }
+            let quiet = Double(MonotonicClock.nowNs() &- self.problemHold.lastEditNs) / 1e9
+            guard quiet >= self.sameTextCheckAfter else { return self.scheduleSameTextCheck() }
+            self.compareHostTexts(project)
+        }
+    }
+
+    private func compareHostTexts(_ project: EngineV3Mirror) {
+        let texts = sentTexts, root = project.root, id = lastSentID, generation = hostGeneration
+        let ref = EngineV3WeakRef(self)
+        let edited = problemHold.lastEditNs
+        let editor = problemHold.editor?.delegate as? SourceEditorView.Coordinator
+        let known = editor?.lastKnownText, shown = problemHold.editor.flatMap { editor?.textAtHand(of: $0) }
+        DispatchQueue.global(qos: .utility).async {
+            let unreported = known.flatMap { known in shown.map { !$0.sameBytes(as: known) } } ?? false
+            let drifts = texts.compactMap { path, text in
+                EngineV3SameTextCheck.drift(of: root.appendingPathComponent(path), from: text).map { (path, $0) }
+            }
+            EngineV3Session.onMain {
+                // Sent since: the files were read while the host may have been writing them.
+                guard let s = ref.value, s.lastSentID == id, s.hostGeneration == generation, s.phase == .ready, let model = s.model,
+                      s.problemHold.editor?.hasMarkedText() != true else { return }
+                // (the model's text is the one the editor last gave or took: no newer one is on its way to it)
+                if unreported, let known, s.problemHold.lastEditNs == edited, let tv = s.problemHold.editor,
+                   let editor = tv.delegate as? SourceEditorView.Coordinator, editor.lastDocumentID == model.editorDocumentIdentity,
+                   model.activeText.sameBytes(as: known) {
+                    s.caretEditorEdited = true
+                    return editor.takeUnreportedChange(in: tv) // (its compile's end asks again)
+                }
+                let mend = drifts.filter { s.sameTextCheck.mends($0.0) }
+                s.sameTextCheck.checked(Set(drifts.map(\.0)))
+                guard !mend.isEmpty else { return }
+                for (path, d) in mend {
+                    s.log("the engine's copy of a document was not the editor's text (\(d.held) bytes, not \(d.sent); different from byte \(d.at)): sent again whole")
+                    s.sentTexts[path] = nil; s.hostBytes[path] = nil; s.fastAnchors[path] = nil; s.fastCheck[path] = nil
+                    s.fastPending.remove(path)
+                    s.driftsMended += 1
+                }
+                if model.autoCompile { s.compile(model: model, reason: "recover") } // else the next compile sends them
+            }
+        }
     }
 
     // MARK: instant reopen
@@ -4565,12 +4641,17 @@ final class EngineV3Mirror: @unchecked Sendable { // only `let`s; its walks touc
     /// project's file again, so the engine reads the disk (#2738: the copy
     /// kept the old text and outside edits, even ⌘B, never reached the
     /// preview). Only a regular file is replaced; nothing when the project
-    /// has no such file (a new, unsaved one).
-    func relink(_ relativePath: String) {
+    /// has no such file (a new, unsaved one), unless the document has another
+    /// name now (`renamed`): then the old name is no file in the copy either.
+    func relink(_ relativePath: String, renamed: Bool = false) {
         guard let source else { return }
         let fm = FileManager.default
         let src = source.appendingPathComponent(relativePath).standardizedFileURL
-        guard src.path.hasPrefix(source.standardizedFileURL.path + "/"), fm.fileExists(atPath: src.path) else { return }
+        guard src.path.hasPrefix(source.standardizedFileURL.path + "/") else { return }
+        guard fm.fileExists(atPath: src.path) else {
+            if renamed { try? fm.removeItem(at: place(relativePath)) }
+            return
+        }
         let dst = place(relativePath)
         if (try? fm.destinationOfSymbolicLink(atPath: dst.path)) != nil { return }
         try? fm.removeItem(at: dst)
