@@ -76,7 +76,7 @@ final class EngineV3Session {
     private(set) var staleCount = 0
     /// A COMPILE is out and its DONE has not come back.
     private(set) var compiling = false {
-        didSet { if compiling != oldValue { compilingChanged?(compiling) } }
+        didSet { if compiling != oldValue { compilingChanged?(compiling); setHostPriority() } }
     }
     /// Told when `compiling` changes (ProjectWindows: the windows behind
     /// run in the background only while the front one compiles).
@@ -525,11 +525,22 @@ final class EngineV3Session {
 
     // MARK: lifecycle
 
-    /// This window is not the frontmost project window: its host runs at
-    /// background priority (`EngineV3HostProcess.background`; ProjectWindows.swift).
+    /// This window is behind one that compiles: its host may run at
+    /// background priority (`hostInBackground`; ProjectWindows.swift).
     var inBackground = false {
-        didSet { if inBackground != oldValue { host?.background = inBackground } }
+        didSet { if inBackground != oldValue { setHostPriority() } }
     }
+
+    /// The host runs at background priority: this window is behind, and
+    /// what the host still does (saves, preparation) nobody waits for. An
+    /// opening or an edit's compile always runs at normal priority, where
+    /// the host itself gives way with the pages out of view (`sched.rs`):
+    /// in the background state a busy Mac holds it off the CPU (at a load
+    /// average of 45, a 41-page deck opened in 36 to 50 s instead of 3).
+    var hostInBackground: Bool { inBackground && settledGeneration == hostGeneration && !compiling && !toolsRunning }
+    /// The host (`hostGeneration`) that finished a compile last.
+    @ObservationIgnored private var settledGeneration = 0
+    private func setHostPriority() { host?.background = hostInBackground }
 
     /// Restoring several windows: this one's host waits until the front
     /// window's first compile is done (`releaseStart`); its stored pages
@@ -736,7 +747,6 @@ final class EngineV3Session {
                 EngineV3Session.onMain { ref.value?.hostEvent(event, generation: generation) }
             }
             host = h
-            h.background = inBackground // a background window's new host starts in the background
             hostStarts += 1
         } catch {
             phase = .failed("could not start \(exe.lastPathComponent): \(error.localizedDescription)")
@@ -862,7 +872,9 @@ final class EngineV3Session {
     /// to its `settled`, or until a newer client compile starts (a cycle a
     /// newer compile superseded may never settle), or the host restarts.
     /// Observed: the status bar says the document is still compiling (ShellChrome).
-    private(set) var toolsCycleID: Int?
+    private(set) var toolsCycleID: Int? {
+        didSet { if toolsCycleID != oldValue { setHostPriority() } }
+    }
     /// The newest client compile (not a tools follow-up) whose STARTED came.
     @ObservationIgnored private var newestClientStartedID = 0
     /// Bibtex, biber or makeindex, and the compiles they cause, run (silent phases are normal).
@@ -2755,7 +2767,7 @@ final class EngineV3Session {
             if compileID >= lastSentID, compiling { compiling = false; compileRunningLong = false }
             if let t = typesettingID, compileID >= t { typesettingID = nil }
             for k in unanswered.keys where k <= compileID { unanswered[k] = nil }
-            if status != "cancelled" { lastDoneID = max(lastDoneID, compileID); contentStamp &+= 1; scheduleCaretMark() }
+            if status != "cancelled" { settledGeneration = hostGeneration; setHostPriority(); lastDoneID = max(lastDoneID, compileID); contentStamp &+= 1; scheduleCaretMark() }
             restartsWithoutDone = 0 // this host finishes compiles
             maybeSendExport()
         case .progress:

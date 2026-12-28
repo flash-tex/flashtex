@@ -10,8 +10,9 @@
 //! of its own (`FLASHTEX_UNICODE_INPROCESS=0`, no spares) on a copy of the
 //! directory, and must say `cold`. The fixtures (tests/fuzz-fixtures) are
 //! the Unicode test cases' (tools/displaylist/unicode-cases) grown to
-//! several pages, with TeX Live's fonts only (no system font), so that they
-//! run wherever TeX Live is. Needs TeX Live; skipped without.
+//! several pages, and one of 30 (`many-pages`: an edit leaves pages before
+//! and after it as they were), with TeX Live's fonts only (no system font),
+//! so that they run wherever TeX Live is. Needs TeX Live; skipped without.
 //!
 //! FLASHTEX_FUZZ_SEED, _SEEDS, _STEPS, _DOCS, _TRACE: as for the pdfTeX
 //! host (.github/workflows/edit-fuzz.yml, `host: unicode`).
@@ -103,6 +104,11 @@ fn random_edit_sequences_equal_scratch_compiles() {
     edit_fuzz::run(
         &UnicodeFuzz,
         &[manifest.join("tests/fuzz-fixtures")],
-        &["fontspec-texgyre", "fontspec-scripts", "unicode-math"],
+        &[
+            "fontspec-texgyre",
+            "fontspec-scripts",
+            "unicode-math",
+            "many-pages",
+        ],
     );
 }
