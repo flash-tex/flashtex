@@ -22,7 +22,7 @@ struct DiskConflictBanner: View {
     /// for this session, a member as an offered snapshot (#2786).
     static func reloadHelp(member: Bool) -> String {
         "Take the file on disk instead of your version. Your edits can still be brought back ("
-            + (member ? "File › Restore Unsaved Snapshot…" : "Edit › Restore Discarded Buffer") + ")"
+            + (member ? "File › Restore Unsaved Snapshot…" : "Edit › Restore Discarded Text") + ")"
     }
 
     var body: some View {

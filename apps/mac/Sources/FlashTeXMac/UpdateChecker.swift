@@ -201,7 +201,7 @@ final class UpdatePresenter {
             alert.informativeText = info
             alert.accessoryView = Self.notesView(release.notesMarkdown)
             alert.addButton(withTitle: "Download")
-            alert.addButton(withTitle: "Later")
+            alert.addButton(withTitle: "Not Now")
             alert.addButton(withTitle: "Skip This Version")
             if !manual, release.tagName == EditorPreferences.shared.skippedUpdateVersion { return }
         }
