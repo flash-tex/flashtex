@@ -460,6 +460,7 @@ final class ProjectDocuments {
     /// (`sha256`). `path` stays on disk and in the project, unopened.
     func continueMember(_ path: String, as newPath: String, text: String, sha256: String) {
         guard let i = model.documents.firstIndex(where: { $0.path == path }) else { return }
+        if let root = projectRoot { model.dirtySnapshots.removeRunning(for: root.appendingPathComponent(path)) } // its text is in `newPath` now
         model.documents[i].path = newPath
         if model.activePath == path { model.activePath = newPath }
         retarget(path, to: newPath)

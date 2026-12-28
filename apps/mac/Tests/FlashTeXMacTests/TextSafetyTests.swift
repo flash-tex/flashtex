@@ -1,0 +1,118 @@
+import XCTest
+@testable import FlashTeXMac
+
+/// What was typed is never the only copy that goes: text kept after a crash or
+/// a failed save, and typing that no save writes.
+/// Real files in a temp folder; a relaunch is a new model on the same store.
+@MainActor
+final class TextSafetyTests: XCTestCase {
+    private var root = URL(fileURLWithPath: "/")
+    /// What the app keeps for itself: snapshots and versions.
+    private var kept: URL { root.deletingLastPathComponent().appendingPathComponent(root.lastPathComponent + "-kept") }
+    private var main: URL { root.appendingPathComponent("main.tex") }
+    private var one: URL { root.appendingPathComponent("ch/one.tex") }
+    private let source = "\\begin{document}\\input{ch/one}\\end{document}\n"
+    private let autosave = EditorPreferences.shared.autosave
+
+    override func setUp() async throws {
+        OwnerStateGuard.install()
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("text-safety-\(UUID().uuidString)").resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("ch"), withIntermediateDirectories: true)
+        try source.write(to: main, atomically: true, encoding: .utf8)
+        try "One.\n".write(to: one, atomically: true, encoding: .utf8)
+        VersionHistoryRecorder.shared.directoryOverride = kept.appendingPathComponent("versions")
+        EditorPreferences.shared.autosave = true
+    }
+
+    override func tearDown() async throws {
+        chmod(root.path, 0o755)
+        VersionHistoryRecorder.shared.directoryOverride = nil
+        EditorPreferences.shared.autosave = autosave
+        try? FileManager.default.removeItem(at: root)
+        try? FileManager.default.removeItem(at: kept)
+    }
+
+    private func disk(_ url: URL) throws -> String { try String(contentsOf: url, encoding: .utf8) }
+
+    /// The app, started (again) on the project.
+    private func launch(chapter: Bool = false, policy: DocumentFilesState.HelperPolicy = .disabled(reason: "test: direct")) async throws -> ShellModel {
+        let model = ShellModel()
+        model.files.policy = policy
+        model.dirtySnapshots.directory = kept.appendingPathComponent("snapshots")
+        XCTAssertEqual(model.openTex(at: main), .opened)
+        if chapter {
+            _ = await model.project.openDocument("ch/one.tex")
+            model.project.switchDocument(to: "ch/one.tex")
+        }
+        return model
+    }
+
+    /// The app goes away, without quitting. (Its store has written what it was given.)
+    private func crash(_ model: ShellModel) { _ = model.dirtySnapshots.all() }
+
+    private func offered(_ model: ShellModel) -> [String] { model.files.offeredSnapshots.map(\.text) }
+
+    /// The disk was full, the app went away; after the next launch one typed
+    /// letter was saved, and that save removed the kept text and its offer.
+    func testTextAFailedSaveKeptStaysOnOfferAfterTheNextLaunchSaves() async throws {
+        let mine = source + "% an hour of work\n"
+        let before = try await launch()
+        chmod(root.path, 0o555)
+        before.updateActiveText(mine)
+        XCTAssertFalse(before.saveTex())
+        crash(before)
+        chmod(root.path, 0o755)
+
+        let after = try await launch()
+        XCTAssertEqual(offered(after), [mine])
+        after.updateActiveText(source + "x")
+        after.flushPendingAutosave()
+        XCTAssertEqual(try disk(main), source + "x")
+        XCTAssertEqual(offered(after), [mine], "still on offer")
+        let next = try await launch()
+        XCTAssertEqual(offered(next), [mine], "and at the launch after that")
+        next.restoreDirtySnapshot(try XCTUnwrap(next.files.offeredSnapshots.first))
+        XCTAssertEqual(next.activeText, mine)
+        crash(next) // restored, and not saved yet
+        let again = try await launch()
+        XCTAssertEqual(offered(again), [mine])
+    }
+
+    /// Text on offer from before, and then the same file is kept once more:
+    /// the first text is a version (File › Version History…), not gone.
+    func testKeptTextIsAVersionWhenOtherTextIsKeptOverIt() async throws {
+        let first = try await launch()
+        first.preserveDirtyText(source + "% first\n", at: main, reason: "quit without saving")
+        let second = try await launch()
+        XCTAssertEqual(offered(second), [source + "% first\n"])
+        second.updateActiveText(source + "% second\n")
+        second.preserveDirtyBuffers(reason: "quit without saving")
+        let history = VersionHistoryRecorder.shared.history(for: main)
+        let versions = await VersionHistoryRecorder.shared.after { history.versions().filter(\.pinned).compactMap { history.text($0) } }
+        XCTAssertEqual(versions, [source + "% first\n"])
+    }
+
+    /// With autosave off, and while a file waits for the answer to a change on
+    /// disk, no save runs: what was typed was in memory alone.
+    func testTypingThatNoSaveWritesSurvivesACrash() async throws {
+        EditorPreferences.shared.autosave = false
+        let off = try await launch(chapter: true)
+        off.updateActiveText("One, mine.\n")
+        off.flushPendingAutosave(inBackground: true)
+        crash(off)
+        let afterOff = try await launch(chapter: true)
+        XCTAssertEqual(offered(afterOff), ["One, mine.\n"])
+        XCTAssertEqual(try disk(one), "One.\n", "autosave is off: the file is not written")
+
+        EditorPreferences.shared.autosave = true
+        try "Theirs.\n".write(to: one, atomically: true, encoding: .utf8)
+        afterOff.updateActiveText("One, two.\n")
+        guard case .conflict = afterOff.project.saveDocumentNow("ch/one.tex") else { return XCTFail(afterOff.project.status) }
+        afterOff.updateActiveText("One, two, three.\n")
+        afterOff.flushPendingAutosave(inBackground: true)
+        crash(afterOff)
+        let afterConflict = try await launch(chapter: true)
+        XCTAssertEqual(offered(afterConflict), ["One, two, three.\n"])
+        XCTAssertEqual(try disk(one), "Theirs.\n")
+    }
+}
