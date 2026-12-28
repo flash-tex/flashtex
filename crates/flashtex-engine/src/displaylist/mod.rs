@@ -1473,32 +1473,44 @@ thread_local! {
     static FORMS_AT: RefCell<Vec<(u64, Arc<Vec<KeptForm>>)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The checkpoints [`FORMS_AT`] keeps (S₀, the `.aux` point, and a few
-/// earlier ones a restart in the preamble replaced).
+/// Beyond this many, [`FORMS_AT`] drops the checkpoints that are gone. Not
+/// the oldest: every pass that reads a new `.aux` takes the `.aux` point
+/// again, and the S₀ a later save stores can be older than any number of
+/// them.
 const FORMS_KEPT: usize = 8;
 
-fn keep_at(id: u64, forms: Arc<Vec<KeptForm>>) {
+/// Keep `forms` for checkpoint `id`. `live`: the checkpoints there are.
+fn keep_at(id: u64, forms: Vec<KeptForm>, live: impl FnOnce() -> HashSet<u64>) {
     FORMS_AT.with(|a| {
         let mut a = a.borrow_mut();
         a.retain(|(i, _)| *i != id);
         if a.len() >= FORMS_KEPT {
-            a.remove(0);
+            let live = live();
+            a.retain(|(i, _)| live.contains(i));
         }
+        // (the same forms, as a rule: those the preamble wrote)
+        let forms = match a.last() {
+            Some((_, f)) if **f == forms => f.clone(),
+            _ => Arc::new(forms),
+        };
         a.push((id, forms));
     });
 }
 
 /// The forms written by checkpoint `id` (S₀ or the `.aux` point), as
-/// [`Globals::dl_keep_forms_at`] kept them; none when it did not.
-pub fn kept_forms_at(id: u64) -> Vec<KeptForm> {
-    FORMS_AT
-        .with(|a| {
-            a.borrow()
-                .iter()
-                .find(|(i, _)| *i == id)
-                .map(|(_, f)| f.as_ref().clone())
-        })
-        .unwrap_or_default()
+/// [`Globals::dl_keep_forms_at`] kept them; `None` when it did not (which
+/// is not "it wrote none": an S₀ stored so would open to pages that draw
+/// forms nobody sends).
+pub fn kept_forms_at(id: u64) -> Option<Vec<KeptForm>> {
+    if !enabled() {
+        return Some(vec![]);
+    }
+    FORMS_AT.with(|a| {
+        a.borrow()
+            .iter()
+            .find(|(i, _)| *i == id)
+            .map(|(_, f)| f.as_ref().clone())
+    })
 }
 
 /// A persisted S₀ was opened as checkpoint `id`, with the forms its
@@ -1514,7 +1526,7 @@ pub fn keep_forms(id: u64, forms: Vec<KeptForm>) {
         st.kept_pending = forms.clone();
         st.kept_forms = forms.iter().map(|f| (f.index, f.clone())).collect();
     });
-    keep_at(id, Arc::new(forms));
+    keep_at(id, forms, || HashSet::from([id]));
 }
 
 /// The display list's side table as a persisted S₀ carries it (v16), as
@@ -1591,14 +1603,19 @@ pub fn emitted_forms() -> Vec<KeptForm> {
                 .filter(|k| !st.memo.contains_key(&(true, **k))),
         );
         n.sort_unstable();
-        n.into_iter()
-            .filter_map(|n| st.kept_form(n).or_else(|| st.kept_forms.get(&n).cloned()))
-            .collect()
+        n.into_iter().filter_map(|n| st.known_form(n)).collect()
     })
     .unwrap_or_default()
 }
 
 impl State {
+    /// Form `/Fm<n>` as the display list last emitted it, else as an opened
+    /// S₀ or S₁ brought it.
+    fn known_form(&self, n: u32) -> Option<KeptForm> {
+        self.kept_form(n)
+            .or_else(|| self.kept_forms.get(&n).cloned())
+    }
+
     /// Form `/Fm<n>` as the display list last emitted it.
     fn kept_form(&self, n: u32) -> Option<KeptForm> {
         let m = self.memo.get(&(true, n))?;
@@ -1634,7 +1651,12 @@ impl Globals {
         if !enabled() {
             return;
         }
-        keep_at(id, Arc::new(self.dl_written_forms()));
+        let forms = self.dl_written_forms();
+        keep_at(id, forms, || {
+            let mut live: HashSet<u64> = self.arena.checkpoint_ids().iter().copied().collect();
+            live.extend(self.pending_ids());
+            live
+        });
     }
 
     /// The forms pdfTeX has written by now (`is_obj_written`), by `/Fm`
@@ -1659,10 +1681,11 @@ impl Globals {
     }
 
     /// The forms pdfTeX has written by now, each as the display list last
-    /// emitted it ([`KeptForm`]; one it has not emitted is left out).
+    /// emitted it ([`KeptForm`]), or as the opened S₀ or S₁ brought it to a
+    /// process that never builds it.
     fn dl_written_forms(&self) -> Vec<KeptForm> {
         let written = self.dl_written_form_ids();
-        with(|st| written.iter().filter_map(|&n| st.kept_form(n)).collect()).unwrap_or_default()
+        with(|st| written.iter().filter_map(|&n| st.known_form(n)).collect()).unwrap_or_default()
     }
 
     /// S₁ was loaded (`host::s1`) with `forms`, those its writer's display

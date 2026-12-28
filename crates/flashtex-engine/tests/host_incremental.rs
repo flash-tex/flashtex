@@ -4097,11 +4097,27 @@ fn a_page_shipped_after_a_superseded_preamble_gets_its_forms() {
 /// §5), with the fonts its glyphs use, equal to a from-scratch compile's.
 #[test]
 fn a_reopen_from_a_persisted_s0_sends_the_preambles_forms() {
+    reopened_preamble_forms(0);
+}
+
+/// The same after edits that each change the `.aux`, and so take the `.aux`
+/// point again: the S₀ stored after them still has the forms. The host kept
+/// the forms of its last eight such points only, and stored an S₀ older
+/// than those without any: four letters typed in a section's title of a
+/// beamer talk, and after a reopen its slides had lost their background.
+#[test]
+fn a_reopen_after_edits_of_the_aux_sends_the_preambles_forms() {
+    reopened_preamble_forms(10);
+}
+
+/// A document whose preamble writes two forms is opened, its section's title
+/// edited `edits` times, and opened by a second host from the stored S₀.
+fn reopened_preamble_forms(edits: usize) {
     if find_texlive_bin().is_none() {
         common::no_texlive();
         return;
     }
-    let base = common::fresh_dir("flashtex-host-s0forms");
+    let base = common::fresh_dir(&format!("flashtex-host-s0forms{edits}"));
     let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
     std::fs::create_dir_all(&proj).unwrap();
     std::fs::create_dir_all(&out).unwrap();
@@ -4115,7 +4131,7 @@ fn a_reopen_from_a_persisted_s0_sends_the_preambles_forms() {
          \\setbox0=\\hbox{\\normalfont\\bfseries Logo}\n\
          \\immediate\\pdfxform0\n\
          \\edef\\logo{\\noexpand\\pdfrefxform\\the\\pdflastxform\\relax}\n\
-         \\begin{document}\n",
+         \\begin{document}\n\\tableofcontents\n\\section{Title}\n",
     );
     for i in 0..3 {
         doc.push_str(&format!(
@@ -4142,6 +4158,20 @@ fn a_reopen_from_a_persisted_s0_sends_the_preambles_forms() {
             if d.str_field("mode") == Some("unchanged") {
                 break;
             }
+        }
+        for n in 1..=edits {
+            if n == edits {
+                // (the S₀ to open is the one stored after the last edit: the
+                // idle host has stored the one before by now)
+                std::thread::sleep(Duration::from_secs(2));
+                let _ = std::fs::remove_dir_all(&cache);
+                std::fs::create_dir_all(&cache).unwrap();
+            }
+            let title = format!("Title{}", "x".repeat(n));
+            std::fs::write(proj.join("main.tex"), doc.replace("Title", &title)).unwrap();
+            let r = req(10 + n as i64, &proj, &out, "main.tex");
+            let d = compile_forms(&mut c, &mut cold, &r);
+            assert_eq!(d.str_field("status"), Some("ok"), "{d}");
         }
         // (the writer thread writes S₀ after DONE; a host that ends does
         // not wait for it)
