@@ -301,7 +301,6 @@ struct Writer<'a> {
     /// By `.enc` file: the `/Encoding` entry and ToUnicode object its Type 1
     /// fonts share ([`Writer::shared_encoding`]).
     encodings: BTreeMap<Vec<u8>, (String, Option<u32>)>,
-    page_group: Vec<bool>,
     /// For a native font with CID-keyed CFF outlines: each glyph id's CID
     /// (the font's charset), which the content stream writes as the code.
     cids: BTreeMap<u16, BTreeMap<u16, u16>>,
@@ -402,8 +401,6 @@ pub struct Reads {
 /// What a page's content takes from an image ([`Writer::image_facts`]).
 #[derive(Clone, PartialEq)]
 struct ImageFacts {
-    /// A PNG with alpha: the page needs a transparency group.
-    alpha: bool,
     /// Its XObject name.
     name: String,
     /// A rotated PDF page's box corner, which its form's /Matrix moves.
@@ -508,7 +505,6 @@ struct Res {
     images: BTreeSet<u32>,
     forms: BTreeSet<u32>,
     gs: BTreeMap<String, String>,
-    group: bool,
 }
 
 impl<'a> Writer<'a> {
@@ -531,7 +527,6 @@ impl<'a> Writer<'a> {
             names_obj: None,
             used: BTreeMap::new(),
             encodings: BTreeMap::new(),
-            page_group: Vec::new(),
             cids: BTreeMap::new(),
             cid_fonts: BTreeMap::new(),
             type1c: BTreeMap::new(),
@@ -1140,11 +1135,6 @@ impl<'a> Writer<'a> {
             }
             d.push(b']');
         }
-        if res.group && b.sup.page_dict.get(b"Group").is_none() {
-            d.extend_from_slice(
-                b" /Group <</Type /Group /S /Transparency /CS /DeviceRGB /I true>>",
-            );
-        }
         let mut extra = b.sup.page_dict.clone();
         for k in [
             &b"Type"[..],
@@ -1163,7 +1153,6 @@ impl<'a> Writer<'a> {
         }
         d.extend_from_slice(b">>");
         self.object(num, &d);
-        self.page_group.push(res.group);
         Ok(())
     }
 
@@ -1383,12 +1372,10 @@ impl<'a> Writer<'a> {
     fn image_facts(&self, id: u32) -> ImageFacts {
         let doc = self.doc;
         let img = doc.images.get(id);
-        let alpha = img.is_some_and(|i| i.kind == Kind::Png) && png_has_alpha(doc, id);
         let origin = img
             .filter(|i| i.kind == Kind::Pdf && i.rotate != 0)
             .map(|i| (i.bbox[0], i.bbox[1]));
         ImageFacts {
-            alpha,
             name: self.image_name(id),
             origin,
         }
@@ -1637,7 +1624,7 @@ impl<'a> Writer<'a> {
                     // (an image or form the special put: its resource)
                     Item::Image { id, .. } => {
                         res.images.insert(*id);
-                        res.group |= reads.image(self, *id).alpha;
+                        reads.image(self, *id);
                     }
                     Item::Form { id, .. } => {
                         res.forms.insert(*id);
@@ -2157,9 +2144,7 @@ impl<'a> Writer<'a> {
                 }
                 Item::Image { id, matrix: mk } => {
                     res.images.insert(*id);
-                    // (a PNG with alpha needs the page's transparency group)
                     let facts = reads.image(self, *id).clone();
-                    res.group |= facts.alpha;
                     let name = facts.name;
                     // (an image mask paints with the fill colour)
                     if !dpx_page {
@@ -6319,20 +6304,6 @@ fn bmp_image(d: &[u8]) -> Result<(String, Vec<u8>), String> {
     Ok((dict, samples))
 }
 
-/// PNG image `id`'s colour type (its `IHDR`'s, byte 25 of the file) has
-/// alpha. (Read again at each PDF: [`Reads::hold`] asks it of each image
-/// a page draws.)
-fn png_has_alpha(doc: &Doc, id: u32) -> bool {
-    use std::io::Read as _;
-    let Some(img) = doc.images.get(id) else {
-        return false;
-    };
-    let mut head = [0u8; 26];
-    std::fs::File::open(&img.path)
-        .and_then(|mut f| f.read_exact(&mut head))
-        .is_ok_and(|()| head[25] == 4 || head[25] == 6)
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::doc::{Built, Doc, Supplement};
@@ -7847,9 +7818,8 @@ mod tests {
         let mut body = Vec::new();
         for i in 0..N {
             body.extend(special(&format!("pdf:obj @x{i} [{i}]")));
+            body.extend(special(&format!("pdf:put @catalog << /K{i} @x{i} >>")));
         }
-        let all: String = (0..N).map(|i| format!("@x{i} ")).collect();
-        body.extend(special(&format!("pdf:put @catalog << /Many [{all}] >>")));
         let pdf_of_version = |version, compress| {
             let mut doc = Doc::new();
             let built = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
@@ -7875,14 +7845,42 @@ mod tests {
             let pdf = PdfFile::parse(&bytes).unwrap();
             assert_eq!(pdf.pages().unwrap().len(), 1);
             let root = pdf.resolve(&pdf.trailer["Root"]).as_dict().unwrap();
-            let many = pdf.resolve(&root["Many"]).as_array().unwrap();
-            let got: Vec<&str> = many
-                .iter()
-                .map(|o| pdf.resolve(o).as_array().unwrap()[0].as_number().unwrap())
-                .collect();
-            assert_eq!(got, (0..N).map(|i| i.to_string()).collect::<Vec<_>>());
+            for i in 0..N {
+                let x = pdf.resolve(&root[&format!("K{i}")]).as_array().unwrap();
+                assert_eq!(x[0].as_number(), Some(&*i.to_string()));
+            }
             assert!(matches!(pdf.resolve(&pdf.trailer["Info"]), Obj::Dict(_)));
         }
+    }
+
+    /// A page that draws a PNG with alpha gets no transparency group:
+    /// xdvipdfmx writes none (TeX Live 2026). The one written here, pdfTeX's,
+    /// made a viewer mix the whole page's colours in RGB.
+    #[test]
+    fn a_page_with_an_alpha_png_has_no_group_of_its_own() {
+        use super::super::page::tests::{page_bytes, special, NoTfm};
+        use super::super::page::Builder;
+        let dir = std::env::temp_dir().join(format!("ftx-group-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.png");
+        std::fs::write(&file, png((1, 1, 8, 6), &[])).unwrap();
+        let mut doc = Doc::new();
+        let body = special(&format!(
+            "pdf:image width 10pt height 10pt ({})",
+            file.display()
+        ));
+        let built = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
+        doc.pages.push(std::sync::Arc::new(built));
+        let opts = Options {
+            producer: "test".into(),
+            date: None,
+            compress: false,
+        };
+        let bytes = write(&doc, &opts).unwrap().0;
+        let _ = std::fs::remove_dir_all(&dir);
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("/Im1 Do"), "{text}");
+        assert!(!text.contains("/Transparency"), "{text}");
     }
 
     /// Pages of one included PDF share its objects, as xdvipdfmx's do: a
@@ -7935,7 +7933,7 @@ mod tests {
         assert_eq!(text.matches("<646565706572>").count(), 1, "{text}");
         // both pages name the one object
         let refs: Vec<&str> = text
-            .split("/X ")
+            .split("<< /X ")
             .skip(1)
             .map(|t| &t[..t.find('R').unwrap()])
             .collect();
