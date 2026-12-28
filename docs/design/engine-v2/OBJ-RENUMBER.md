@@ -132,15 +132,16 @@ If nothing else differs, the test passes, provided all of these hold:
    - never looks up or inserts a key in K (the `avl` journal, §4).
 
    `dest_names` needs no journal: pdfTeX only appends to it (`append_dest_name`) and reads it
-   at the end of the job (`sort_dest_names`, the Names tree), and the end always re-runs. The
-   first touch is a barrier, like a moved line number: the old run's pages are kept up to the
+   at the end of the job (`sort_dest_names`, the Names tree), and that part of the end always
+   re-runs: it comes after the last checkpoint the run may go on from (CONVERGENCE-RULES.md §3).
+   The first touch is a barrier, like a moved line number: the old run's pages are kept up to the
    last page checkpoint before it, and the run goes on live from there (`Obs::rerun_point`).
 
 **The jump.** It puts the new run's words for R and D (names translated by item 4) into every
-kept state of the old run from *k* on (`Arena::set_from`, as READ-TRACK puts a dormant line's
-words in). It puts the new run's `avl` entries for K into every kept record
-(`patch_records_after`). The old run's checkpoints after the barrier are not kept, as with
-every barrier.
+state of the old run from *k* to the last page checkpoint before the barrier, or to the end
+without one (`Arena::set_upto`). It puts the new run's `avl` entries for K into the same records
+(`patch_records_upto`). The old run's checkpoints after the barrier keep their own words: the run
+tests convergence against them again (RECONVERGE.md).
 
 Two details of the jump, both found by the Mac sweep (§6):
 - **Position overrides.** A checkpoint that outlived an earlier convergence carries that
@@ -187,16 +188,17 @@ path to the TeX side is covered:
     repeats), as `crate::lineshift` does with its line journal (`Rec::here`).
   - Engine-side reads that are not the engine running (the convergence test, `Reloc`, `iso`)
     go through `raw()`/`raw_mut()`, so they note nothing.
-  - A BOX-MEMO call that touched an old row is not replayed (`lineshift::journal_mark` counts
-    the row notes), so a replay never skips a note.
+  - A BOX-MEMO call records the notes it made, and its replay makes them again
+    (`lineshift::renote`), so a replay never skips a note. A call whose notes a checkpoint took
+    while it ran is not recorded.
   - BOX-MEMO's replay reads (`bm_obj_is`, `bm_obj_dims`) go through `Index` and are noted: a
     replay is the engine running.
-- **`avl` keys.** `avl_find_obj` and `avl_put_obj` note a 64-bit hash of (type, key). A
-  collision can only add a barrier. The hashes go into the same record.
+- **`avl` keys.** `avl_find_obj` and `avl_put_obj` note a 62-bit hash of (type, key). The two top
+  bits say what kind of note it is (§10). A collision can only add a barrier. The hashes go into
+  the same record.
 - **Cost (belief).** A page touches few old rows: the previous page's row, the current pages
   node, re-used forms. The records grow by tens of words per page. Persisted S₁ records carry
-  the journals. A record without them (an older S₁) counts as "touched everything", so the
-  rule does not apply.
+  the journals, and an S₁ file of another version is not read.
 
 ## 5. Effect on #2834
 
@@ -213,9 +215,9 @@ test gets this far):
 - With the rename step (§3 item 4 extended, the follow-up on #2851) the objects pass too. The
   test at page 403, and every later one, now fails on an e-TeX register (a sparse-array
   `\count`) that holds a value 4 higher in the new run (3883 vs 3887 at page 403, 10057 vs
-  10061 at page 1075). That is a real difference the TeX side holds, not an object number;
-  #2834 does not converge until it is explained. It is outside this rule. §8 explains it:
-  pgf's picture counter, which no sound rule built so far can set aside.
+  10061 at page 1075). That is a real difference the TeX side holds, not an object number, and
+  it is outside this rule. §8 explains it: pgf's picture counter, which
+  [REG-SHIFT.md](REG-SHIFT.md) has set aside since 2026-12-25.
 
 The belief below was written before the build.
 
@@ -375,7 +377,7 @@ What it would take:
   register would have to note it or refuse.
 - **A persisted record field** for the journal (S₁ records), and the shift in `Reloc`.
 
-Why it is not built:
+Why it was not built then:
 
 - **Its payoff stops at every later named node.** Every tikz-cd diagram expands
   `\pgfpictureid` into a global macro, so each one is a barrier, and the run hops from one to
@@ -388,8 +390,9 @@ Why it is not built:
 
 So for #2834 the difference is real: the edit changes how many pictures the frames draw, and
 the counter of pictures is read, at every later picture, into names that a document can make
-visible. The dispatcher decides whether the narrow rule earns its cost; this note records what
-it must check.
+visible. REG-SHIFT.md is the rule as built. It also follows the digits into copies and through
+`\ifx`, which answers the first point: its threshold separates the ids made before the shift
+from those made after it, and an `\ifx` whose answer could change is a barrier.
 
 ## 9. The line-shift barrier of #2834 (not built)
 
@@ -417,8 +420,9 @@ that restores one of them, for an edit before the free that reads the macro, wou
 old line. So the rule needs those checkpoints dropped, or marked never to be restored (a new
 field in the record, persisted with S₁), and `rerun_point`, `old_end_dirty` and the
 retention code taught the difference. That is more than this lane could test properly after
-§8, and for #2834 it gains little alone: it would keep the pages up to the barrier, but §8
-still sends the run on to the end of the book.
+§8, and for #2834 it gained little alone: it would have kept the pages up to the barrier, but §8
+then still sent the run on to the end of the book. The run now tests convergence again after a
+barrier (RECONVERGE.md); the dirty checkpoints before it are still no place to go on from.
 
 ### 9.1 The line-shift family on ordinary documents (2026-12-23)
 
@@ -649,7 +653,7 @@ the test translates the names again for the states from that boundary on
 first checkpoint's record) and its own `obj_info` words (read from the old run's state there,
 `Globals::pending_old_chunks`). A name the stretch lacks fails, and the boundary is then a touch
 as before. The jump puts the words for the first stretch in from the convergence point on, then
-each later stretch's from its first checkpoint on (`Arena::set_from`, later calls overriding
+each later stretch's from its first checkpoint on (`Arena::set_upto`, later calls overriding
 later states).
 
 **Soundness.** Within a stretch the pool only grows, so a string number names the same text in
