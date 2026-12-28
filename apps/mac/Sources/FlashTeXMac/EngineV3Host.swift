@@ -514,10 +514,10 @@ final class EngineV3HostProcess: @unchecked Sendable {
 
     /// The host runs in Darwin's background state (`PRIO_DARWIN_BG`: the
     /// lowest CPU priority, efficiency cores, throttled disk I/O): its
-    /// window is not the frontmost project window (ProjectWindows.swift),
-    /// so the window in front finishes its compile first. Reversible: false
-    /// puts it back to normal. A new host (a restart) starts normal: the
-    /// session sets it again (`EngineV3Session.inBackground`).
+    /// window is behind one that compiles (ProjectWindows.swift), and it
+    /// has no compile of its own to finish. Reversible: false puts it back
+    /// to normal. A new host starts normal: the session sets it once its
+    /// first compile is done (`EngineV3Session.hostInBackground`).
     var background = false {
         didSet { if background != oldValue { applyBackground() } }
     }
