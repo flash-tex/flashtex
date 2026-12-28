@@ -1400,6 +1400,7 @@ impl Engine {
     /// what to do about the reads before it ([`Engine::nearer`]; `typing`: a
     /// key's first pass, by a client that keeps its pages, which would be sent
     /// a comparison's twice); and what changed, where it goes on in the body.
+    #[allow(clippy::too_many_arguments)]
     fn start_for(
         &mut self,
         key: &PointKey,
