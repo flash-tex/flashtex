@@ -156,8 +156,6 @@ pub(crate) struct Conn {
     /// Where the last COMPILE read edits, for the preparation it may wait
     /// for (`Session::attend_for`): none if it edits more than one place.
     pub typed: Mutex<Option<crate::incr::Place>>,
-    /// The last `ATTEND`'s place.
-    attended: Mutex<Option<crate::incr::Place>>,
     /// Compile ids the client cancelled.
     pub cancelled: Mutex<HashSet<i64>>,
     /// The client's protocol minor version (from its HELLO).
@@ -1014,7 +1012,6 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>, once: bool) {
         attends: AtomicU64::new(0),
         gone: AtomicBool::new(false),
         typed: Mutex::new(None),
-        attended: Mutex::new(None),
         cancelled: Mutex::new(HashSet::new()),
         minor,
         diag,
@@ -1074,10 +1071,7 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>, once: bool) {
                     // A compile already queued or running for this
                     // connection is superseded: `queued` tells it so.
                     crate::sched::key_waits();
-                    let attended = conn.attended.lock().unwrap_or_else(|p| p.into_inner());
-                    *conn.typed.lock().unwrap_or_else(|p| p.into_inner()) =
-                        edited_place(&req).or_else(|| buffer_place(&req, attended.as_ref()));
-                    drop(attended);
+                    *conn.typed.lock().unwrap_or_else(|p| p.into_inner()) = edited_place(&req);
                     conn.queued.fetch_add(1, Ordering::SeqCst);
                     // (a running compile looks at once: `checkpoint::PREEMPT_HINT`)
                     crate::checkpoint::hint_preempt();
@@ -1129,7 +1123,6 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>, once: bool) {
             kind::ATTEND => {
                 // (a malformed one asks for nothing: it has no reply)
                 if let Some(place) = j.as_ref().and_then(attended_place) {
-                    *conn.attended.lock().unwrap_or_else(|p| p.into_inner()) = Some(place.clone());
                     let n = conn.attends.fetch_add(1, Ordering::SeqCst) + 1;
                     // (it stops the preparation for the place before it)
                     crate::checkpoint::hint_preempt();
@@ -1178,21 +1171,6 @@ fn edited_place(req: &Json) -> Option<crate::incr::Place> {
         (None, Some([e])) => attended_place(e),
         _ => None,
     }
-}
-
-/// Where a `COMPILE` with one whole buffer changes the text: at the caret,
-/// when the last `ATTEND` put it in that file. The first key in a file the
-/// client had not sent comes so, and names no place itself.
-fn buffer_place(req: &Json, attended: Option<&crate::incr::Place>) -> Option<crate::incr::Place> {
-    let some = |k| req.get(k).and_then(Json::as_array).unwrap_or(&[]);
-    let ([b], [], Some(crate::incr::Place::Caret { path, .. })) =
-        (some("buffers"), some("edits"), attended)
-    else {
-        return None;
-    };
-    crate::lineshift::same_path(path, b.str_field("path")?)
-        .then(|| attended.cloned())
-        .flatten()
 }
 
 /// A `COMPILE`'s job: what pdflatex's command line is made of (§6.3).
@@ -1253,11 +1231,7 @@ impl Job {
         let jobname = req
             .str_field("jobname")
             .map(str::to_string)
-            .unwrap_or_else(|| {
-                mp.file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "texput".into())
-            });
+            .unwrap_or_else(|| flashtex_display_list::job::job_name(&root, &main));
         if let Some(p) = req.str_field("external_tools") {
             if super::external::Policy::parse(p).is_none() {
                 return Err(format!("external_tools {p}: off or auto"));

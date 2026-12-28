@@ -1,6 +1,7 @@
-//! `macro_call` copies a braced argument a run of tokens at a time
-//! (`changes/throughput.ch` [12], `src/argcopy.rs`). The arguments, the
-//! errors in them, the box contents and the words of memory used at the end
+//! Macro arguments, the bodies of definitions, `\csname` names and the text a
+//! false conditional skips are read a run of tokens at a time
+//! (`changes/throughput.ch` [4], [12] to [14], `src/argcopy.rs`). What they
+//! give, the errors in them, the box contents and the words of memory used at the end
 //! are compared with TeX Live's pdfTeX, the live oracle; skips where there is
 //! no TeX Live.
 #![cfg(feature = "kpathsea")]
@@ -32,11 +33,30 @@ const DOC: &str = r"\catcode`\{=1 \catcode`\}=2 \catcode`\#=6 \catcode`\&=4 \cat
 \def\loop{\advance\count1 by 1 \grow{k{\relax l}\empty}\expandafter\two\expandafter{\s}{\s}%
   \setbox2\hbox{\expandafter\id\expandafter{\s\s}}\ifnum\count1<60 \expandafter\loop\fi}
 \loop \showthe\count1 \hold{\s}\expandafter\hold\expandafter{\s}
+% text skipped in a token list: nested conditionals, \or, braces, \undefined
+\def\k#1#2{\iffalse a{b\ifnum1=2 \else x\ifcase0 \or y\fi\undefined\fi c}\else(#1)\fi
+  \iftrue(#2)\else d{\ifx\par\undefined\else e\fi}#1\fi \ifcase2 a\ifodd1 \or\else\fi\or{b}\or[c]\or d\else e\fi}
+\toks0{\k{1}{2}}\edef\x{\the\toks0 }\show\x \edef\x{\k{\ifodd1 3\fi}{4}}\show\x
+% a macro made outer after it was stored in skipped text and in a body
+\def\v{V}\def\j{\iffalse a\v b\fi}\def\i{\def\z##1{r}\def\z{s##1}\def\z{t\v u}}\j\i
+\outer\def\v{V}\j
+\i
+\setbox1\vbox{\halign{(#)&[#]\cr\iffalse a&b\cr{c&d}\fi e&\k fg\cr}}\showbox1
+\def\n{\iffalse{\else}\fi}\def\m{\setbox1\hbox{\iffalse}\fi x}}\m\showbox1
+% bodies: parameters, braces, tab marks, expansion that stops and goes on
+\def\y{\def\z##1##2{a{##1\relax}b####c&{{##2}}\par}\show\z}\y \edef\z{\y}
+\def\y{\edef\z##1{u\relax{v\empty\id{w}}##1\noexpand\id\the\toks2 &\string\id}\show\z}\y
+\def\y{\message{m{n\empty}\id{o}}\uppercase{\def\z{p{q}\relax}}\show\z}\y
+% names: from characters, macros, with a brace or a \relax in them
+\def\c#1{\expandafter\show\csname#1\endcsname}
+\c{}\c{a}\c{id}\c{i\empty d}\c{long\id{er} name \number\count1~}\c{a&b}\c{x{y}z}\c{x\relax y}
+\def\c#1{\ifcsname#1\endcsname\message{yes}\else\message{no}\fi}
+\c{}\c{id}\c{i\empty d}\c{never seen}\c{a&b}\c{x\relax y}
 \end
 ";
 
 #[test]
-fn arguments_copied_in_runs_are_pdftexs() {
+fn tokens_read_in_runs_are_pdftexs() {
     let Some(texbin) = find_texlive_bin() else {
         common::no_texlive();
         return;
@@ -71,6 +91,10 @@ fn arguments_copied_in_runs_are_pdftexs() {
         "Forbidden control sequence found while scanning use of \\id",
         "words of memory out of",
         "\\s ->k{\\relax l}k{\\relax l}",
+        "Forbidden control sequence found while scanning definition of \\z",
+        "Incomplete \\iffalse; all text was ignored",
+        "Missing \\endcsname inserted",
+        "\\longer name 60tilde=\\relax",
     ] {
         assert!(tex.1.contains(want), "pdftex's log lacks {want:?}");
     }
