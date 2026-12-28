@@ -138,6 +138,8 @@ impl<M: Metrics> Builder<'_, M> {
         match op {
             b"q" => self.cur().save(),
             b"Q" => {
+                // PDF readers forget a clip no path operator has ended yet
+                self.cur().pending_clip = None;
                 self.cur().literal_restore();
             }
             b"cm" => {
@@ -984,6 +986,21 @@ mod tests {
         assert_eq!(layer.dl.unsupported, ["optional content (BDC /OC)"]);
         let tagged = build("pdf:literal direct /P <</MCID 0>> BDC 0 0 9 9 re f EMC");
         assert!(tagged.dl.unsupported.is_empty());
+    }
+
+    /// A `W` and a `Q` with no path operator between them clip nothing, as in
+    /// Poppler and Preview (MetaPost clips an empty picture so). The rest of
+    /// the page was clipped.
+    #[test]
+    fn an_unfinished_clip_ends_with_its_state() {
+        let clips = |ops: &str| {
+            let page = page_bytes(&special(ops));
+            let page = Builder::page(&mut Doc::new(), &NoTfm, 1000, 1, &page).unwrap();
+            let is_clip = |i: &&Item| matches!(i, Item::Clip(_));
+            page.dl.items.iter().filter(is_clip).count()
+        };
+        assert_eq!(clips("pdf:code q 0 0 9 9 re W Q n 0 0 99 99 re f"), 0);
+        assert_eq!(clips("pdf:code q 0 0 9 9 re W n 0 0 99 99 re f Q"), 1);
     }
 
     /// `pdf:put @resources` holds for the whole stream: pgf's `transparency
