@@ -3151,7 +3151,7 @@ final class EngineV3Session {
                         end = endLine.lowerBound + min(ec, endLine.count)
                     }
                     source = RuntimeV1.SourceRange(path: file, startByte: lineRange.lowerBound + a, endByte: end)
-                } else if let found = EngineV3Place.outside(d, file: file, frames: frames(), texts: projectTexts, text: text, range: { lines.range($0, $1, line: $2) }) {
+                } else if let found = EngineV3Mistake.outside(d, file: file, frames: frames(), texts: projectTexts, text: text, range: { lines.range($0, $1, line: $2) }) {
                     (source, outside) = (found.source, found.note)
                 } else {
                     filePrefix = "\((file as NSString).lastPathComponent)\(d.line.map { ":\($0)" } ?? "")\(d.col.map { ":\($0 + 1)" } ?? ""): "
@@ -3165,7 +3165,7 @@ final class EngineV3Session {
                 notes.append(note)
                 // TeX's display of the box (fonts and all) only where the row has no text to show.
                 if source == nil, let detail = d.detail, !detail.isEmpty { notes.append(detail) }
-            } else if let detail = d.detail.flatMap(EngineV3Explain.plainDetail), EngineV3Place.missingFont(detail) == nil { notes.append(detail) }
+            } else if let detail = d.detail.flatMap(EngineV3Explain.plainDetail), EngineV3Mistake.missingFont(detail) == nil { notes.append(detail) }
             let macros = d.trace.filter { $0.kind == "macro" }
             for (k, f) in macros.enumerated() {
                 let name = (f.name ?? "a macro").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3228,14 +3228,14 @@ final class EngineV3Session {
             // where the range is the very name TeX reports (EngineV3Fixes.swift).
             if undefined, let texts, explained.help?.replacement == nil { explained = EngineV3Fixes.fix(explained, named: named, texts: texts) }
             if let outside { explained.notes = (explained.notes ?? []) + [outside] }
-            // The mistake itself, where TeX noticed it later or elsewhere (EngineV3Place.swift).
-            explained = EngineV3Place.apply(explained, code: d.code, message: d.message, detail: d.detail, text: text,
-                                            project: { EngineV3Place.withChapters(projectTexts, text: copyTexts.text) })
+            // The mistake itself, where TeX noticed it later or elsewhere (EngineV3Mistake.swift).
+            explained = EngineV3Mistake.apply(explained, code: d.code, message: d.message, detail: d.detail, text: text,
+                                            project: { EngineV3Mistake.withChapters(projectTexts, text: copyTexts.text) })
             if d.severity == "error", let file = d.file, let line = d.line, let r = d.range, r.1 > r.0 {
                 let here = Text(file: file, line: line, from: r.0, to: r.1)
                 if let first = firstAt[here] {
-                    if EngineV3Place.follows(d, first), explained.source == source {
-                        explained.notes = [EngineV3Place.consequence]
+                    if EngineV3Mistake.follows(d, first), explained.source == source {
+                        explained.notes = [EngineV3Mistake.consequence]
                         if explained.help?.replacement == nil { explained.help = nil }
                     }
                 } else { firstAt[here] = d }

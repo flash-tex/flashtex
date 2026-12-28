@@ -9,7 +9,7 @@ import Foundation
 /// The row then goes to the text to look at, with words for what is wrong
 /// there. Decided from TeX's message and the texts the compile read; with any
 /// doubt the row stays where TeX put it. Pure.
-enum EngineV3Place {
+enum EngineV3Mistake {
     /// What the texts say about one row.
     struct Found {
         /// The text to look at; nil: TeX's place is right.

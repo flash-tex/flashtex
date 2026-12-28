@@ -77,8 +77,8 @@ final class EngineV3ProblemsPipeline: @unchecked Sendable {
             guard rows <= Self.smallRows else { return false }
             guard let tex, rows > 0 else { return true }
             let bytes = tex.texts.values.reduce(0) { $0 + $1.utf8.count }
-            // (an error's place is looked for in its file's text, `EngineV3Place`; one that names no file, in the chapters')
-            guard !tex.diags.contains(where: { EngineV3Place.readsChapters($0.code) }) else { return false }
+            // (an error's place is looked for in its file's text, `EngineV3Mistake`; one that names no file, in the chapters')
+            guard !tex.diags.contains(where: { EngineV3Mistake.readsChapters($0.code) }) else { return false }
             let searches = tex.diags.reduce(1) { $0 + $1.trace.filter { $0.kind == "macro" }.count + ($1.severity == "error" ? 1 : 0) }
             guard bytes * searches <= Self.smallSearchBytes else { return false }
             // A row in a file no tab has open reads it from the copy (`EngineV3CopyTexts`).

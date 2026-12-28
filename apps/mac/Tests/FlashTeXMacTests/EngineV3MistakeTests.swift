@@ -7,7 +7,7 @@ import XCTest
 /// Ordinary mistakes, each with the report the engine sends for it (TeX
 /// Live 2026's place and message): the row is at the mistake, in the right
 /// file, and its first note says what is wrong there.
-final class EngineV3PlaceTests: XCTestCase {
+final class EngineV3MistakeTests: XCTestCase {
     /// `at`: the text TeX's report covers in `file` (nil: line 1 of a file outside the project), after `after`.
     private func rows(_ files: [String: String], open: [String]? = nil,
                       _ reports: [(code: String, message: String, file: String, line: Int, range: (Int, Int), more: [String: Any])]) throws -> [RuntimeV1.Diagnostic] {
@@ -95,7 +95,7 @@ final class EngineV3PlaceTests: XCTestCase {
         let r = try rows(["main.tex": "a & b \\hline \\\\\n"], [("tex/misplaced", "Misplaced \\noalign.", "main.tex", 1, (6, 12), [:]),
                                                            ("tex/illegal-unit", "Illegal unit of measure (pt inserted).", "main.tex", 1, (6, 12), [:])])
         XCTAssertEqual(r[0].notes, ["\\hline has to come right after the \\\\ that ends a row. Add \\\\ before it."])
-        XCTAssertEqual(r[1].notes, [EngineV3Place.consequence])
+        XCTAssertEqual(r[1].notes, [EngineV3Mistake.consequence])
     }
 
     func testPackagesAndOptions() throws {
