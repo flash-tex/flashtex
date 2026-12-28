@@ -71,7 +71,13 @@ pub struct FontCache {
     /// What `type1c::load` made of each Type 1 program, by the program's
     /// address (its `Arc` kept with it, so no other program has it).
     type1: Mutex<HashMap<usize, KeptType1>>,
+    /// Each Type 1 font used as a native font, made an OpenType font
+    /// ([`super::t1native`]), by the Type 1 program's SHA-256.
+    native_type1: Mutex<HashMap<[u8; 32], Made>>,
 }
+
+/// A font program made from another, and its SHA-256.
+type Made = (Arc<Vec<u8>>, [u8; 32]);
 
 /// [`FontCache::type1`]: the program and what loading it made.
 type KeptType1 = (Arc<Vec<u8>>, Arc<Result<super::type1c::Loaded, String>>);
@@ -146,6 +152,12 @@ impl FaceData {
     }
 }
 
+fn make_native_type1(program: &[u8]) -> Result<Made, String> {
+    let made = super::t1native::opentype(program)?;
+    let sha = sha256(&made);
+    Ok((Arc::new(made), sha))
+}
+
 /// A face's key in [`FontCache`]: its program's SHA-256 and its index.
 pub fn face_key(sha: &[u8; 32], index: u32) -> [u8; 32] {
     flashtex_display_list::resource::opentype_font_key(sha, index, &[])
@@ -216,6 +228,18 @@ impl FontCache {
         l
     }
 
+    /// Type 1 `program` (whose SHA-256 is `sha`) as the OpenType font a
+    /// native font is drawn from, made once.
+    fn native_type1(&self, program: &[u8], sha: &[u8; 32]) -> Result<Made, String> {
+        let mut kept = self.native_type1.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(m) = kept.get(sha) {
+            return Ok(m.clone());
+        }
+        let made = make_native_type1(program)?;
+        kept.insert(*sha, made.clone());
+        Ok(made)
+    }
+
     /// Face `index` of `program` (whose SHA-256 is `sha`), parsed once.
     pub fn face(&self, sha: &[u8; 32], program: &Arc<Vec<u8>>, index: u32) -> Arc<FaceData> {
         let key = face_key(sha, index);
@@ -263,8 +287,12 @@ impl FontCache {
     pub fn retain(&self, used: &HashSet<String>) {
         let mut programs = self.programs.lock().unwrap_or_else(|e| e.into_inner());
         programs.retain(|p, _| used.contains(p));
-        let shas: HashSet<[u8; 32]> = programs.values().map(|(_, _, h)| *h).collect();
+        let mut shas: HashSet<[u8; 32]> = programs.values().map(|(_, _, h)| *h).collect();
         drop(programs);
+        let mut made = self.native_type1.lock().unwrap_or_else(|e| e.into_inner());
+        made.retain(|from, _| shas.contains(from));
+        shas.extend(made.values().map(|(_, h)| *h));
+        drop(made);
         self.faces
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1182,6 +1210,18 @@ impl Fonts {
         let path = String::from_utf8_lossy(&n.path).into_owned();
         let Some((program, sha)) = self.read_program(&path) else {
             return self.missing(&path, format!("cannot read the font file {path}"));
+        };
+        let (program, sha) = if super::t1native::is_pfb(&program) {
+            let made = match &self.cache {
+                Some(c) => c.native_type1(&program, &sha),
+                None => make_native_type1(&program),
+            };
+            match made {
+                Ok(m) => m,
+                Err(e) => return self.missing(&path, format!("{path}: {e}")),
+            }
+        } else {
+            (program, sha)
         };
         let data = self.face_data(&sha, &program, n.index);
         let font = match &data.font {

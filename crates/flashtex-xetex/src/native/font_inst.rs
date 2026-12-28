@@ -338,6 +338,12 @@ unsafe extern "C" fn get_table(
     )
 }
 
+/// Has the file the extension XeTeX takes for a Type 1 font's (`.pfb`,
+/// `.pfa`), for which it looks for an AFM file of the same name?
+pub fn is_type1_name(path: &[u8]) -> bool {
+    matches!(path, [.., b'.', b'p' | b'P', b'f' | b'F', _])
+}
+
 impl Face {
     /// The face part of `XeTeXFontInst(pathname, index, pointSize, status)`
     /// and `initialize`: `None` where XeTeX sets `status` to 1. `afm` finds
@@ -377,15 +383,9 @@ impl Face {
             if index == 0 && !ft::FT_IS_SFNT(face) {
                 let base = pathname.rsplit(|&b| b == b'/').next().unwrap_or(pathname);
                 let mut afm_name = base.to_vec();
-                if let Some(dot) = afm_name.iter().rposition(|&b| b == b'.') {
-                    let ext = &afm_name[dot..];
-                    if ext.len() == 4
-                        && ext[1].eq_ignore_ascii_case(&b'p')
-                        && ext[2].eq_ignore_ascii_case(&b'f')
-                    {
-                        afm_name.truncate(dot);
-                        afm_name.extend_from_slice(b".afm");
-                    }
+                if is_type1_name(base) {
+                    afm_name.truncate(base.len() - 4);
+                    afm_name.extend_from_slice(b".afm");
                 }
                 if let Some(full) = afm(&String::from_utf8_lossy(&afm_name)) {
                     if let Ok(c) = CString::new(full) {
