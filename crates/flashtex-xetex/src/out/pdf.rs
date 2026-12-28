@@ -283,8 +283,10 @@ struct Writer<'a> {
     out: Vec<u8>,
     /// The hash of `out` for the trailer's `/ID`, as it is written.
     id: IdHash,
-    /// Byte offset of object n at index n - 1 (`None`: not written yet).
-    offsets: Vec<Option<usize>>,
+    /// Where object n is, at index n - 1 (`None`: not written yet).
+    offsets: Vec<Option<At>>,
+    /// The object stream being filled, in a PDF that has them.
+    packed: Option<Packed>,
     pages: Vec<u32>,
     pages_root: u32,
     catalog: u32,
@@ -478,6 +480,27 @@ impl Reads {
     }
 }
 
+/// Where an object of the PDF is.
+#[derive(Clone, Copy)]
+enum At {
+    /// At this offset.
+    Byte(usize),
+    /// In this object stream, at this place in it.
+    Packed(u32, u16),
+}
+
+/// Most objects of one object stream (dvipdfmx's OBJSTM_MAX_OBJS).
+const PACKED_OBJECTS: u16 = 200;
+
+/// An object stream being filled.
+struct Packed {
+    num: u32,
+    count: u16,
+    /// Each object's number and where its body starts.
+    index: Vec<u8>,
+    bodies: Vec<u8>,
+}
+
 /// The resources a content stream uses.
 #[derive(Default)]
 struct Res {
@@ -496,6 +519,7 @@ impl<'a> Writer<'a> {
             out: header(doc.version),
             id: IdHash::new(),
             offsets: Vec::new(),
+            packed: None,
             pages: Vec::new(),
             pages_root: 0,
             catalog: 0,
@@ -582,14 +606,51 @@ impl<'a> Writer<'a> {
 
     fn begin(&mut self, num: u32) {
         self.id.feed(&self.out, IdHash::CHUNK);
-        self.offsets[num as usize - 1] = Some(self.out.len());
+        self.offsets[num as usize - 1] = Some(At::Byte(self.out.len()));
         let _ = writeln!(Bytes(&mut self.out), "{num} 0 obj");
     }
 
+    /// The PDF has object streams (PDF 1.5) and a cross-reference stream,
+    /// as xdvipdfmx's has: an export with many links, bookmarks or
+    /// destinations is much smaller. A preview's stays as it is, quick to
+    /// write.
+    fn packs(&self) -> bool {
+        self.opts.compress && self.doc.version >= (1, 5)
+    }
+
     fn object(&mut self, num: u32, body: &[u8]) {
+        if self.packs() {
+            return self.pack(num, body);
+        }
         self.begin(num);
         self.out.extend_from_slice(body);
         self.out.extend_from_slice(b"\nendobj\n");
+    }
+
+    /// Adds object `num` to the object stream being filled.
+    fn pack(&mut self, num: u32, body: &[u8]) {
+        let mut p = self.packed.take().unwrap_or_else(|| Packed {
+            num: self.alloc(),
+            count: 0,
+            index: Vec::new(),
+            bodies: Vec::new(),
+        });
+        self.offsets[num as usize - 1] = Some(At::Packed(p.num, p.count));
+        let _ = write!(Bytes(&mut p.index), "{num} {} ", p.bodies.len());
+        p.bodies.extend_from_slice(body);
+        p.bodies.push(b'\n');
+        p.count += 1;
+        let full = p.count == PACKED_OBJECTS;
+        self.packed = Some(p);
+        if full {
+            self.end_packed();
+        }
+    }
+
+    fn end_packed(&mut self) {
+        let Some(p) = self.packed.take() else { return };
+        let dict = format!(" /Type /ObjStm /N {} /First {}", p.count, p.index.len());
+        self.stream(p.num, dict.as_bytes(), &[p.index, p.bodies].concat(), true);
     }
 
     /// A stream object: `dict` is its entries without `/Length` (and
@@ -3471,30 +3532,81 @@ impl<'a> Writer<'a> {
         }
         // unwritten objects (a reference nothing filled in) are null
         for i in 0..self.offsets.len() {
-            if self.offsets[i].is_none() {
-                self.object(i as u32 + 1, b"null");
+            let num = i as u32 + 1;
+            if self.offsets[i].is_none() && self.packed.as_ref().is_none_or(|p| p.num != num) {
+                self.object(num, b"null");
             }
         }
-        let shift = header(self.doc.version).len();
+        self.end_packed();
         let mut out = std::mem::take(&mut self.out);
         let xref = out.len();
-        let _ = write!(
-            Bytes(&mut out),
-            "xref\n0 {}\n0000000000 65535 f \n",
-            self.offsets.len() + 1
-        );
-        for o in &self.offsets {
-            let _ = writeln!(Bytes(&mut out), "{:010} 00000 n ", o.unwrap_or(shift));
+        if self.packs() {
+            self.offsets.push(Some(At::Byte(xref)));
+            let id = self.id.finish(&out);
+            self.xref_stream(&mut out, info, &id);
+        } else {
+            let shift = header(self.doc.version).len();
+            let _ = write!(
+                Bytes(&mut out),
+                "xref\n0 {}\n0000000000 65535 f \n",
+                self.offsets.len() + 1
+            );
+            for o in &self.offsets {
+                let at = match o {
+                    Some(At::Byte(at)) => *at,
+                    _ => shift,
+                };
+                let _ = writeln!(Bytes(&mut out), "{at:010} 00000 n ");
+            }
+            let id = self.id.finish(&out);
+            let _ = write!(Bytes(&mut out), "trailer\n<<");
+            self.trailer_entries(&mut out, info, &id);
+            let _ = writeln!(Bytes(&mut out), ">>");
         }
-        let id = self.id.finish(&out);
+        let _ = write!(Bytes(&mut out), "startxref\n{xref}\n%%EOF\n");
+        out
+    }
+
+    fn trailer_entries(&self, out: &mut Vec<u8>, info: u32, id: &[u8; 32]) {
         let idh: String = id[..16].iter().map(|b| format!("{b:02x}")).collect();
         let _ = write!(
-            Bytes(&mut out),
-            "trailer\n<</Size {} /Root {} 0 R /Info {info} 0 R /ID [<{idh}> <{idh}>]>>\nstartxref\n{xref}\n%%EOF\n",
+            Bytes(out),
+            "/Size {} /Root {} 0 R /Info {info} 0 R /ID [<{idh}> <{idh}>]",
             self.offsets.len() + 1,
             self.catalog
         );
-        out
+    }
+
+    /// The cross-reference stream (PDF 32000 §7.5.8), the last object: a
+    /// type byte, four bytes and two for each object, each row the change
+    /// from the one before (PNG's Up), which compresses well.
+    fn xref_stream(&self, out: &mut Vec<u8>, info: u32, id: &[u8; 32]) {
+        const ROW: usize = 7;
+        let mut rows = Vec::with_capacity((self.offsets.len() + 1) * (ROW + 1));
+        let mut last = [0u8; ROW];
+        let free = (0u8, 0u32, 65535u16);
+        for (kind, a, b) in std::iter::once(free).chain(self.offsets.iter().map(|o| match o {
+            Some(At::Byte(at)) => (1, *at as u32, 0),
+            Some(At::Packed(stream, i)) => (2, *stream, *i),
+            None => free,
+        })) {
+            let mut row = [kind; ROW];
+            row[1..5].copy_from_slice(&a.to_be_bytes());
+            row[5..].copy_from_slice(&b.to_be_bytes());
+            rows.push(2);
+            rows.extend(row.iter().zip(last).map(|(x, y)| x.wrapping_sub(y)));
+            last = row;
+        }
+        let data = compress(&rows);
+        let _ = write!(Bytes(out), "{} 0 obj\n<</Type /XRef ", self.offsets.len());
+        self.trailer_entries(out, info, id);
+        let _ = write!(
+            Bytes(out),
+            " /W [1 4 2] /Filter /FlateDecode /DecodeParms <</Predictor 12 /Columns {ROW}>> /Length {}>>\nstream\n",
+            data.len()
+        );
+        out.extend_from_slice(&data);
+        out.extend_from_slice(b"\nendstream\nendobj\n");
     }
 }
 
@@ -7721,6 +7833,56 @@ mod tests {
             .bytes(),
         );
         pdf
+    }
+
+    /// A compressed PDF from version 1.5 on keeps its objects in object
+    /// streams, as xdvipdfmx's; an older one, or a preview's, does not.
+    /// Every object is still found, past a stream's 200.
+    #[test]
+    fn a_compressed_pdf_packs_its_objects() {
+        use super::super::page::tests::{page_bytes, special, NoTfm};
+        use super::super::page::Builder;
+        use flashtex_pdf::reader::{Obj, PdfFile};
+        const N: usize = 450;
+        let mut body = Vec::new();
+        for i in 0..N {
+            body.extend(special(&format!("pdf:obj @x{i} [{i}]")));
+        }
+        let all: String = (0..N).map(|i| format!("@x{i} ")).collect();
+        body.extend(special(&format!("pdf:put @catalog << /Many [{all}] >>")));
+        let pdf_of_version = |version, compress| {
+            let mut doc = Doc::new();
+            let built = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
+            doc.pages.push(std::sync::Arc::new(built));
+            doc.version = version;
+            let opts = Options {
+                producer: "test".into(),
+                date: None,
+                compress,
+            };
+            write(&doc, &opts).unwrap().0
+        };
+        for (version, compress, packed) in [
+            ((1, 7), true, true),
+            ((2, 0), true, true),
+            ((1, 4), true, false),
+            ((1, 7), false, false),
+        ] {
+            let bytes = pdf_of_version(version, compress);
+            let has = |s: &[u8]| bytes.windows(s.len()).any(|w| w == s);
+            assert_eq!(has(b"/ObjStm"), packed, "{version:?} {compress}");
+            assert_eq!(has(b"\ntrailer\n"), !packed, "{version:?} {compress}");
+            let pdf = PdfFile::parse(&bytes).unwrap();
+            assert_eq!(pdf.pages().unwrap().len(), 1);
+            let root = pdf.resolve(&pdf.trailer["Root"]).as_dict().unwrap();
+            let many = pdf.resolve(&root["Many"]).as_array().unwrap();
+            let got: Vec<&str> = many
+                .iter()
+                .map(|o| pdf.resolve(o).as_array().unwrap()[0].as_number().unwrap())
+                .collect();
+            assert_eq!(got, (0..N).map(|i| i.to_string()).collect::<Vec<_>>());
+            assert!(matches!(pdf.resolve(&pdf.trailer["Info"]), Obj::Dict(_)));
+        }
     }
 
     /// Pages of one included PDF share its objects, as xdvipdfmx's do: a
