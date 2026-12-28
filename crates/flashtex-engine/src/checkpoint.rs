@@ -375,6 +375,8 @@ pub static PREEMPT_HINT: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 thread_local! {
     /// The [`PREEMPT_HINT`] this thread's engine last answered.
     static PREEMPT_SEEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The processor time at the first look that gave way (`read_point_first`).
+    static PREEMPT_WAITS: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
 }
 
 thread_local! {
@@ -388,6 +390,21 @@ thread_local! {
 /// [`RESTORE_STEPS`], cleared.
 pub fn take_restore_steps() -> [u64; 5] {
     RESTORE_STEPS.with(|c| c.replace([0; 5]))
+}
+
+/// How long newer work may wait for a due `Point::FileRead`, in processor
+/// time: a paragraph need not end (a half-typed macro, a loop).
+const READ_POINT_WAIT_S: f64 = 0.005;
+
+/// Whether the look for newer work still gives way to a due
+/// `Point::FileRead`: for `READ_POINT_WAIT_S` from the first that did.
+fn read_point_first() -> bool {
+    let now = crate::incr::thread_cpu_s();
+    PREEMPT_WAITS.with(|w| {
+        let from = w.get().unwrap_or(now);
+        w.set(Some(from));
+        now - from < READ_POINT_WAIT_S
+    })
 }
 
 /// Wakes `wait_for_hint`; the lock holds nothing.
@@ -2819,6 +2836,12 @@ impl Globals {
             && system::whole_reads_of(path) <= FILE_READ_POINTS
         {
             self.layer().file_read_due = true;
+            // (asked for since the last command: the next `build_page` would
+            // find it pending. `flashtex_preempt_poll` asks again)
+            if self.ckpt_request == REQ_PREEMPT {
+                self.ckpt_request = 0;
+                PREEMPT_SEEN.with(|s| s.set(s.get().wrapping_sub(1)));
+            }
         }
     }
 
@@ -2871,10 +2894,23 @@ impl Globals {
     /// of a run that takes segment checkpoints (where newer work can stop
     /// it), unless another request is pending (its hook asks the observer
     /// too, or the next segment checkpoint does).
+    ///
+    /// Not while a `Point::FileRead` is due at this level's next
+    /// `build_page`, which would find this request pending and not ask: the
+    /// read point came later than in the old run, and the two were compared
+    /// at different places. Its own hook asks the observer; and no longer
+    /// than `READ_POINT_WAIT_S`.
     #[inline]
     pub fn flashtex_preempt_poll(&mut self) {
         let h = PREEMPT_HINT.load(std::sync::atomic::Ordering::Relaxed);
         if h != PREEMPT_SEEN.with(|s| s.get()) {
+            if self.nest_ptr <= 1
+                && self.layer_ref().is_some_and(|l| l.file_read_due)
+                && read_point_first()
+            {
+                return;
+            }
+            PREEMPT_WAITS.with(|w| w.set(None));
             PREEMPT_SEEN.with(|s| s.set(h));
             if self.ckpt_request == 0 && self.ckpt_on_segment != 0 {
                 self.ckpt_request = REQ_PREEMPT;
