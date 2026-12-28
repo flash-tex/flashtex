@@ -3950,6 +3950,7 @@ mod tests {
             rotate: 0,
             matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
             attr_bbox: [0.0, 0.0, w, h],
+            dict: None,
             info: flashtex_display_list::json::Json::Null,
         }
     }
