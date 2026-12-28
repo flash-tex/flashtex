@@ -139,6 +139,28 @@ final class EngineV3ToolsTests: XCTestCase {
         XCTAssertTrue(text.contains("[?]"), "no bibtex for an untrusted project: \(text)")
     }
 
+    /// Each key typed in a downloaded project read `/etc/paths`, listed TeX
+    /// Live's folders and followed links, twice and more: they are looked up
+    /// at other compiles only.
+    func testTypingInADownloadedProjectLooksNothingUpOnDisk() async throws {
+        let model = try await started(try project(quarantined: true))
+        defer { model.engineV3.stop() }
+        let s = model.engineV3
+        try await waitUntil("trust decided") { !s.compiling && !s.trustPending && !s.projectTrusted }
+        XCTAssertTrue(s.fastPathAllowed(model: model))
+        let roots = s.confineRoots(for: model), before = s.confinementLookups
+        for i in 0 ..< 20 { // what a key asks, on both of its paths
+            XCTAssertTrue(s.fastPathAllowed(model: model))
+            model.updateActiveText(Self.source + "% \(i)\n")
+            s.compile(model: model, reason: "edit")
+        }
+        XCTAssertEqual(s.confinementLookups, before)
+        s.compile(model: model, reason: "explicit")
+        XCTAssertGreaterThan(s.confinementLookups, before, "⌘B looks again")
+        XCTAssertEqual(s.confineRoots(for: model), roots)
+        XCTAssertNotNil(roots)
+    }
+
     /// Mid-session trust (review of #1344): an untrusted project's Trust
     /// button lets the tools run on its next compile.
     func testTrustingTheProjectMidSessionRunsTheTools() async throws {
