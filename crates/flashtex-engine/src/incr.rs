@@ -40,7 +40,7 @@
 use crate::arena::CheckpointId;
 use crate::checkpoint::{Action, ExtRecord, Observer, Point, STOPPED};
 use crate::generated::Globals;
-use crate::host::{self, Key};
+use crate::host;
 use crate::persist::hash128;
 use crate::system::{self, FileRead, ReadLog, RunOptions, StatSig, Stream};
 use std::collections::HashMap;
@@ -1760,7 +1760,6 @@ impl Obs {
             }
             _ => Box::new(|| false),
         };
-        let t = Instant::now();
         let mut chars = crate::marks::Changed::default();
         let mut hist = None;
         // (compared as the restore would correct it, then shifted by the
