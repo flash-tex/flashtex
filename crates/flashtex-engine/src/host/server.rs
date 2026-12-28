@@ -1253,11 +1253,7 @@ impl Job {
         let jobname = req
             .str_field("jobname")
             .map(str::to_string)
-            .unwrap_or_else(|| {
-                mp.file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "texput".into())
-            });
+            .unwrap_or_else(|| flashtex_display_list::job::job_name(&root, &main));
         if let Some(p) = req.str_field("external_tools") {
             if super::external::Policy::parse(p).is_none() {
                 return Err(format!("external_tools {p}: off or auto"));
