@@ -135,7 +135,7 @@ final class EngineV3LinksTests: XCTestCase {
         model.activateEngineV3Link(link(4, uri), pages: [:])
         XCTAssertEqual(model.navigationNote, "Opened https://example.com")
         model.activateEngineV3Link(link(4, "file:///x"), pages: [:])
-        XCTAssertEqual(model.navigationNote, "Blocked link scheme ‘file’ (allowed: http, https, mailto)")
+        XCTAssertEqual(model.navigationNote, "The link was not opened: FlashTeX opens only web and mail links, not ‘file’.")
         XCTAssertEqual(opened, [URL(string: uri)!])
     }
 
