@@ -363,7 +363,9 @@ final class EditorIntelligenceTests: XCTestCase {
         // The right-click menu does the same, and offers it nowhere else.
         let click = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
                                                      context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        let lexes = EI.wholeLexes
         let menu = try XCTUnwrap(co.textView(tv, menu: NSMenu(), for: click, at: 29))
+        XCTAssertEqual(EI.wholeLexes, lexes, "a right-click lexed the whole document again")
         let item = try XCTUnwrap(menu.items.first { $0.title == "Go to Definition" })
         co.goToDefinitionFromMenu(item)
         XCTAssertEqual(probe.definitions.last, .citation(key: "knuth84"))

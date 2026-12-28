@@ -30,12 +30,15 @@ enum EditorIntelligence {
         }
     }
 
+    /// Lookups that lexed the whole text for want of a highlighter (tests).
+    nonisolated(unsafe) private(set) static var wholeLexes = 0
+
     /// The token at `utf16` (a position on or inside it). `highlighter` must
     /// be in sync with `text`; a fresh one is built when nil (tests).
     static func token(in text: NSString, at utf16: Int, highlighter: SyntaxHighlighter? = nil) -> Token? {
         guard utf16 >= 0, utf16 < text.length else { return nil }
         var h = highlighter ?? SyntaxHighlighter()
-        if highlighter == nil { h.reset(text) }
+        if highlighter == nil { h.reset(text); wholeLexes += 1 }
         guard h.length == text.length else { return nil }
         let lineRange = h.lineRange(h.line(at: utf16))
         let runs = h.runs(in: lineRange, text: text)
