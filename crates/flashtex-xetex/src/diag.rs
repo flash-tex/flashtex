@@ -245,8 +245,10 @@ impl DiagState {
         if lines.is_empty() {
             return;
         }
+        // (told by file: there are tens of thousands of definitions)
+        let of_files: Vec<_> = self.files.iter().map(|f| of_file(f, lines)).collect();
         for d in self.defs.values_mut() {
-            d.line = line_moved(&self.files[d.file as usize], d.line, lines);
+            d.line = line_moved(d.line, &of_files[d.file as usize]);
         }
     }
 
@@ -278,7 +280,7 @@ impl DiagState {
 /// splices the old run's later notes in after the new run's terminal), and
 /// their places by `lines` (`crate::lineshift`).
 pub fn shifted(v: &[Arc<Note>], shift: i64, lines: &[Shift]) -> Vec<Arc<Note>> {
-    let place = |p: &mut Pos| p.line = line_moved(&p.file, p.line, lines);
+    let place = |p: &mut Pos| p.line = line_moved(p.line, &of_file(&p.file, lines));
     v.iter()
         .map(|n| {
             if shift == 0 && lines.is_empty() {
@@ -289,7 +291,7 @@ pub fn shifted(v: &[Arc<Note>], shift: i64, lines: &[Shift]) -> Vec<Arc<Note>> {
                 for f in &mut m.frames {
                     f.pos.iter_mut().for_each(place);
                     if let Some(d) = &mut f.def {
-                        d.line = line_moved(&d.file, d.line, lines);
+                        d.line = line_moved(d.line, &of_file(&d.file, lines));
                     }
                 }
                 m.at = (m.at as i64 + shift).max(0) as usize;
@@ -303,15 +305,20 @@ pub fn shifted(v: &[Arc<Note>], shift: i64, lines: &[Shift]) -> Vec<Arc<Note>> {
 /// [`DiagState::defs`], of the engine whose files they name by number.
 pub struct Defs(HashMap<i32, Def>);
 
-/// Where line `line` of `file` is after `lines`.
-fn line_moved(file: &[u8], line: i32, lines: &[Shift]) -> i32 {
-    let f = String::from_utf8_lossy(file);
-    let by = lines.iter().filter(|s| {
-        line >= s.after
-            && s.names()
-                .any(|n| flashtex_engine::lineshift::same_path(&f, n))
-    });
+/// Where line `line` is after the shifts of its file ([`of_file`]).
+fn line_moved(line: i32, of_file: &[&Shift]) -> i32 {
+    let by = of_file.iter().filter(|s| line >= s.after);
     line + by.map(|s| s.delta).sum::<i32>()
+}
+
+/// Those of `lines` that moved lines of `file`.
+fn of_file<'a>(file: &[u8], lines: &'a [Shift]) -> Vec<&'a Shift> {
+    let f = String::from_utf8_lossy(file);
+    let names = |s: &Shift| {
+        s.names()
+            .any(|n| flashtex_engine::lineshift::same_path(&f, n))
+    };
+    lines.iter().filter(|s| names(s)).collect()
 }
 
 /// The places (file path, line) of the source map's spans that `notes`
