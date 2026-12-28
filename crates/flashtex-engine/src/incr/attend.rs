@@ -127,10 +127,8 @@ impl Session {
             let done = self.attend_run(place, r, to, t0, &stop, never)?;
             // (the caret's own pages are still to come)
             self.attended = attended;
-            if done == Attended::Stopped {
-                if stop() {
-                    return Ok(Attended::Stopped);
-                }
+            if done == Attended::Stopped && stop() {
+                return Ok(Attended::Stopped);
             }
         }
         let (r, to) = match self.attend_span(place) {
