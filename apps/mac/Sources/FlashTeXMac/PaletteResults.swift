@@ -71,8 +71,10 @@ struct PaletteResultsView: NSViewRepresentable {
             co.rows = rows
             co.query = query
             table.reloadData()
+            co.syncSelection(to: selectedID, typed: true)
+        } else {
+            co.syncSelection(to: selectedID, typed: false)
         }
-        co.syncSelection(to: selectedID)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -116,7 +118,9 @@ struct PaletteResultsView: NSViewRepresentable {
             if id != parent.selectedID { parent.onSelect(id) }
         }
 
-        func syncSelection(to id: String?) {
+        private let spoken = SpokenChoice()
+
+        func syncSelection(to id: String?, typed: Bool) {
             guard let table else { return }
             let index = rows.firstIndex { $0.id == id }
             suppressSelectionCallback = true
@@ -125,14 +129,11 @@ struct PaletteResultsView: NSViewRepresentable {
                 if table.selectedRow != index {
                     table.selectRowIndexes([index], byExtendingSelection: false)
                     table.scrollRowToVisible(index)
-                    // The keyboard is in the search field, where VoiceOver
-                    // does not hear the arrow keys move this selection.
-                    if NSWorkspace.shared.isVoiceOverEnabled {
-                        NSAccessibility.post(element: table, notification: .announcementRequested,
-                                             userInfo: [.announcement: rows[index].accessibilityLabel ?? rows[index].title,
-                                                        .priority: NSAccessibilityPriorityLevel.medium.rawValue])
-                    }
                 }
+                // The keyboard is in the search field, where VoiceOver does
+                // not hear this selection move.
+                let row = rows[index]
+                spoken.chose(row.id, typed: typed) { row.accessibilityLabel ?? row.title }
             } else if table.selectedRow >= 0 {
                 table.deselectAll(nil)
             }

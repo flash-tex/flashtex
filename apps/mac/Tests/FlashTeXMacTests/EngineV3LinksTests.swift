@@ -135,7 +135,7 @@ final class EngineV3LinksTests: XCTestCase {
         model.activateEngineV3Link(link(4, uri), pages: [:])
         XCTAssertEqual(model.navigationNote, "Opened https://example.com")
         model.activateEngineV3Link(link(4, "file:///x"), pages: [:])
-        XCTAssertEqual(model.navigationNote, "Blocked link scheme ‘file’ (allowed: http, https, mailto)")
+        XCTAssertEqual(model.navigationNote, "The link was not opened: FlashTeX opens only web and mail links, not ‘file’.")
         XCTAssertEqual(opened, [URL(string: uri)!])
     }
 
@@ -210,6 +210,15 @@ final class EngineV3LinksTests: XCTestCase {
             pages.mouseDown(with: event)
             pages.mouseUp(with: event)
         }
+
+        // VoiceOver: the line that holds the links offers each of them.
+        let lines = try XCTUnwrap(pages.heldPageView(0)).axElements()
+        let line = try XCTUnwrap(lines.first { ($0.accessibilityValue() as? String)?.hasPrefix("See") == true })
+        let actions = (line.accessibilityCustomActions() ?? []).filter { $0.name.hasPrefix("Follow link: ") }
+        XCTAssertEqual(actions.map(\.name).sorted(), ["Follow link: 2", "Follow link: https://example.com/flashtex"])
+        XCTAssertEqual(actions.first { $0.name.hasSuffix("flashtex") }?.handler?(), true)
+        XCTAssertEqual(opened, [URL(string: "https://example.com/flashtex")!])
+        opened = []
 
         // Escape gives the keyboard back to the text.
         let token = model.selection?.token ?? 0

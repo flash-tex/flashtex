@@ -60,6 +60,12 @@ enum SignatureHelp {
         /// there is one, else the command's documentation.
         var detail: String { argumentHint ?? description }
 
+        /// What VoiceOver says: the pattern, the argument the caret is in, and its help.
+        var spoken: String {
+            let argument = groups.indices.contains(activeArgument) ? "argument \(activeArgument + 1) of \(groups.count), \(groups[activeArgument])" : ""
+            return [display.text, argument, detail].filter { !$0.isEmpty }.joined(separator: ". ")
+        }
+
         /// Display text `\frac{num}{den}` (or `\cmd` when the pattern is
         /// unknown) and the UTF-16 range of the active group inside it (nil
         /// when the caret is past the pattern's last group).

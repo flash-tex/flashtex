@@ -67,6 +67,7 @@ extension ShellModel {
         guard typed.trimmingCharacters(in: .whitespaces).isEmpty || goToPage(typed) else {
             pageField.refused = typed
             NSSound.beep()
+            VoiceOver.say("There is no page \(typed) (1 to \(previewPageCount))", .high)
             return
         }
         closeGoToPage()

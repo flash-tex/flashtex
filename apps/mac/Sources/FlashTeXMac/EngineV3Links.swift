@@ -112,6 +112,13 @@ enum EngineV3Links {
         default: return link.dataString
         }
     }
+
+    /// The words a link covers in `line`; its target when it covers none.
+    static func spokenName(of link: DL3Link, in line: PreviewPageText.Line) -> String {
+        let area = rect(link)
+        let covered = line.words.filter { area.contains(CGPoint(x: $0.rect.midX, y: $0.rect.midY)) }
+        return PreviewPageText.lines(words: covered, rules: []).first?.text ?? tooltip(for: link)
+    }
 }
 
 extension ShellModel {
