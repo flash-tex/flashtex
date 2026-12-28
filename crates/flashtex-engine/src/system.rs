@@ -2846,6 +2846,19 @@ fn record_file(prefix: &str, name: &str) {
     record_file_as(prefix, name, name)
 }
 
+/// `path` is about to be read: a file the run wrote is as a cut would have
+/// left it, without the old run's tail (one a tool or another program has
+/// written since is read as it is).
+pub fn cut_read_back(path: &str) {
+    if logical_len(path).is_some() {
+        if outside_change(path).is_some() {
+            own_length(&out_key(path));
+        } else {
+            cut_to_logical(path);
+        }
+    }
+}
+
 /// [`record_file`] of the file at `path`, listed in the `.fls` as `listed`.
 /// The incremental journal (and so S₀'s and S₁'s keys, `host::make_key_from`)
 /// notes `path`, the path found; the `.fls` gets what pdfTeX records, which
@@ -2854,15 +2867,7 @@ fn record_file(prefix: &str, name: &str) {
 /// for `\input sub`, `INPUT ./sub.tex` for `\input ./sub`).
 fn record_file_as(prefix: &str, path: &str, listed: &str) {
     if prefix == "INPUT" {
-        // a file the run wrote, read back: as a cut would have left it (one
-        // a tool or another program has written since is read as it is)
-        if logical_len(path).is_some() {
-            if outside_change(path).is_some() {
-                own_length(&out_key(path));
-            } else {
-                cut_to_logical(path);
-            }
-        }
+        cut_read_back(path);
         note_file(path);
     } else {
         note_output(path);

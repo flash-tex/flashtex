@@ -20,7 +20,7 @@
 //! document's hash. A host that leaves needs that byte exclusively and does
 //! nothing without it, so never while another host has the document open. A
 //! host that opens the document and finds one leaving ends it (`SIGTERM`)
-//! and waits until it is gone. What that one leaves is what a host killed
+//! and waits until it is gone, 3 s at most. What that one leaves is what a host killed
 //! at that moment always left: each file whole or absent (`s0write`).
 
 use super::server::Req;
@@ -118,7 +118,7 @@ mod lock {
         {
             // (only a host that is leaving holds the byte exclusively)
             let (ok, l) = byte(&f, libc::F_GETLK, libc::F_RDLCK as _, at);
-            if ok && l.l_type as i32 == libc::F_WRLCK as i32 && l.l_pid > 1 && l.l_pid != asked {
+            if ok && l.l_type == libc::F_WRLCK as libc::c_short && l.l_pid > 1 && l.l_pid != asked {
                 asked = l.l_pid;
                 // SAFETY: a signal to the process that holds the lock now.
                 unsafe { libc::kill(asked, libc::SIGTERM) };

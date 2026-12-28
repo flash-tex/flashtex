@@ -44,8 +44,9 @@
 //! a process kept ready: `crate::latexminted`), as does any command line
 //! with `--debug`, shell syntax or a word that needs quoting.
 //!
-//! The command stays an external effect, a barrier to the incremental
-//! engine (`system::record_effect`): only the process is saved. The files
+//! The command stays an external effect (`system::record_effect`): only the
+//! process is saved. A restart after it is allowed only while what it read
+//! is the same (`system::stale_command_before`). The files
 //! a replay removes are noted as the command's doing by the caller as a
 //! live run's are (`system::note_changed_by_command`), and its scratch
 //! files are new to the directory listing taken before the run's first
@@ -62,7 +63,7 @@ use std::sync::{Arc, Mutex};
 /// lexer or style.
 pub const KEPT: &[&str] = &["config", "cleanconfig", "cleantemp"];
 
-/// How many runs are kept (the oldest goes first).
+/// How many runs are kept (the least recently used goes first).
 const RECORDS_MAX: usize = 64;
 
 /// What a live run did.

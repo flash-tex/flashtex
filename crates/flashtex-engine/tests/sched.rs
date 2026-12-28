@@ -47,6 +47,15 @@ fn a_keystroke_raises_the_engine_from_its_other_work() {
     extern "C" {
         fn mach_thread_self() -> u32;
     }
+    // A process the system itself holds down has no thread above that,
+    // whatever class it asks for, so there is nothing to see. (GitHub's Mac
+    // runners seem to be: a keystroke got a utility thread's 20 there.)
+    // SAFETY: this thread's own port.
+    let plain = priority(unsafe { mach_thread_self() });
+    if plain < 31 {
+        eprintln!("skipped: a plain thread here has priority {plain}, not the default 31");
+        return;
+    }
     // Not started by the app: nothing changes.
     std::env::remove_var(sched::APP_ENV);
     sched::start();
