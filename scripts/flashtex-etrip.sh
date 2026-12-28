@@ -141,7 +141,7 @@ cargo build --release --locked -p web2rust
 (cd "$root" && "${CARGO_TARGET_DIR:-$root/target}/release/web2rust" third_party/pdftex/pdftex.web \
     @crates/flashtex-engine/web2rust-etrip.args \
     --out-dir "$pkg/src/generated" --pool "$run/pdftex.pool")
-cp "$root"/crates/flashtex-engine/src/*.rs "$pkg/src/"
+cp "$root"/crates/flashtex-engine/src/*.rs "$root"/crates/flashtex-engine/src/*.py "$pkg/src/"
 cp -R "$root/crates/flashtex-engine/src/pdftex" "$pkg/src/"
 cp -R "$root/crates/flashtex-engine/src/displaylist" "$pkg/src/"
 cp -R "$root/crates/flashtex-engine/src/host" "$pkg/src/"
