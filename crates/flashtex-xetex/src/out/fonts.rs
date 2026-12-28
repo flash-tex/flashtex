@@ -1995,13 +1995,10 @@ pub fn builtin_encoding(program: &[u8]) -> Vec<Vec<u8>> {
     } else {
         program
     };
-    let map = flashtex_pdf::type1::builtin_encoding(clear);
-    (0..256)
-        .map(|c| {
-            map.get(&(c as u8))
-                .map(|n| n.as_bytes().to_vec())
-                .unwrap_or_else(|| b".notdef".to_vec())
-        })
+    super::type1c::builtin_encoding(clear)
+        .unwrap_or_else(|| vec![None; 256])
+        .into_iter()
+        .map(|n| n.unwrap_or_else(|| b".notdef".to_vec()))
         .collect()
 }
 

@@ -1268,6 +1268,11 @@ impl<'a, M: Metrics> Builder<'a, M> {
             return;
         }
         if let Some(p) = problem {
+            if let (FontRef::Located(_), Locate::Fatal(m)) = (k, &l.locate) {
+                // (xdvipdfmx stops even where no packet uses the font)
+                let m = m.clone();
+                self.doc.fatal(m);
+            }
             self.cur().unsupported(p, None);
         } else {
             if tsize > 0 {

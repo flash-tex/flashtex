@@ -895,6 +895,19 @@ fn pfb_segment(pfb: &[u8], at: &mut usize, ty: u8) -> Vec<u8> {
     out
 }
 
+/// The glyph names of a Type 1 program's own encoding, `clear` its
+/// unencrypted part.
+pub fn builtin_encoding(clear: &[u8]) -> Option<Vec<Option<Vec<u8>>>> {
+    let mut lx = Lexer { s: clear, i: 0 };
+    lx.seek_operator(b"begin");
+    while lx.i < lx.s.len() {
+        if lx.get_next_key()? == b"Encoding" {
+            return lx.encoding();
+        }
+    }
+    None
+}
+
 const FAILED1: &str = "Reading PFB (ASCII part) file failed.";
 const FAILED2: &str = "Reading PFB (BINARY part) file failed.";
 
@@ -1520,6 +1533,21 @@ const ISO_LATIN1: [Option<&str>; 256] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// cmcti8.pfb's encoding copies a range and a single place. (The font
+    /// loader did not read those: xcmti8's character 60 was not drawn.)
+    #[test]
+    fn a_builtin_encoding_copies_ranges() {
+        let clear = b"%!PS-AdobeFont-1.0\n11 dict begin /FontName /F def /Encoding 256 array\n\
+            0 1 255 {1 index exch /.notdef put} for dup 161 /a put dup 162 /b put\n\
+            dup dup 161 2 getinterval 0 exch putinterval dup dup 127 exch 162 get put\n\
+            readonly def currentdict end";
+        let names = builtin_encoding(clear).unwrap();
+        let set: Vec<_> = (0..256).filter(|&c| names[c].is_some()).collect();
+        assert_eq!(set, [0, 1, 127, 161, 162]);
+        assert_eq!(names[1].as_deref(), Some(&b"b"[..]));
+        assert_eq!(names[127], names[162]);
+    }
 
     #[test]
     fn reals_as_cff_packs_them() {

@@ -296,3 +296,31 @@ fn a_character_past_16_bits_in_a_tfm_font() {
     assert!(log.contains("\\hbox(6.83331+0.0)x6.25002"), "{log}");
     assert!(!log.contains("Missing character"), "{log}");
 }
+
+/// A virtual font whose own font has a TFM file and nothing to draw with is
+/// an error, as xdvipdfmx's. (The text was left out without a word.)
+#[test]
+fn a_virtual_font_without_its_font() {
+    let tfm = repo("apps/mac/Fonts/texmf/fonts/tfm/public/cm/cmr10.tfm");
+    let size = [0, 0xA0, 0, 0]; // 10pt
+    let mut vf = vec![247, 202, 0, 0, 0, 0, 0];
+    vf.extend(size);
+    vf.extend([243, 0, 0, 0, 0, 0, 0, 0x10, 0, 0]);
+    vf.extend(size);
+    vf.extend([0, 7]);
+    vf.extend(b"nothing");
+    vf.extend([1, 65, 0, 0, 0, 65]); // character A: its A
+    vf.extend([248; 4]);
+    let files = [
+        ("virt.tfm", tfm.clone()),
+        ("nothing.tfm", tfm),
+        ("virt.vf", vf),
+    ];
+    let input = r"\font\f=virt \shipout\hbox{\f A}";
+    let (_dir, out) = run("vf", input, &files);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("Cannot proceed without .vf or \"physical\" font for PDF output..."),
+        "{err}"
+    );
+}
