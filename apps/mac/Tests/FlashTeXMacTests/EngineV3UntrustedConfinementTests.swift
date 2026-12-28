@@ -61,6 +61,22 @@ final class EngineV3UntrustedConfinementTests: XCTestCase {
         return (dir, main, chapter, privateFile, later, ["main.tex": text])
     }
 
+    /// Asked at every key: a 20,000-line chapter without a `\documentclass`
+    /// cost a regular expression over all of it each time.
+    func testFindingTheDocumentClassAgreesWithTheRegularExpressionAndIsFarCheaper() {
+        func regex(_ t: String) -> Bool { t.range(of: #"(?m)^[^%\n]*\\documentclass"#, options: .regularExpression) != nil }
+        let parts = ["\\documentclass", "%", "\n", "\r\n", " ", "é", "\\document", "class", "\\%", "x", "日本"]
+        var random = SystemRandomNumberGenerator()
+        for t in ["", "\\documentclass", "%\\documentclass", "% a\n\\documentclass{x}"] + (0 ..< 3_000).map({ _ in
+            (0 ..< Int.random(in: 1 ... 9, using: &random)).map { _ in parts.randomElement(using: &random)! }.joined()
+        }) { XCTAssertEqual(EngineV3Session.declaresClass(t), regex(t), t.debugDescription) }
+        let chapter = String(repeating: "A line of a long chapter, with \\emph{words} and naïve accents in it.\n", count: 20_000)
+        func cpu(_ body: () -> Void) -> UInt64 { let t = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID); body(); return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - t }
+        let old = cpu { XCTAssertFalse(regex(chapter)) }, new = cpu { XCTAssertFalse(EngineV3Session.declaresClass(chapter)) }
+        print("documentclass search, 20,000 lines: \(new / 1000) µs, regular expression \(old / 1000) µs")
+        XCTAssertLessThan(new * 5, old)
+    }
+
     func testAProjectMadeHereIsNeverConfined() throws {
         let (dir, main) = try project()
         XCTAssertFalse(EngineV3Session.wantsUntrustedConfinement(root: dir, main: main, decided: nil, store: store))

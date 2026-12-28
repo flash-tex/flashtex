@@ -31,8 +31,9 @@ use std::path::{Path, PathBuf};
 /// is kept in `FcFontList`'s order, #2545;
 /// 3: named instances, variable patterns (`<index>v`) and `.woff` files;
 /// 4: Core Text's names and named instances of variable fonts;
-/// 5: on macOS one Core Text name per list, `core_text_names`.)
-const VERSION: &str = "flashtex-xetex font catalog 5";
+/// 5: on macOS one Core Text name per list, `core_text_names`;
+/// 6: without macOS's hidden faces.)
+const VERSION: &str = "flashtex-xetex font catalog 6";
 
 /// How close to the scan's start a recorded time may be.
 const RACY_NS: i128 = 2_000_000_000;

@@ -10,7 +10,10 @@
 //! Each C-part module registers its state with [`codec_struct!`] next to the
 //! struct, where its private fields are visible.
 
+use crate::statsig::StatSig;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 pub struct Reader<'a> {
     pub buf: &'a [u8],
@@ -390,6 +393,88 @@ pub fn hash128_file(path: &str, limit: Option<u64>) -> std::io::Result<([u64; 2]
         d.truncate(l.min(d.len() as u64) as usize);
     }
     Ok((hash128(&d), d.len() as u64))
+}
+
+/// The content of the file at `p`, as a word a cache's manifest can hold.
+pub fn file_mark(p: &Path) -> std::io::Result<String> {
+    let ([a, b], len) = hash128_file(&p.to_string_lossy(), None)?;
+    Ok(format!("{a:016x}{b:016x}.{len}"))
+}
+
+/// Whether the file at `p` holds what [`file_mark`] called `mark`. It is
+/// read once a process while its signature stays the same.
+pub fn file_is(p: &Path, mark: &str) -> bool {
+    static KNOWN: Mutex<Vec<(PathBuf, StatSig, String)>> = Mutex::new(vec![]);
+    let sig = StatSig::of(&p.to_string_lossy());
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if known
+        .iter()
+        .any(|k| k.0 == p && Some(k.1) == sig && k.2 == mark)
+    {
+        return true;
+    }
+    if file_mark(p).ok().as_deref() != Some(mark) {
+        return false;
+    }
+    known.retain(|k| k.0 != p);
+    known.extend(sig.map(|s| (p.to_path_buf(), s, mark.to_string())));
+    true
+}
+
+/// A writer of a sealed file: what is written through it, then the
+/// [`hash128`] of all of it ([`Sealed::finish`]). [`unsealed`] reads it back:
+/// a stored state is loaded only when every byte is the one written (a disk
+/// block gone bad, a file cut short or written into would otherwise be
+/// typeset from).
+pub struct Sealed<W> {
+    to: W,
+    hash: Hash128,
+}
+
+/// The bytes a seal adds to a file.
+pub const SEAL: usize = 16;
+
+impl<W: std::io::Write> Sealed<W> {
+    /// `len`: the bytes that will be written through it, all told.
+    pub fn new(to: W, len: u64) -> Sealed<W> {
+        Sealed {
+            to,
+            hash: Hash128::new(len),
+        }
+    }
+
+    /// Write the seal; what it was written to.
+    pub fn finish(mut self) -> std::io::Result<W> {
+        if self.hash.fed != self.hash.want {
+            return Err(std::io::Error::other("a sealed file of another length"));
+        }
+        let mut seal = vec![];
+        self.hash.finish().enc(&mut seal);
+        self.to.write_all(&seal)?;
+        Ok(self.to)
+    }
+}
+
+impl<W: std::io::Write> std::io::Write for Sealed<W> {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        let n = self.to.write(b)?;
+        self.hash.update(&b[..n]);
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.to.flush()
+    }
+}
+
+/// What a sealed file (`bytes`, all of it) holds before its seal, or an
+/// error when that is not what was written.
+pub fn unsealed(bytes: &[u8]) -> Result<&[u8], String> {
+    let at = bytes.len().checked_sub(SEAL).ok_or("cut short")?;
+    let (body, seal) = bytes.split_at(at);
+    if <[u64; 2]>::dec(&mut Reader::new(seal))? != hash128(body) {
+        return Err("damaged: its bytes are not those written".into());
+    }
+    Ok(body)
 }
 
 /// [`hash128`] fed in pieces: the total length is given first, as the hash

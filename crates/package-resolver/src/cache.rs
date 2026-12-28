@@ -27,7 +27,8 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::{display, is_package_file, is_valid_name, iso_utc, ResolvedFile};
+use crate::source::CTAN_MIRROR;
+use crate::{display, is_package_file, is_valid_name, iso_utc, PackageSource, ResolvedFile};
 
 /// The cache manifest's file name inside a version directory.
 pub const MANIFEST_NAME: &str = "manifest.json";
@@ -133,6 +134,9 @@ impl Store {
             return Ok(None);
         }
         if let Some(pin) = pin {
+            if !is_version_name(pin) {
+                return Ok(None);
+            }
             let dir = self.root.join(name).join(pin);
             return match read_manifest(&dir) {
                 Ok(Some(entry)) => Ok(Some(entry)),
@@ -140,17 +144,24 @@ impl Store {
                 Err(e) => Err(e),
             };
         }
-        let mut best: Option<Entry> = None;
-        for entry in self.versions(name)? {
-            let better = match &best {
-                None => true,
-                Some(b) => (entry.fetched_utc.as_str(), entry.version.as_str()) > (b.fetched_utc.as_str(), b.version.as_str()),
-            };
-            if better {
-                best = Some(entry);
-            }
+        Ok(newest(self.versions(name)?))
+    }
+
+    /// [`Store::lookup`] for a project whose source is `source`: without a
+    /// pin, only what that source gave. One project's registry must not
+    /// supply another project's packages. (A pin names the version, which
+    /// for a registry is its content's hash.)
+    pub fn lookup_from(&self, name: &str, pin: Option<&str>, source: &PackageSource) -> Result<Option<Entry>, String> {
+        let base = match source {
+            PackageSource::Ctan => CTAN_MIRROR,
+            PackageSource::Url(base) => base.trim_end_matches('/'),
+            PackageSource::None => return self.lookup(name, pin),
+        };
+        if pin.is_some() || !is_valid_name(name) {
+            return self.lookup(name, pin);
         }
-        Ok(best)
+        let from = |e: &Entry| e.source_url.strip_prefix(base).is_some_and(|r| r.starts_with('/'));
+        Ok(newest(self.versions(name)?.into_iter().filter(from).collect()))
     }
 
     /// Every cached version of `name`, sorted by version string.
@@ -211,7 +222,7 @@ impl Store {
         if !is_valid_name(name) {
             return Err(format!("{name:?} is not a package name"));
         }
-        if version.is_empty() || version.starts_with('.') || version.contains(['/', '\\', '\0']) {
+        if !is_version_name(version) {
             return Err(format!("{version:?} is not a version string a directory can be named after"));
         }
         for (file, _) in files {
@@ -333,6 +344,17 @@ fn read_manifest(dir: &Path) -> Result<Option<Entry>, String> {
         files,
         docstrip_notes,
     }))
+}
+
+/// Whether a cache directory can be named after `version`.
+fn is_version_name(version: &str) -> bool {
+    !(version.is_empty() || version.starts_with('.') || version.contains(['/', '\\', '\0']))
+}
+
+/// The most recently fetched of `entries` (ties go to the greater version
+/// string).
+fn newest(entries: Vec<Entry>) -> Option<Entry> {
+    entries.into_iter().max_by(|a, b| (&a.fetched_utc, &a.version).cmp(&(&b.fetched_utc, &b.version)))
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {

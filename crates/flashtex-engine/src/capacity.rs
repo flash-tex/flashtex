@@ -347,6 +347,21 @@ pub fn take_rerun(is_rerun: bool) -> bool {
     true
 }
 
+/// Whether [`take_rerun`] would ask for a rerun now.
+pub fn rerun_due(is_rerun: bool) -> bool {
+    let replayed = !replays_off() && REPLAYS.with(|r| r.get()) > 0;
+    let owed = MEM_OWED.with(|f| f.get()) && !is_rerun;
+    rerun_enabled() && MEM_FULL.with(|f| f.get()) && (replayed || owed)
+}
+
+/// The run that asked for a rerun is thrown away, and what it asked for with
+/// it: the compile after it is newer.
+pub fn forget_rerun() {
+    MEM_FULL.with(|f| f.set(false));
+    MEM_NEAR.with(|f| f.set(false));
+    MEM_OWED.with(|f| f.set(false));
+}
+
 /// The command-line engine starts over without replays (module
 /// documentation). Returns only if it could not.
 fn rerun_process(why: &str) {

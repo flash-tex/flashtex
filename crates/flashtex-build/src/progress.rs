@@ -23,6 +23,7 @@
 //! thread; `NO_COLOR` turns the colour off; the line fits the terminal's
 //! width (`TIOCGWINSZ`, else `$COLUMNS`, else 80).
 
+use flashtex_display_list::job::job_name;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -654,7 +655,7 @@ fn line_of(st: &State) -> Line {
     Line {
         verb,
         job: match st.stage {
-            Stage::Export => format!("{}.pdf", st.job.strip_suffix(".tex").unwrap_or(&st.job)),
+            Stage::Export => format!("{}.pdf", job_name(Path::new(&st.root), &st.job)),
             Stage::Host => "the engine host".into(),
             _ => st.job.clone(),
         },

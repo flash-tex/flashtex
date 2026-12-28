@@ -2357,7 +2357,16 @@ impl Engine {
                                 for f in &c.rec.files {
                                     if let crate::system::Stream::Out { path, .. } = &f.stream {
                                         if !old_files.contains_key(path) {
-                                            if let Ok(d) = std::fs::read(path) {
+                                            // (a stopped run's are not on
+                                            // the disk any more)
+                                            let key = flashtex_engine::system::out_key;
+                                            let stopped = (self.stopped_files.iter())
+                                                .find(|(p, _)| key(p) == key(path));
+                                            let left = match stopped {
+                                                Some((_, d)) => Ok(d.clone()),
+                                                None => std::fs::read(path),
+                                            };
+                                            if let Ok(d) = left {
                                                 old_files.insert(path.clone(), Arc::new(d));
                                             }
                                         }
@@ -2511,13 +2520,24 @@ impl Engine {
         };
         flashtex_engine::system::truncate_opens(n_opens);
         flashtex_engine::system::forget_open_instances(&open);
-        if matches!(start, Start::Page(_)) {
+        if let Start::Page(i) = start {
+            let files = &self.pages[i].rec.files;
             for (p, d) in &self.stopped_files {
                 let key = flashtex_engine::system::out_key(p);
                 let mut before = self.opens.iter().take(n_opens);
                 if before.any(|o| flashtex_engine::system::out_key(o) == key) {
                     guard.guard_out(p);
-                    let _ = std::fs::write(p, d);
+                    // (one open there ends there: the restore has cut it,
+                    // and the next checkpoint takes its length from the disk)
+                    let len = files.iter().find_map(|f| match &f.stream {
+                        crate::system::Stream::Out { path, len, .. }
+                            if flashtex_engine::system::out_key(path) == key =>
+                        {
+                            Some(*len as usize)
+                        }
+                        _ => None,
+                    });
+                    let _ = std::fs::write(p, &d[..len.map_or(d.len(), |n| n.min(d.len()))]);
                     flashtex_engine::system::stamp_output(p);
                 }
             }
@@ -2805,7 +2825,9 @@ impl Engine {
                             // (its log too, which `guard_out` leaves: a jump
                             // to its pages goes on from it)
                             for (p, d) in c.old_files {
-                                if r.guard.iter().all(|(q, _)| *q != p) {
+                                let kept = r.guard.iter().any(|(q, _)| *q == p)
+                                    || self.stopped_files.iter().any(|(q, _)| *q == p);
+                                if !kept {
                                     r.guard.push((p, Some(d.to_vec())));
                                 }
                             }
