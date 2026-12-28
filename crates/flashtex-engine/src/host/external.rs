@@ -1492,12 +1492,16 @@ impl Job {
             _ => prog.to_path_buf(),
         };
         let mut cmd = match r.key.tool {
-            Tool::Biber => {
+            Tool::Biber if problem.is_none() => {
                 // (it takes instructions from the document: `super::contain`)
-                let c = super::contain::Contained::biber(&prog, &[], &scratch);
-                let mut cmd = Command::new(&c.program);
-                cmd.args(&c.args).envs(c.env);
-                cmd
+                match super::contain::Contained::biber(&prog, &[], &scratch) {
+                    Ok(c) => {
+                        let mut cmd = Command::new(&c.program);
+                        cmd.args(&c.args).envs(c.env);
+                        cmd
+                    }
+                    Err(e) => return (Err(e), String::new()),
+                }
             }
             _ => Command::new(&prog),
         };
@@ -1555,6 +1559,13 @@ impl Job {
             }
         };
         let terminal = std::fs::read_to_string(&term).unwrap_or_default();
+        let result = match (r.key.tool, result) {
+            (Tool::Biber, Ok(code)) => match super::contain::refused(code) {
+                Some(why) => Err(why.into()),
+                None => Ok(code),
+            },
+            (_, result) => result,
+        };
         (result, terminal)
     }
 

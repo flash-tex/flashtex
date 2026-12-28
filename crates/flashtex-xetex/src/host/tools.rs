@@ -20,7 +20,7 @@ use super::proc::{kill_group, Children};
 use flashtex_display_list::json::{obj, s as js, Json};
 use flashtex_display_list::kind;
 use flashtex_display_list::sha256::sha256;
-use flashtex_engine::host::contain::Contained;
+use flashtex_engine::host::contain::{self, Contained};
 use flashtex_engine::host::external::{self, Programs};
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -659,38 +659,55 @@ pub fn after_compile(
         // its outputs and a scratch directory (`flashtex_engine::host::contain`)
         let mut argv: Vec<OsString> = vec![];
         let mut scratch = None;
+        // why it did not start
+        let mut failed: Option<String> = None;
         let program;
         let prog = if r.tool == "biber" {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
             let name = format!("flashtex-biber-{}-{n}", std::process::id());
             let temp = std::env::temp_dir().join(name);
-            let _ = std::fs::create_dir_all(&temp);
             // (`.bcf`: rewritten as UTF-8 when it is not; `.rng`: the schema
             // of a biblatexml source)
             let writes = ["bbl", "blg", "bcf", "rng"]
                 .map(|e| job.output_dir.join(format!("{}.{e}", job.jobname)));
-            let c = Contained::biber(prog, &writes, &temp);
+            let c = std::fs::create_dir_all(&temp)
+                .map_err(|e| format!("{}: {e}", temp.display()))
+                .and_then(|()| Contained::biber(prog, &writes, &temp));
             scratch = Some(temp);
-            argv.extend(c.args);
-            env.extend((c.env.into_iter()).map(|(k, v)| (k, v.to_string_lossy().into_owned())));
-            program = c.program;
-            &program
+            match c {
+                Ok(c) => {
+                    argv.extend(c.args);
+                    let c_env = c.env.into_iter();
+                    env.extend(c_env.map(|(k, v)| (k, v.to_string_lossy().into_owned())));
+                    program = c.program;
+                    &program
+                }
+                Err(e) => {
+                    failed = Some(e);
+                    prog
+                }
+            }
         } else {
             prog
         };
         argv.extend(r.argv.iter().map(OsString::from));
-        let (code, ms) = run(
-            prog,
-            &argv,
-            &job.output_dir,
-            &env,
-            timeout,
-            children,
-            running,
-        );
+        let (code, ms) = if failed.is_some() {
+            (None, 0.0)
+        } else {
+            run(
+                prog,
+                &argv,
+                &job.output_dir,
+                &env,
+                timeout,
+                children,
+                running,
+            )
+        };
         if let Some(d) = scratch {
             let _ = std::fs::remove_dir_all(d);
+            failed = failed.or_else(|| contain::refused(code).map(String::from));
         }
         if running.lock().unwrap().cancelled {
             // stopped part way: its output is not the run's, nor remembered
@@ -703,7 +720,9 @@ pub fn after_compile(
         changed |= ch && code.is_some();
         let log_name = r.log.clone();
         let log_path = job.output_dir.join(&log_name);
-        let log = read_output(job, &log_name)
+        // (one that did not start left the last run's log)
+        let log = (failed.is_none().then(|| read_output(job, &log_name)))
+            .flatten()
             .map(|d| String::from_utf8_lossy(&d).into_owned())
             .unwrap_or_default();
         let msgs = match r.tool {
@@ -714,6 +733,7 @@ pub fn after_compile(
         let errors = msgs.iter().filter(|m| m.error).count();
         let warnings = msgs.len() - errors;
         let status = match code {
+            _ if failed.is_some() => "failed",
             None => "timeout",
             Some(_) if errors > 0 => "errors",
             Some(0) if warnings > 0 => "warnings",
@@ -738,26 +758,27 @@ pub fn after_compile(
             }
             send_json(out, kind::DIAGNOSTIC, &Json::Obj(j));
         }
-        send_json(
-            out,
-            kind::TOOL,
-            &obj([
-                ("id", Json::Int(job.id)),
-                ("event", js("done")),
-                ("tool", js(r.tool)),
-                ("file", js(r.file.clone())),
-                ("status", js(status)),
-                (
-                    "exit_code",
-                    code.map_or(Json::Null, |c| Json::Int(c as i64)),
-                ),
-                ("ms", Json::Num(ms)),
-                ("changed", Json::Bool(ch)),
-                ("warnings", Json::Int(warnings as i64)),
-                ("errors", Json::Int(errors as i64)),
-                ("log", js(log_path.to_string_lossy().into_owned())),
-            ]),
-        );
+        let mut done = vec![
+            ("id", Json::Int(job.id)),
+            ("event", js("done")),
+            ("tool", js(r.tool)),
+            ("file", js(r.file.clone())),
+            ("status", js(status)),
+            (
+                "exit_code",
+                code.map_or(Json::Null, |c| Json::Int(c as i64)),
+            ),
+            ("ms", Json::Num(ms)),
+            ("changed", Json::Bool(ch)),
+            ("warnings", Json::Int(warnings as i64)),
+            ("errors", Json::Int(errors as i64)),
+            ("log", js(log_path.to_string_lossy().into_owned())),
+        ];
+        if let Some(why) = failed {
+            done.push(("message", js(why)));
+        }
+        let done = done.into_iter().map(|(k, v)| (k.to_string(), v));
+        send_json(out, kind::TOOL, &Json::Obj(done.collect()));
     }
     (ran, changed)
 }
