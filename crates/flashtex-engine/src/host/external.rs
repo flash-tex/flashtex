@@ -1586,7 +1586,20 @@ impl Job {
             Tool::Biber => super::macho::thin_program(prog, &super::macho::default_cache()),
             _ => prog.to_path_buf(),
         };
-        let mut cmd = Command::new(&prog);
+        let mut cmd = match r.key.tool {
+            Tool::Biber if problem.is_none() => {
+                // (with limited access: `super::contain`)
+                match super::contain::Contained::biber(&prog, &[], &scratch) {
+                    Ok(c) => {
+                        let mut cmd = Command::new(&c.program);
+                        cmd.args(&c.args).envs(c.env);
+                        cmd
+                    }
+                    Err(e) => return (Err(e), String::new()),
+                }
+            }
+            _ => Command::new(&prog),
+        };
         match r.key.tool {
             Tool::Bibtex => {
                 cmd.arg(base);
@@ -1641,6 +1654,13 @@ impl Job {
             }
         };
         let terminal = std::fs::read_to_string(&term).unwrap_or_default();
+        let result = match (r.key.tool, result) {
+            (Tool::Biber, Ok(code)) => match super::contain::refused(code) {
+                Some(why) => Err(why.into()),
+                None => Ok(code),
+            },
+            (_, result) => result,
+        };
         (result, terminal)
     }
 
@@ -1972,7 +1992,10 @@ fn makeindex_args(tool: Tool, base: &str) -> Vec<String> {
 
 /// Run `cmd`; `Ok(Some(code))` when it exits (-1 when killed by a signal),
 /// `Ok(None)` when it ran out of time (it is killed then, and only it).
-fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<Option<i32>, String> {
+pub(super) fn run_with_timeout(
+    cmd: &mut Command,
+    timeout: Duration,
+) -> Result<Option<i32>, String> {
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     let t0 = Instant::now();
     loop {

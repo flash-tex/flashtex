@@ -1327,11 +1327,22 @@ fn s0_is_not_taken_where_document_is_patched() {
 /// reads the size of its `.out` before it writes the file, and after.)
 #[test]
 fn a_key_does_not_wait_for_the_pass_that_reads_a_new_aux() {
+    keys_while_a_new_aux_is_read("aux-waits", false);
+}
+
+/// The same in a document opened again from its persisted S₀, whose engine
+/// has no point after the format load: the pass has an engine of its own.
+#[test]
+fn a_key_after_a_reopen_does_not_wait_for_that_pass() {
+    keys_while_a_new_aux_is_read("aux-waits-reopened", true);
+}
+
+fn keys_while_a_new_aux_is_read(name: &str, reopened: bool) {
     if !texlive() {
         eprintln!("skipped: no TeX Live");
         return;
     }
-    let dir = scratch("aux-waits");
+    let dir = scratch(name);
     let para = "Words and more words that fill the page, again and again. ".repeat(60);
     let doc = |heading: &str, key: &str| {
         let body: String = (1..=120)
@@ -1346,17 +1357,24 @@ fn a_key_does_not_wait_for_the_pass_that_reads_a_new_aux() {
             .collect();
         format!(
             "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\usepackage{{hyperref}}\n\
-             \\begin{{document}}\nSee \\nameref{{s60}}.\n\\tableofcontents\n{body}\\end{{document}}\n"
+             \\InputIfFileExists{{main.pre}}{{}}{{}}\\newwrite\\w\n\\begin{{document}}\n\
+             See \\nameref{{s60}}.\n\\tableofcontents\n{body}\\immediate\\openout\\w=main.pre \
+             \\immediate\\write\\w{{\\string\\def\\string\\was{{{heading}}}}}\\end{{document}}\n"
         )
     };
     let (proj, out) = project(&dir, &doc("Same", ""));
     let files = || ["pdf", "aux", "toc"].map(|e| std::fs::read(format!("{out}/main.{e}")).ok());
+    let cache = dir.join("cache").to_string_lossy().into_owned();
     let env = |inproc: &'static str| {
-        [
+        let mut e = vec![
             ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
             ("FLASHTEX_UNICODE_INPROCESS", inproc),
             ("FLASHTEX_UNICODE_CONV_DEBUG", "1"),
-        ]
+        ];
+        if reopened {
+            e.push(("FLASHTEX_S0_CACHE", &cache));
+        }
+        e
     };
     let log = dir.join("host.err");
     let starts = || -> Vec<String> {
@@ -1368,16 +1386,38 @@ fn a_key_does_not_wait_for_the_pass_that_reads_a_new_aux() {
             .map(str::to_string)
             .collect()
     };
-    let h = start_with(&dir, &env("1"), &log);
-    let mut c = Client::connect(&h.sock).unwrap();
     let send = |c: &mut Client, id: i64, text: &str| {
         let mut r = request(id, &proj, &out);
         r.incremental = true;
         r.buffers = vec![("main.tex".into(), text.to_string())];
         c.compile(&r).unwrap();
     };
-    send(&mut c, 1, &doc("Same", ""));
-    assert_eq!(events(&mut c, 1).1.str_field("status"), Some("ok"));
+    let open = || {
+        let h = start_with(&dir, &env("1"), &log);
+        let mut c = Client::connect(&h.sock).unwrap();
+        send(&mut c, 1, &doc("Same", ""));
+        assert_eq!(events(&mut c, 1).1.str_field("status"), Some("ok"));
+        (h, c)
+    };
+    let (mut h, mut c) = open();
+    if reopened {
+        c.bye().unwrap();
+        // (it ends once S₀ is written)
+        let t = Instant::now();
+        while h.child.try_wait().unwrap().is_none() {
+            assert!(t.elapsed() < Duration::from_secs(120), "still running");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(h);
+        (h, c) = open();
+        assert_eq!(starts(), ["s0: page 0"]);
+    }
+    let whole = if reopened {
+        "fresh: page 0"
+    } else {
+        "format: page 0"
+    };
+    let first = starts().len();
     // (the client's pages; page 1 names the heading)
     let mut held = HeldPages { pages: vec![] };
     let mut firsts = vec![];
@@ -1392,7 +1432,7 @@ fn a_key_does_not_wait_for_the_pass_that_reads_a_new_aux() {
     send(&mut c, 2, &doc("Other", ""));
     for (id, key) in [(3, "x"), (4, "xy"), (5, "")] {
         // the pass from the format that reads the heading's new `.aux`
-        while !starts()[from..].iter().any(|s| s == "format: page 0") {
+        while !starts()[from..].iter().any(|s| s == whole) {
             let e = next(&mut c);
             assert!(!matches!(e, Event::Done(_)), "{e:?}");
         }
@@ -1417,10 +1457,10 @@ fn a_key_does_not_wait_for_the_pass_that_reads_a_new_aux() {
     let got = files();
     c.bye().unwrap();
     drop(h);
-    // (after each pass from the format but the first compile's: a key)
+    // (after each whole pass but the first compile's: a key)
     let starts = starts();
-    let after = starts.iter().skip(2).skip_while(|s| *s != "format: page 0");
-    let keys: Vec<&String> = after.filter(|s| *s != "format: page 0").collect();
+    let after = starts.iter().skip(first).skip_while(|s| *s != whole);
+    let keys: Vec<&String> = after.filter(|s| *s != whole).collect();
     assert!(keys.len() >= 3, "{starts:?}");
     let pages = |s: &str| s.strip_prefix("page: page ")?.parse::<usize>().ok();
     assert!(
@@ -3151,7 +3191,7 @@ impl HeldPages {
 }
 
 /// Protocol 3.1 for the Unicode host (docs/design/xetex/INCREMENTAL.md
-/// step 6): a client that asks `"incremental": true` keeps its pages across
+/// §2): a client that asks `"incremental": true` keeps its pages across
 /// compiles; the host sends only the pages whose frames changed (an
 /// unchanged compile none, an edit the pages from it on that differ) and
 /// says with `PAGES` which are current. After every compile the client's

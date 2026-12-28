@@ -2,10 +2,11 @@
 //! comes, so that a compile does not wait for the program to start, for
 //! kpathsea's start-up and for `xelatex.fmt` to be undumped.
 //!
-//! Every run of this host is a cold run in a process of its own
-//! (`compile`); until the Unicode host is resident and incremental
-//! (`docs/design/xetex/INCREMENTAL.md`), what each run does before it reads
-//! the document is the same at every keystroke: the process starts, kpathsea
+//! They are used only with `FLASHTEX_UNICODE_INPROCESS=0`, where every run
+//! is a cold run in a process of its own (`compile`). By default runs go on
+//! the resident engine (`inproc`) and there are no spares ([`Spares::off`]).
+//! What each cold run does before it reads the document is the same at every
+//! keystroke: the process starts, kpathsea
 //! reads `texmf.cnf` and the `ls-R` databases, the engine initializes its
 //! tables and undumps the 27 MB format, and the output reads `pdftex.map`.
 //! About half of a keystroke on a one-page article.

@@ -11,8 +11,8 @@
 //! else but file handles, and the load uses only `fmt_file` and, on its
 //! failure paths, `term_out`) and the C parts' state (`undumptounicode`,
 //! `undumpimagemeta`). So two loads of the same file from the same state
-//! leave the same state. The first load in a thread keeps an image of what
-//! it left: every nonzero chunk of the word space, the scalars spilled, and
+//! leave the same state. A load keeps an image of what
+//! it left (which loads do: below): every nonzero chunk of the word space, the scalars spilled, and
 //! the C state. A later load installs the image instead when
 //!
 //! * the format file is the same file, unchanged: the same path and identity
@@ -21,13 +21,13 @@
 //!   the identity the same before and after the image was taken; and
 //! * the state before it is the same: every nonzero chunk of the word space
 //!   (scalars spilled), compared word for word with a copy of the state
-//!   before the first load (5 MB for LaTeX), and the C state, by its
-//!   persisted encoding.
+//!   before the load the image was taken from (5 MB for LaTeX), and the C
+//!   state, by its persisted encoding.
 //!
 //! Anything else (another document's first line in the buffer, another
 //! clock, a changed format) is a miss: the format is loaded as before and
 //! the image replaced -- but only by a load whose first line (the job's
-//! command line) is the thread's previous load's: the job is loading again.
+//! command line) is that of the load before it: the job is loading again.
 //! So a host's warm-up and a document's first compile, which nothing could
 //! reuse yet, pay nothing; the first run of a document from the format after
 //! its first (a class-line edit, a cold restart) takes the image, and the
@@ -376,7 +376,7 @@ impl Globals {
     }
 }
 
-/// Forget the image (the tests).
+/// Forget the image (the idle trim, a mode that keeps none, the tests).
 pub fn forget() {
     IMAGE.with(|i| i.borrow_mut().take());
     PENDING.with(|p| p.borrow_mut().take());

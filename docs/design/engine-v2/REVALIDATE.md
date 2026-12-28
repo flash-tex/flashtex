@@ -257,13 +257,12 @@ Three ways reach such a read, each measured against scratch runs:
 
 - **The mark.** `pdftex::garbage` says that this run's memory may hold, in such words, what a
   scratch run would not. It is part of every checkpoint's host record (`ExtRecord::garbage`),
-  so restores, the convergence jump, persisted S₀ and S₁ carry it. Three things set it:
+  so restores, the convergence jump, persisted S₀ and S₁ carry it. Two things set it:
   - a comparison that held while the variable-size memory differed (`same_words`'s
     `LO_DIFFERED`): free cells, dead cells, nodes at other addresses, a destination's unset
     words, `rover`. It marks the old run's records and end (`Globals::taint_pending`,
     `carry_garbage`), which the compile goes on from;
-  - a BOX-MEMO replay (`bm_replay`);
-  - a `\setbox n=\copy n` that keeps its list (`flashtex_box_self`).
+  - a BOX-MEMO replay (`bm_replay`).
 
   One-word memory (`hi_mem_min` on) is left out, because a one-word node is
     written whole when it is made.

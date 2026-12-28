@@ -1,6 +1,6 @@
 //! The host's resident engine (`crate::resident`): runs of the engine on an
 //! engine thread of this process, instead of a child process per run
-//! (docs/design/xetex/INCREMENTAL.md §5 step 2).
+//! (docs/design/xetex/INCREMENTAL.md §1).
 //!
 //! The engine's display list comes to the compile through a socket pair, so
 //! a run's pages go through `compile::forward` as a child's do (the
@@ -13,7 +13,8 @@
 //! take turns on it ([`Shared::run`]).
 //!
 //! `FLASHTEX_UNICODE_INPROCESS=0` runs every compile in a child process
-//! instead, with hot spares (`spare.rs`), as before.
+//! instead, with hot spares (`spare.rs`). An export always runs in one
+//! (`compile::run_once`).
 
 use crate::fontmgr::FontCatalog;
 use crate::resident::{Engine, Fonts, Report, Spec};
@@ -415,9 +416,9 @@ impl Shared {
     }
 }
 
-/// Save the engine's S₀ to `path` if it is new (`Engine::save_s0`), after
-/// the runs queued before it.
 impl Shared {
+    /// Save the engine's S₀ to `path` if it is new (`Engine::save_s0`),
+    /// after the runs queued before it.
     pub fn save_s0(&self, path: PathBuf, root: PathBuf) {
         if let Ok(tx) = self.sender() {
             let _ = self.send(&tx, Req::SaveS0(path, root));

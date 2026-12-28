@@ -1,4 +1,7 @@
-//! Writing persisted S₀ files off the engine thread (lane COLD-FIXED).
+//! Writing the files a reopen starts from off the engine thread (lane
+//! COLD-FIXED): S₀, and at an idle moment S₁, its ladder's rungs and font
+//! map (`super::s1`) and the kept pages (`super::pages`). What is said of S₀
+//! here holds for each of them.
 //!
 //! The resident host saves S₀ after a full run (`--s0-cache`, DESIGN.md
 //! §5.1). Writing it (scanning the word space's chunks for zeros, the file,
@@ -12,23 +15,24 @@
 //! and the one being written (which stops between chunks and removes its
 //! temporary file); so the newest S₀ of a path is the one left on disk.
 //!
-//! **Crash safety.** A write goes to `PATH.PID.NANOS.tmp` (its own) and is renamed over `PATH`
-//! once complete and synced, so `PATH` is always a whole S₀ or the previous
+//! **Crash safety.** A write goes to `PATH.PID.NANOS.K.tmp` (its own) and is
+//! renamed over `PATH` once complete and synced, so `PATH` is always a whole S₀ or the previous
 //! one. A host killed with a write pending leaves the previous S₀ (or none):
 //! S₀ is a cache, and its key is checked whenever it is opened.
 //!
 //! **Memory.** The image is a copy of the word space's chunks (17–28 MB on
 //! the benchmark documents). A newer save of a path drops the pending one
-//! and stops the one being written, so at most two are alive, briefly. A
+//! and stops the one being written, so at most two of a path are alive,
+//! briefly; a ladder's rungs have a path each and may all wait here. A
 //! `lean` performance mode (Low Memory) does not use this thread: it writes
 //! each S₀ on the engine thread, as before, and frees the copy at once.
 //!
 //! **Readers.** Before the host opens a persisted S₀ it waits for that
 //! path's pending write ([`flush`]), so a reopen in this process finds what
-//! the last save wrote. A host that ends does not wait: as when the save ran
-//! on the engine thread, a save cut off at exit leaves the previous S₀ (the
-//! rename never happened), and the host's lifetime stays what the app
-//! expects.
+//! the last save wrote. A `--once` host that saves as it leaves waits for the
+//! pending writes, `leave::SAVE` at most (`super::leave`). Any other host
+//! that ends does not wait: a save cut off at exit leaves the previous S₀
+//! (the rename never happened).
 
 use super::S0Image;
 use std::collections::{HashMap, VecDeque};
