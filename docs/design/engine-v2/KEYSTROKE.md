@@ -10,14 +10,11 @@ linked below explain single mechanisms. It covers the pdfTeX engine and its host
 those of a compile from scratch of the same text. Everything below only decides how much work is
 skipped on the way there.
 
-**Known fault (2026-12-28).** With font expansion on (microtype), a line can keep the wrong word
-spacing after the document has settled, in the preview and in the PDF the engine wrote. When such a
-line misses its width by next to nothing, pdfTeX leaves its stretch unwritten, and the line shows
-what that memory held before. A compile from scratch and a run that put a remembered box back, or
-joined the last run, can hold different values there. #3449 removed the one trigger that a
-document with ordinary text had shown. Two generated documents made of such lines still settle with a
-wrong page. The fix is in work. `FLASHTEX_BOXMEMO=off` avoids only the part that comes from
-remembered boxes.
+**One difference from the PDF.** With font expansion on (microtype), pdfTeX never sets the word
+spacing of a line that misses its width by next to nothing. It prints whatever its memory held. The
+preview sets such a line without stretch, so on that line it can differ from an exported PDF
+([REVALIDATE.md §8.4](REVALIDATE.md#84-a-lines-unset-glue)). Counted in eight documents, it showed
+only in one made to provoke it, on 1 line of 126.
 
 ## The short version
 
@@ -172,7 +169,8 @@ says a key is waiting, at the next command.
   pages have come out unchanged (`PROTECT_PAGES`). So every key's own page reaches the screen, however
   fast the next one comes. A cancel stops it at any time.
 - **It may finish joining the last run** if it started 3 pages or more before the edit: up to 4 more
-  pages (`SETTLE_PAGES`), for as long again as the way there took, at least 30 ms.
+  pages (`SETTLE_PAGES`), or one more if that one is a stored page, for as long again as the way
+  there took, at least 30 ms.
 - **A jump nobody can stop waits** for the next key when the user is typing and it would not be over
   in time.
 
@@ -222,6 +220,8 @@ prepare. That is why typing after a reopen is slower than after a first open (DE
   compare every page, output file and the log. Each rule of section 4 has a case that fails without
   the rule's guard.
 - **Every fixture, nightly**: `scripts/engine-parity.sh soundness`.
+- **Forgotten state, in CI**: `tools/ci-guards/test_engine_statics.py` fails on a new Rust static
+  that nobody has classified as saved, compared or harmless. More than 100 older ones are still unreviewed.
 - **Longer edit sequences, on request**: `sweeps.yml`, and `edit-fuzz.yml` for random edits.
 - **Remembered boxes**: `FLASHTEX_BOXMEMO=verify` typesets each one as well and compares.
 - **Speed**: `tools/incr-bench/t7.py`, run by `scripts/t7-reference.sh`. DESIGN.md §12 has the results.
