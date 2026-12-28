@@ -53,10 +53,12 @@ use crate::generated::Globals;
 /// One access to a register or a control sequence's meaning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ev {
-    /// The `eqtb` location ([`key_of`]).
+    /// The `eqtb` location ([`key_of`]), a sparse register's element
+    /// ([`sa_key`]), or 0 for a group's end.
     pub key: u32,
     pub kind: u8,
-    /// `save_ptr` then (a definition's save, a restore's slot).
+    /// `save_ptr` then (a definition's save, a restore's slot); for a
+    /// sparse register, the group's level.
     pub slot: u32,
     /// A definition's value (a pointer's: the pointer).
     pub w: i32,

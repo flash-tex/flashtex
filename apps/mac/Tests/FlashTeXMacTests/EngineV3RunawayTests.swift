@@ -130,6 +130,49 @@ final class EngineV3RunawayTests: XCTestCase {
         XCTAssertEqual(s.hostStarts, 1)
     }
 
+    /// A window behind one that compiles: its opening and its edits run at
+    /// normal priority; the host goes to the background state, where a busy
+    /// Mac may hold it for minutes, only once nothing is waited for.
+    func testAWindowBehindOpensAndCompilesAtNormalPriority() async throws {
+        try EngineV3TestHost.require()
+        let m = ShellModel()
+        m.replaceProject(entryText: Self.good, named: "main.tex")
+        m.engineV3Enabled = true
+        m.autoCompile = true
+        let s = m.engineV3
+        s.inBackground = true
+        // The scheduler's priority, 4 in the background state (`getpriority`
+        // answers 0 for any other process, whatever its state).
+        func inBackgroundState() -> Bool? {
+            guard let pid = s.hostPID else { return nil }
+            let ps = Process(), out = Pipe()
+            ps.executableURL = URL(fileURLWithPath: "/bin/ps")
+            ps.arguments = ["-o", "pri=", "-p", String(pid)]
+            ps.standardOutput = out
+            guard (try? ps.run()) != nil else { return nil }
+            let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            ps.waitUntilExit()
+            return Int(text.trimmingCharacters(in: .whitespacesAndNewlines)).map { $0 <= 4 }
+        }
+        var whileRunning: [Bool?] = []
+        s.afterEvent = { out in if case .started = out { whileRunning.append(inBackgroundState()) } }
+        s.start(model: m)
+        defer { s.afterEvent = nil; s.stop() }
+        let ok = try await waitUntil("the opening", timeout: 120) { s.statusNote.hasPrefix("ok") && !s.compiling }
+        XCTAssertTrue(ok, s.statusNote)
+        XCTAssertEqual(whileRunning.first, false, "the opening: \(whileRunning)")
+        let idle = try await waitUntil("the background state", timeout: 10) { inBackgroundState() == true }
+        XCTAssertTrue(idle, "open, nothing waited for")
+        whileRunning = []
+        m.updateActiveText(Self.fixed)
+        let done = try await waitUntil("the edit", timeout: 120) { !whileRunning.isEmpty && !s.compiling }
+        XCTAssertTrue(done, s.statusNote)
+        XCTAssertEqual(whileRunning.first, false, "the edit: \(whileRunning)")
+        s.inBackground = false
+        let front = try await waitUntil("normal priority", timeout: 10) { inBackgroundState() == false }
+        XCTAssertTrue(front, "in front again")
+    }
+
     /// A Unicode host's engine is a process of its own: its time counts.
     func testTheHostsProcessorTimeCountsTheProcessesUnderIt() async throws {
         let p = Process()
