@@ -20,8 +20,10 @@
 //!   `big_switch` to the end of the job.
 //!
 //! What is *not* restored, because it lives outside the engine and is not
-//! the engine's state: files closed between two checkpoints keep what was
-//! last written to them (a re-run rewrites them), and kpathsea's caches.
+//! the engine's state: files first opened for output after the checkpoint
+//! (they keep what was last written until the re-run opens them), and
+//! kpathsea's caches. A file closed before the checkpoint and opened again
+//! after it is put back, or the restore is refused (`unrestorable`).
 
 use crate::arena::{Branch, CheckpointId, Fill, Spill};
 use crate::generated::globals::SCALAR_BYTES;
@@ -121,22 +123,24 @@ pub fn shift_out_pos(x: u64, len_id: u64, d: i64) -> u64 {
 /// closed before `rec`, what a later `\input` of it reads (a temporary file
 /// written, closed and read back, again and again: beamer's `.vrb`,
 /// fancyvrb's `VerbatimOut`). Restoring `rec` then cannot give the state it
-/// recorded; `None`: no such file. One rule for the restart point's
-/// walk-back (`Globals::restorable`) and the restores' refusal.
+/// recorded, unless the file is put back.
 ///
 /// Lane BEAMER: such a file closed at `rec`, whose instance there the run
 /// kept (`system::instances_at`: taken at its next `\openout`), is put back
 /// on disk by the restore, so `rec` is restorable after all: a deck's
 /// checkpoints between two fragile frames were all refused, and every edit
 /// past the first fragile frame restarted before it (the metropolis demo's
-/// last page: 30 pages re-typeset to reach it). `Ok`: what to put back.
+/// last page: 30 pages re-typeset to reach it). `Ok`: what to put back;
+/// `Err`: the file whose instance was not kept.
 fn rewritten_since(rec: &ExtRecord) -> Result<system::PutBack, String> {
     system::instances_at(rec.opens, &open_outputs(rec))
 }
 
 /// Why restoring `rec` cannot give the files the run had there: one
-/// `rewritten_since` cannot put back, or one a shell command after `rec`
-/// changed (`system::changed_by_command_since`, #2867). One rule for the
+/// `rewritten_since` cannot put back, one a shell command after `rec`
+/// changed (`system::changed_by_command_since`, #2867), a command before
+/// `rec` that is stale, or a file closed by `rec` that another program
+/// changed. `Ok`: what the restore puts back. One rule for the
 /// restart point's walk-back (`Globals::restorable`) and the restores'
 /// refusal.
 fn unrestorable(rec: &ExtRecord) -> Result<system::PutBack, String> {
@@ -245,7 +249,9 @@ pub enum Point {
     BeginDocument,
     /// After a `\shipout` (§5.2).
     Shipout,
-    /// After ~20 ms of engine time without one (§5.2: heavy pages).
+    /// After `Layer::timed_s` of engine time without one (20 ms by
+    /// default; §5.2: heavy pages), and before an edited line inside a
+    /// vertical box (`Layer::before_edited`).
     Timed,
     /// After `build_page` moved contributions to the current page, between
     /// shipouts (§5.2's checkpoints between pages, at §5.7's segment
@@ -285,8 +291,8 @@ pub enum Action {
     Stop,
 }
 
-/// Told about every checkpoint the hook takes after S₀ (L2-L4:
-/// `crate::incr`).
+/// Told about every checkpoint the hook takes, S₀ and the preamble's
+/// included (`crate::incr`).
 pub trait Observer {
     fn on_checkpoint(&mut self, g: &mut Globals, id: CheckpointId, why: Point) -> Action;
     /// A segment checkpoint is due while `Layer::segment_hold` holds them
@@ -354,7 +360,8 @@ const REQ_S0_WAIT: i32 = 11;
 const REQ_PREEMPT: i32 = 12;
 
 /// Bumped by the host's server thread whenever newer work for the engine
-/// arrives (a `COMPILE` queued, a `CANCEL`): lane T7-LAST12. A run looks at
+/// arrives (a `COMPILE` queued, a `CANCEL`, an `ATTEND`, a `--once` client
+/// gone): lane T7-LAST12. A run looks at
 /// it where it allocates a node (`dl_note_node`, thousands of times a
 /// millisecond, the output routine included) and, when it moved, asks for
 /// [`REQ_PREEMPT`]. Before this a running compile noticed newer work only at
@@ -435,10 +442,12 @@ struct Tail {
     removed: bool,
 }
 
-/// The old run's bytes of an output file from `base` on: read at the
-/// restore, or -- where the file system can clone a file in O(1) (APFS's
-/// `clonefile`) -- a clone of the whole file, read only if `redo_to` needs
-/// it. A restore then costs the same whatever the size of the PDF.
+/// The old run's bytes of an output file from `base` on. A file open at the
+/// restore target and not opened again since keeps them itself (`Kept`), so
+/// a restore costs the same whatever the size of the PDF. Any other file's
+/// are read at the restore or, where the file system can clone a file in
+/// O(1) (APFS's `clonefile`), a clone of the whole file is made, read only
+/// if `redo_to` needs it.
 enum TailBytes {
     /// The bytes, and the file they came from (whose spare buffer they
     /// return to when dropped).
@@ -526,20 +535,19 @@ impl Drop for TailBytes {
 }
 
 thread_local! {
-    /// The buffers of the last restore's output tails, by file, for the
-    /// next restore's tails of the same files (`TailBytes::take` where files
-    /// cannot be cloned: Linux). A 1,000-page preview PDF is 13-14 MB; a
-    /// fresh buffer each keystroke had the kernel map and zero it again,
-    /// once the host's heap was small enough for glibc to give the freed
-    /// one back (review of #1300: 9-12 ms at p95 of a plain-1000 restore,
-    /// against 2-5 ms with the old 5 GB heap).
+    /// The buffers of the last restore's output tails that were read
+    /// (`TailBytes::Read`), by file, for the next restore's tails of the
+    /// same files. A fresh buffer each keystroke had the kernel map and zero
+    /// it again, once the host's heap was small enough for glibc to give the
+    /// freed one back (review of #1300, when every restore read the PDF's
+    /// tail: 9-12 ms at p95 of a plain-1000 restore, against 2-5 ms).
     static SPARE_TAILS: std::cell::RefCell<std::collections::HashMap<String, Vec<u8>>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
 /// The most the spare tail buffers hold together. They are outside the undo
-/// logs' budget (DESIGN.md §5.2), so they are capped instead: a PDF larger
-/// than this reads into a fresh buffer each restore, as before.
+/// logs' budget (DESIGN.md §5.2), so they are capped instead: a buffer that
+/// does not fit is freed, and that file's next tail read into a fresh one.
 const SPARE_TAILS_MAX: usize = 64 << 20;
 
 /// Drop the spare tail buffers (a Low Memory mode's idle trim,
@@ -559,9 +567,9 @@ pub struct Pending {
     /// The old run's latest host state.
     live: ExtRecord,
     /// The old run's bytes of every file open for output at the restore
-    /// target or at the old run's end: (path, length at the target -- 0
-    /// if it was not open there --, the bytes from there on, open at the
-    /// target).
+    /// target or at the old run's end, or opened for output between them,
+    /// from the file's length at the target on (from 0 where it was not
+    /// open there, or was opened again).
     tails: Vec<Tail>,
     terminal_tail: (usize, Vec<u8>),
     /// The old run's diagnostics notes from the restore target on (their
@@ -685,7 +693,7 @@ pub struct Layer {
     pub shipout_times: Vec<f64>,
     /// What checkpoints cost, and what they hold.
     pub stats: Stats,
-    /// Told about every checkpoint after S₀.
+    /// Told about every checkpoint the hook takes.
     pub observer: Option<Box<dyn Observer>>,
     /// Take a checkpoint when this much engine time has passed without
     /// one (checked when a line is read: `system::input_ln`); 0 = never.
@@ -1261,7 +1269,7 @@ impl Globals {
     }
 
     /// Whether checkpoint `id` can be restored as far as the output files
-    /// go (`rewritten_since`): the restart point walks back past those that
+    /// go (`unrestorable`): the restart point walks back past those that
     /// cannot (`incr::Session::restart_point`).
     pub fn restorable(&mut self, id: CheckpointId) -> bool {
         // (the record's opens count alone: no copy of the record)
@@ -1274,8 +1282,7 @@ impl Globals {
     }
 
     /// Why [`restorable`](Self::restorable) says no (`None`: it does not):
-    /// the file reopened since whose instance there is not kept, or one a
-    /// later shell command changed.
+    /// `unrestorable`'s reason.
     pub fn unrestorable_why(&mut self, id: CheckpointId) -> Option<String> {
         match self.layer().records.iter().rev().find(|(i, _)| *i == id) {
             None => Some("no record".into()),
@@ -1794,10 +1801,6 @@ impl Globals {
         r
     }
 
-    /// Abandon the run since the last `restore`: back to the old run's
-    /// latest state, with its checkpoints, host records, output files,
-    /// terminal and read-set, as if the restore had not happened (L5: a
-    /// re-read of the `.aux` alone, `crate::incr`).
     /// Why `reattach_pending` cannot put the old run's files back (`None`:
     /// it can): a file whose first bytes its tail continues was changed by
     /// another program; a file it would write whole (or remove) that
@@ -1872,7 +1875,9 @@ impl Globals {
             .find_map(|t| system::outside_change(&t.path))
     }
 
-    /// Abandon the run since the last `restore` (see above). A tail kept
+    /// Abandon the run since the last `restore`: back to the old run's
+    /// latest state, with its checkpoints, host records, output files,
+    /// terminal and read-set, as if the restore had not happened. A tail kept
     /// in its file (`system::keep_tail`) gets back only the old bytes the
     /// abandoned run wrote over, then its old length (`put_back_kept`): this
     /// replaces #1608's deferred tails, which left the old bytes unwritten
@@ -2722,9 +2727,6 @@ impl Globals {
         l.s0_polling = false;
     }
 
-    /// Forget S₀, the `.aux` point and the `.aux` read's end, after a
-    /// restore to a checkpoint before them (a preamble edit; `crate::incr`):
-    /// the run takes them again where a run from the format does.
     /// What `forget_anchor` forgets, to put back after a run restored
     /// before the anchor was abandoned (`incr::Session::arm_window`).
     pub fn anchor_state(&mut self) -> AnchorState {
@@ -2759,6 +2761,9 @@ impl Globals {
         l.s0_polling = a.s0_polling;
     }
 
+    /// Forget S₀, the `.aux` point and the `.aux` read's end, after a
+    /// restore to a checkpoint before them (a preamble edit; `crate::incr`):
+    /// the run takes them again where a run from the format does.
     pub fn forget_anchor(&mut self) {
         let l = self.layer();
         l.s0_polling = false;
@@ -3245,8 +3250,6 @@ impl Globals {
         }
     }
 
-    /// Called by `system::input_ln` for every line read: request a
-    /// checkpoint when `timed_s` of engine time has passed since the last.
     /// An input file named `*.aux` was opened: inside `\document` (armed
     /// for S₀), and when asked for, request the `.aux` point.
     pub fn note_aux_open(&mut self, path: &str) {
@@ -3388,7 +3391,10 @@ impl Globals {
         .is_some()
     }
 
-    /// Before a line is read, from `f` (`None`: read already, by a replay).
+    /// Called for every line read, before it is read from `f` (`None`: read
+    /// already, by a replay): request a checkpoint when `timed_s` of engine
+    /// time has passed since the last, before an edited line inside a box
+    /// (`boxed_point_due`), or for a line of the preamble.
     pub fn maybe_request_timed_checkpoint(&mut self, f: Option<&mut system::AlphaFile>) {
         // A line of the main file, in the preamble: a checkpoint once it is
         // used up (`Point::PreambleLine`)
