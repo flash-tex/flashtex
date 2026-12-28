@@ -7,9 +7,10 @@ import XCTest
 /// macro loop before the first page holds the engine thread for good: every
 /// later edit queues behind it and the preview never recovers. The app
 /// bounds it as the old path did (`EngineV3StallBound`): while the host
-/// typesets a compile and runs no external tool, no message for 30 s (5 min
-/// after ⌘B; `FLASHTEX_V3_STALL_S` and ten times it in tests) stops the host,
-/// says so, and the next edit (or ⌘B) compiles on a fresh one. A long silent
+/// typesets a compile and runs no external tool, no message in 1 min of the
+/// host's processor time (5 min after ⌘B; `FLASHTEX_V3_STALL_S` and ten times
+/// it in tests) stops the host, says so, and the next edit (or ⌘B) compiles
+/// on a fresh one. A host that waits for its turn on a busy Mac is not stopped. A long silent
 /// tool phase (bibtex, makeindex and their compiles) is never stopped, and
 /// Stop Compile ends any compile. The host tests need a built `flashtex-host`
 /// and TeX Live (skipped otherwise).
@@ -67,21 +68,69 @@ final class EngineV3RunawayTests: XCTestCase {
         XCTAssertTrue(fixed, "the fixed text did not compile: \(s.statusNote)")
     }
 
+    /// A busy Mac: the host gets no processor time in the opening run (here
+    /// it is held with SIGSTOP), for longer than the bound. It is not
+    /// stopped, and the document opens when it runs again.
+    func testAnOpeningHeldBackLongerThanTheBoundStillOpens() async throws {
+        try EngineV3TestHost.require()
+        let m = ShellModel()
+        // (a counting loop before the first page, so the run cannot be over
+        // before it is held)
+        m.replaceProject(entryText: "\\documentclass{article}\n\\begin{document}\n{\\count255=0 \\loop\\advance\\count255 1 \\ifnum\\count255<3000000 \\repeat}\nGood text.\n\\end{document}\n", named: "main.tex")
+        m.engineV3Enabled = true
+        m.autoCompile = true
+        let s = m.engineV3
+        var held: Int32?
+        s.afterEvent = { [weak s] out in
+            guard case .started = out, held == nil, let pid = s?.hostPID else { return }
+            held = pid
+            kill(pid, SIGSTOP)
+        }
+        s.start(model: m)
+        defer { if let held { kill(held, SIGCONT) }; s.stop() }
+        let started = try await waitUntil("the opening run", timeout: 120) { held != nil }
+        XCTAssertTrue(started, s.statusNote)
+        try await Task.sleep(nanoseconds: 8_000_000_000) // twice the bound
+        XCTAssertTrue(s.compiling, "stopped while it had no processor time: \(s.statusNote)")
+        XCTAssertEqual(s.hostPID, held, "the same host")
+        kill(try XCTUnwrap(held), SIGCONT)
+        let ok = try await waitUntil("the first compile", timeout: 120) { s.statusNote.hasPrefix("ok") && !s.compiling }
+        XCTAssertTrue(ok, s.statusNote)
+        XCTAssertEqual(s.hostStarts, 1)
+    }
+
+    /// A Unicode host's engine is a process of its own: its time counts.
+    func testTheHostsProcessorTimeCountsTheProcessesUnderIt() async throws {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", "(while :; do :; done) & trap 'kill $!' TERM; wait"]
+        try p.run()
+        defer { p.terminate(); p.waitUntilExit() }
+        let burnt = try await waitUntil("half a second of work", timeout: 60) { (EngineV3HostProcess.cpuSeconds(pid: p.processIdentifier) ?? 0) > 0.5 }
+        XCTAssertTrue(burnt, "\(String(describing: EngineV3HostProcess.cpuSeconds(pid: p.processIdentifier)))")
+    }
+
     // MARK: the rule
 
-    func testTheBoundIs30sForTypingAnd5MinutesForCommandB() {
+    func testTheBoundIs1MinuteOfWorkForTypingAnd5ForCommandB() {
         env.set("FLASHTEX_V3_STALL_S", "") // no override: the shipped bounds
-        XCTAssertEqual(EngineV3StallBound.seconds(explicit: false), 30)
+        XCTAssertEqual(EngineV3StallBound.seconds(explicit: false), 60)
         XCTAssertEqual(EngineV3StallBound.seconds(explicit: true), 300)
         XCTAssertEqual(EngineV3StallBound.describe(300), "5 min")
         XCTAssertEqual(EngineV3StallBound.describe(30), "30 s")
-        func stop(_ silent: Double, explicit: Bool = false, tools: Bool = false, typesetting: Bool = true, exporting: Bool = false) -> Bool {
-            EngineV3StallBound.shouldStop(typesetting: typesetting, toolsRunning: tools, exporting: exporting, explicit: explicit, silentSeconds: silent)
+        func stop(_ worked: Double, silent: Double? = nil, explicit: Bool = false, tools: Bool = false, typesetting: Bool = true, exporting: Bool = false) -> Bool {
+            EngineV3StallBound.shouldStop(typesetting: typesetting, toolsRunning: tools, exporting: exporting, explicit: explicit,
+                                          workedSeconds: worked, silentSeconds: silent ?? worked)
         }
-        XCTAssertFalse(stop(29))
-        XCTAssertTrue(stop(31))
+        XCTAssertFalse(stop(59))
+        XCTAssertTrue(stop(61))
         XCTAssertFalse(stop(299, explicit: true), "⌘B: 5 min")
         XCTAssertTrue(stop(301, explicit: true))
+        // Short of processor time: silent for long, little work done.
+        XCTAssertFalse(stop(5, silent: 840), "the 592-page book on a loaded Mac: no page in 14 minutes")
+        XCTAssertTrue(stop(0, silent: 1201), "waiting for something that never comes")
+        XCTAssertFalse(stop(0, silent: 1201, explicit: true))
+        XCTAssertTrue(stop(0, silent: 1801, explicit: true))
         // Long silent phases that are not runaways are never stopped.
         XCTAssertFalse(stop(446, tools: true), "an external-tools round (INFDESC: makeindex and its compile, 446 s)")
         XCTAssertFalse(stop(3600, typesetting: false), "nothing typesetting (a compile queued, the host idle)")
