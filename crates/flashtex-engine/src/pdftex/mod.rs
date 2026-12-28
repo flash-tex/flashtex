@@ -112,7 +112,8 @@ thread_local! {
 /// a run from scratch would not (lane REVIEW): a comparison that let the
 /// variable-size memory differ (dead words, free cells, nodes at other
 /// addresses, a destination's unset words: `crate::incr`) kept the old
-/// run's, or a BOX-MEMO replay left out its call's scratch nodes. Of such
+/// run's, a BOX-MEMO replay left out its call's scratch nodes, or a box was
+/// taken as it stands instead of copied (`flashtex_box_self`). Of such
 /// words pdfTeX reads only a destination's, under a `\pdfsetmatrix`
 /// (`note_unset_read`). Part of every checkpoint's host record.
 pub fn garbage() -> bool {
