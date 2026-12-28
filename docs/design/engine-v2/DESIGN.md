@@ -1023,8 +1023,10 @@ Rules:
   - *Status 2026-11-01 (lane MULTI-WINDOW; #1926, #1928 and this PR):* every window is one
     project with its own model, engine session and `flashtex-host` (one host per project).
     A document already open comes forward instead of opening twice. The app reopens its
-    windows at launch. While the front window compiles, the hosts behind it run at Darwin
-    background priority. A restore starts the front window's host first and the others
+    windows at launch. While the front window compiles, the hosts behind it do idle work
+    (saves, preparation) at Darwin background priority; an opening or an edit's compile
+    behind it keeps normal priority (since 2026-12-28: in the background state, at a load
+    average of 45, a 41-page deck opened in 36 to 50 s instead of 3). A restore starts the front window's host first and the others
     after its first DONE. Measured on an M5 Pro: about 0.6 GB per host and 0.23 GB of app
     per 1,000-page project; no main-thread turn over 16 ms while typing with three windows open.
     Restoring 4 × 1,000-page projects at a load average of about 130, the front window's
