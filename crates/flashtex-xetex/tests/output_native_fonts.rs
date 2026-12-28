@@ -1,0 +1,70 @@
+//! Fonts XeTeX loads as native fonts that are not ordinary Unicode
+//! OpenType fonts. Every expected value is what TeX Live 2026's xetex and
+//! xdvipdfmx write for the same input. Needs TeX Live for the fonts;
+//! skipped without.
+
+use flashtex_pdf::reader::{Obj, PdfFile};
+use std::process::Command;
+
+/// `body` compiled without a format, beside a copy of TeX Live's
+/// `marvosym.ttf` named `é.ttf`: the log's bytes, the PDF's `/BaseFont`s
+/// without their tags, and the page's content stream.
+fn compile(name: &str, body: &str) -> Option<(Vec<u8>, String, String)> {
+    let Some(tl) = flashtex_engine::resolver::discover_texlive() else {
+        eprintln!("skipped: no TeX Live");
+        return None;
+    };
+    let dir = std::env::temp_dir().join(format!("flashtex-xetex-nf-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let kpse = Command::new(tl.bin.join("kpsewhich"))
+        .arg("marvosym.ttf")
+        .output()
+        .unwrap();
+    let marvosym = String::from_utf8(kpse.stdout).unwrap();
+    std::fs::copy(marvosym.trim(), dir.join("é.ttf")).expect("marvosym.ttf");
+    let page = "\\catcode`\\{=1 \\catcode`\\}=2 \\pdfpagewidth=612bp \\pdfpageheight=792bp\n";
+    std::fs::write(dir.join("i.tex"), format!("{page}{body}\n\\end\n")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_flashtex-xetex"))
+        .current_dir(&dir)
+        .env("SOURCE_DATE_EPOCH", "0")
+        .env("FORCE_SOURCE_DATE", "1")
+        .env("MKTEXTFM", "0")
+        .args(["-ini", "-etex", "-interaction=nonstopmode", "i.tex"])
+        .output()
+        .expect("run flashtex-xetex");
+    let log = std::fs::read(dir.join("i.log"))
+        .unwrap_or_else(|_| panic!("no log:\n{}", String::from_utf8_lossy(&out.stderr)));
+    let bytes = std::fs::read(dir.join("i.pdf")).expect("the PDF");
+    let pdf = PdfFile::parse(&bytes).unwrap();
+    let page = pdf.pages().unwrap()[0];
+    let mut fonts: Vec<String> = pdf
+        .page_fonts(page)
+        .values()
+        .map(|f| {
+            f.get("BaseFont")
+                .and_then(Obj::as_name)
+                .unwrap()
+                .to_string()
+        })
+        .map(|n| n.split_once('+').map_or(n.clone(), |(_, n)| n.to_string()))
+        .collect();
+    fonts.sort();
+    let content = String::from_utf8_lossy(&pdf.page_content(page).unwrap()).into_owned();
+    let _ = std::fs::remove_dir_all(&dir);
+    Some((log, fonts.join(" "), content))
+}
+
+/// A font whose only `cmap` is a symbol one (Wingdings, Marvosym) was
+/// refused, and its text missing from the PDF and the preview.
+#[test]
+fn a_symbol_fonts_glyphs_are_drawn() {
+    let Some((_, fonts, content)) = compile(
+        "symbol",
+        "\\font\\a=\"[marvosym.ttf]\" \\shipout\\hbox{\\a \\XeTeXglyph20 \\XeTeXglyph 5}",
+    ) else {
+        return;
+    };
+    assert_eq!(fonts, "MarVoSym");
+    assert!(content.contains("[<00140005>]TJ"), "{content}");
+}
