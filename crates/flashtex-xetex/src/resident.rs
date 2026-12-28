@@ -1,5 +1,5 @@
 //! The resident engine: runs of the Unicode engine in its host's own
-//! process (docs/design/xetex/INCREMENTAL.md §5 steps 2 and 3; DESIGN.md
+//! process (docs/design/xetex/INCREMENTAL.md; DESIGN.md
 //! §5.1), one after another, instead of a process per run.
 //!
 //! * **The format is loaded once.** A run's work before it reads the
@@ -23,7 +23,8 @@
 //! * **Pages.** After S₀, a run takes a checkpoint after each shipout
 //!   (`crate::ckpt::PageCk`); a compile whose S₀ holds restarts from the
 //!   newest one that what changed leaves valid ([`Engine::restart_page`]),
-//!   sends the pages before it again and runs on to the end.
+//!   sends the pages before it that the client lacks, and runs on until its
+//!   state is the last run's again (`crate::conv`), or to the end.
 //! * **Exits return.** `final_end` and the other exits unwind to [`Engine::run`]
 //!   with [`EngineExit`] instead of ending the process (`system::exit_process`).
 //! * **The terminal is captured** (no standard input: a run that asks for a
@@ -730,9 +731,9 @@ pub struct Engine {
     /// The native fonts' faces and mappings, kept across runs
     /// (`crate::native::cache`).
     loads: Arc<std::sync::Mutex<crate::native::cache::LoadCache>>,
-    /// The convergence measurement (`crate::conv`): the last complete
-    /// run's pages, and the `eqtb` pointer entries of each checkpoint
-    /// restored.
+    /// The convergence test's (`crate::conv`): the last complete run's
+    /// pages (kept with `FLASHTEX_UNICODE_CONV_DEBUG` only, to check its
+    /// claims), and the `eqtb` pointer entries of each checkpoint restored.
     last_pages: Vec<Arc<crate::out::doc::Built>>,
     eqtb_pointers: HashMap<CheckpointId, (Arc<Vec<i32>>, Arc<crate::iso::Bodies>)>,
     /// Where the user edits (the retention's cursor, `ckpt::thin`): the
@@ -1961,10 +1962,6 @@ impl Engine {
         };
         let t_check = std::time::Instant::now();
         let dl_on = spec.dl.is_some() && env_on("FLASHTEX_SOURCE_MAP");
-        // The user's files as they are before the run reads any: where the
-        // edit is looked for now, and the next run's (read once, before
-        // the restore reopens a file: an edit saved while this run reads
-        // is a change from them the next run sees).
         // no kept state for this command: the document's S₀ from its file
         let mut opened_note = None;
         if let Some(p) = &spec.s0_file {
@@ -1978,6 +1975,10 @@ impl Engine {
                 });
             }
         }
+        // The user's files as they are before the run reads any: where the
+        // edit is looked for now, and the next run's (read once, before
+        // the restore reopens a file: an edit saved while this run reads
+        // is a change from them the next run sees).
         let mut texts_then = self.keep_pages.then(|| self.texts_now());
         // a run that goes on inside a file reads on in the text compared
         // here, not in what a save made of the file since (the next compile
@@ -2120,7 +2121,7 @@ impl Engine {
         // cancelled before it converges puts them back
         let mut later_pages: Vec<PageCk> = vec![];
         let mut aside: Option<Aside> = None;
-        // the convergence measurement: the edits and what changed
+        // the convergence test's: the edits and what changed
         // (no test where a jump could save fewer than two pages,
         // `conv::Globals::conv_test`: then nothing is kept for one)
         let (from, newest) = match start {
@@ -2861,8 +2862,8 @@ impl Engine {
                 format,
             });
         }
-        // S₀, from a run that went on to its end (a cancelled run's journal
-        // is whole up to S₀, which is all the key reads)
+        // S₀, from a cancelled run too (its journal is whole up to S₀, which
+        // is all the key reads)
         match taken {
             Some(Ok(t)) => match crate::ckpt::make_key(&t, self.clock, &line) {
                 Ok(k) => {
