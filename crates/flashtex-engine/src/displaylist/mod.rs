@@ -322,6 +322,10 @@ struct State {
     /// The text each user file's spans are numbered in (`set_span_text`,
     /// `catch_up`), by the path `file_paths` names it by.
     span_texts: HashMap<String, std::sync::Arc<Vec<u8>>>,
+    /// By file id: the text of a file at the last compile that ran to its
+    /// end, and the line of each of its spans there, once an edit has moved
+    /// them (`follow_text`).
+    lines_before: HashMap<u32, (std::sync::Arc<Vec<u8>>, Vec<(u32, u32)>)>,
     /// The last page or form emitted at each index, with what it was made
     /// from (`Memo`): a stream shipped again from the same inputs -- a
     /// document's next `.aux` pass, the unchanged pages a restart re-runs --
@@ -438,6 +442,7 @@ impl State {
             capture: None,
             cwd: std::env::current_dir().ok(),
             span_texts: HashMap::new(),
+            lines_before: HashMap::new(),
             memo: HashMap::new(),
             kept_pending: Vec::new(),
             kept_reads: HashMap::new(),
@@ -1251,6 +1256,7 @@ pub fn restore_names(n: Names) -> Result<(), String> {
         st.files = n.files;
         st.file_paths = n.file_paths;
         st.retired = n.retired;
+        st.lines_before.clear();
         st.span_ids = SpanIndex::default();
         for (i, &(f, l)) in n.spans.iter().enumerate() {
             let id = i as u32 + 1;
@@ -1851,9 +1857,42 @@ pub fn catch_up(name: &str, now: &std::sync::Arc<Vec<u8>>) {
     if std::sync::Arc::ptr_eq(&had, now) || had.as_slice() == now.as_slice() {
         return;
     }
-    let (from, old_end, new_end) = crate::host::line_change(&had, now);
-    move_lines(&path, from, old_end, new_end);
-    set_span_text(&path, now.clone());
+    follow_text(&path, &had, now, crate::host::line_change(&had, now));
+}
+
+/// The spans of the file at `path` go from the lines of `old` to those of
+/// `new`, by `change` ([`move_lines`]'s lines). Back at the text of the last
+/// compile that ran to its end, each is on its line there again: a file cut
+/// and put back on disk before a run read it is no change to that run, which
+/// keeps its pages. The spans of the cut lines stayed where they were, so
+/// moving them by the lines put back would send them past their own.
+pub fn follow_text(
+    path: &str,
+    old: &std::sync::Arc<Vec<u8>>,
+    new: &std::sync::Arc<Vec<u8>>,
+    change: (u32, u32, u32),
+) {
+    let file = |st: &State| st.file_paths.iter().position(|p| p == path);
+    // (as many lines as before: every span stays on its line)
+    if change.1 != change.2 {
+        with(|st| {
+            if let Some(f) = file(st).map(|i| i as u32 + 1) {
+                st.keep_lines(f, old);
+            }
+        });
+    }
+    move_lines(path, change.0, change.1, change.2);
+    with(|st| {
+        if let Some(f) = file(st).map(|i| i as u32 + 1) {
+            st.put_lines_back(f, new);
+        }
+    });
+    set_span_text(path, new.clone());
+}
+
+/// A compile ran to its end: its pages are the ones kept from here on.
+pub fn compile_ended() {
+    with(|st| st.lines_before.clear());
 }
 
 /// The run reads the file `name` (a journal path) as a text whose lines from
@@ -1896,6 +1935,38 @@ pub fn move_lines(path: &str, from: u32, old_end: u32, new_end: u32) {
 }
 
 impl State {
+    /// The lines of file `f`'s spans in `text`, unless kept since the last
+    /// compile that ran to its end (`follow_text`).
+    fn keep_lines(&mut self, f: u32, text: &std::sync::Arc<Vec<u8>>) {
+        let spans = &self.spans;
+        self.lines_before.entry(f).or_insert_with(|| {
+            let of_f = spans.iter().enumerate().filter(|(_, at)| at.0 == f);
+            let lines = of_f.map(|(i, at)| (i as u32 + 1, at.1)).collect();
+            (text.clone(), lines)
+        });
+    }
+
+    /// File `f`'s spans on the lines `keep_lines` found, if `now` is the
+    /// text it found them in. (The ones made since stay where they are.)
+    fn put_lines_back(&mut self, f: u32, now: &[u8]) {
+        let Some((text, lines)) = self.lines_before.get(&f) else {
+            return;
+        };
+        if text.as_slice() != now {
+            return;
+        }
+        for &(id, line) in lines {
+            self.spans[id as usize - 1].1 = line;
+        }
+        self.span_ids.clear_from(f, 0);
+        for id in 1..=self.spans.len() as u32 {
+            let (file, line) = self.spans[id as usize - 1];
+            if file == f && !self.is_retired(id) {
+                self.span_ids.insert_new(f, line, id);
+            }
+        }
+    }
+
     /// `move_lines` for file `f`. Every span of the file on a line from
     /// `from` on is retired (before `old_end`) or moved (from `old_end` on,
     /// to a line from `new_end` on), and no other span's line is that high,
@@ -5532,6 +5603,44 @@ mod tests {
         assert_eq!(src.spans, vec![(c, 1, 17)]);
         assert!(src.files.is_empty(), "the reader has the file already");
         assert!(peer.moved_spans().is_none());
+        DL.with(|d| *d.borrow_mut() = None);
+    }
+
+    /// Lines cut and put back while no compile ran to its end: the spans of
+    /// the pages kept name their lines again, and the reader is told so.
+    #[test]
+    fn spans_of_lines_cut_and_put_back_name_them_again() {
+        DL.with(|d| *d.borrow_mut() = Some(Box::new(State::new())));
+        let text = |t: &str| std::sync::Arc::new(t.as_bytes().to_vec());
+        let (all, cut) = (text("a\nb\nc\nd\ne\n"), text("a\ne\n"));
+        let path = "/p/main.tex";
+        let spans: Vec<u32> = with(|st| {
+            let f = st.file_id(path.as_bytes());
+            (1..=5).map(|line| st.span_id(f, line)).collect()
+        })
+        .unwrap();
+        let lines = || -> Vec<u32> {
+            let at = spans.iter().map(|&s| span_location(s).unwrap().1);
+            at.collect()
+        };
+        let mut peer = Peer {
+            span_shift: true,
+            ..Peer::default()
+        };
+        peer.sources_for(&spans);
+        follow_text(path, &all, &cut, (2, 5, 2));
+        assert_eq!(lines(), [1, 2, 3, 4, 2]);
+        let made = with(|st| st.span_id(1, 2)).unwrap();
+        assert_eq!(made, spans[4], "the last line's span");
+        follow_text(path, &cut, &all, (2, 2, 5));
+        assert_eq!(lines(), [1, 2, 3, 4, 5]);
+        assert!(!peer.moved().is_empty());
+        assert!(peer.spans.iter().all(|(&s, &at)| at == (1, s)));
+        // (a compile without the lines ran to its end: its pages are kept)
+        follow_text(path, &all, &cut, (2, 5, 2));
+        compile_ended();
+        follow_text(path, &cut, &all, (2, 2, 5));
+        assert_eq!(span_location(spans[4]), Some((1, 5)));
         DL.with(|d| *d.borrow_mut() = None);
     }
 
