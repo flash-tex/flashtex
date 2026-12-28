@@ -70,7 +70,7 @@ struct DocumentKindIndicator: View {
         if !declared.isEmpty {
             let active = kinds.kind(of: model.activePath)
             Text(active == .bibliography ? "bibliography (declared)" : "\(declared.count) bibliography source\(declared.count == 1 ? "" : "s")")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(DS.Colors.textSecondary)
                 .help(kinds.status)
                 .accessibilityIdentifier("document-kind-indicator")
         }

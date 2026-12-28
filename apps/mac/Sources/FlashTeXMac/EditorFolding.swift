@@ -573,7 +573,7 @@ extension EditorFoldStore {
         let font = tv.font ?? NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
         let attrs: [NSAttributedString.Key: Any] = [
             .font: font,
-            .foregroundColor: NSColor.tertiaryLabelColor,
+            .foregroundColor: EditorThemeRuntime.color(.comment),
         ]
         let ellipsis = "…" as NSString
         let inset = tv.textContainerInset

@@ -389,7 +389,7 @@ final class SignatureHelpPanel: NSPanel {
         pattern.setAccessibilityIdentifier("signature-help-pattern")
         content.addSubview(pattern)
         doc.font = NSFont.systemFont(ofSize: 11)
-        doc.textColor = .secondaryLabelColor
+        doc.textColor = DS.NSColors.textSecondary
         doc.lineBreakMode = .byWordWrapping
         doc.usesSingleLineMode = false
         doc.maximumNumberOfLines = Self.docLines
@@ -414,7 +414,7 @@ final class SignatureHelpPanel: NSPanel {
                        range: NSRange(location: 0, length: min((info.head as NSString).length, (text as NSString).length)))
         if let active {
             s.addAttributes([.font: NSFont.monospacedSystemFont(ofSize: 12, weight: .bold),
-                             .foregroundColor: NSColor.controlAccentColor,
+                             .foregroundColor: DS.Accent.text,
                              .underlineStyle: NSUnderlineStyle.single.rawValue], range: active)
         }
         return s
