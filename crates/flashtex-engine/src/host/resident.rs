@@ -2661,6 +2661,13 @@ impl Engine {
             waiting() || cut.is_some_and(|(s, l)| s == nth && n + 1 >= l)
         };
         let done = (!s0 || self.save_s0(&waiting)) && (!s1 || self.save_s1(&waiting));
+        let kept = self.doc.as_ref().filter(|_| done).and_then(|d| {
+            let (key, files) = d.session.rewritten()?;
+            Some(super::outs::keep(&self.s0_path(&d.job)?, key, &files))
+        });
+        if let Some(Err(e)) = kept {
+            eprintln!("flashtex-host: keeping the files a run rewrites: {e}");
+        }
         let (n, last, longest) = looks.get();
         server::say(&format!(
             "flashtex-host: {}",

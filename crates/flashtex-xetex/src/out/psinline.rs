@@ -56,6 +56,17 @@ impl<M: Metrics> Device for Builder<'_, M> {
         s.gs.ctm = m.then(&s.gs.ctm);
         s.gs.dev_ctm = m.then(&s.gs.dev_ctm);
     }
+
+    fn is_font(&mut self, name: &[u8]) -> bool {
+        self.doc.fonts.is_font_name(name)
+    }
+
+    fn show(&mut self, name: &[u8], size: f64, s: &[u8], x: f64, y: f64) -> Result<f64, String> {
+        let unit = super::pdfdev::dvi2pts();
+        let font = self.doc.fonts.locate_named(name, (size / unit) as i32);
+        let width = self.set_string(font, s, (x / unit) as i32, (y / unit) as i32);
+        Ok(width * size)
+    }
 }
 
 impl<M: Metrics> Builder<'_, M> {
@@ -67,7 +78,7 @@ impl<M: Metrics> Builder<'_, M> {
 
     /// `pdf_dev_grestore`: ` Q`, dvipdfmx's own (its `RESTORE` item
     /// counted as one, the fonts reset); false with nothing saved.
-    fn dpx_grestore(&mut self) -> bool {
+    pub(super) fn dpx_grestore(&mut self) -> bool {
         let s = self.cur();
         let ok = s.dev_restore();
         if ok {
@@ -106,6 +117,37 @@ impl<M: Metrics> Builder<'_, M> {
         .exec(code, x, y);
         self.doc.pst.ps_stack = stack;
         r
+    }
+
+    /// `mps_include_page` for a MetaPost picture with text: a form, made
+    /// as `pdf:bxobj` makes one, about the current point.
+    pub(super) fn mps_form(&mut self, name: Vec<u8>, data: &[u8]) -> Result<u32, String> {
+        let (bbox, body) = super::mpost::picture(data)?;
+        let depth = self.streams.len();
+        self.begin_form(name.clone(), bbox.map(fx));
+        // (its text widens no link's box, and what it writes is the form's,
+        // not this special's on the page)
+        let tracking = self.doc.tracking.take();
+        let written = self.dpx_buf.take();
+        let mut stack = Vec::new();
+        let r = Ps {
+            dev: self,
+            stack: &mut stack,
+        }
+        .run(body);
+        self.doc.tracking = tracking;
+        self.grestore_to(0);
+        self.dpx_buf = written;
+        self.dpx_reset_fonts = false;
+        if let Err(e) = r {
+            self.streams.truncate(depth);
+            return Err(format!("Errors occured while interpreting MPS file: {e}"));
+        }
+        self.end_form(None);
+        match self.doc.named.get(&name) {
+            Some(super::doc::Named::Form(id)) => Ok(*id),
+            _ => Err("a form without a name".into()),
+        }
     }
 
     /// What follows a run that failed or left the stack changed.

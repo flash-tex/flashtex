@@ -295,6 +295,10 @@ pub enum Action {
 /// included (`crate::incr`).
 pub trait Observer {
     fn on_checkpoint(&mut self, g: &mut Globals, id: CheckpointId, why: Point) -> Action;
+    /// Whether newer work waits, whatever the run is protected to.
+    fn newer_waits(&self) -> bool {
+        false
+    }
     /// A page was shipped after which no checkpoint could be taken.
     fn on_page_without_checkpoint(&mut self, _g: &mut Globals) {}
     /// A segment checkpoint is due while `Layer::segment_hold` holds them
@@ -394,8 +398,87 @@ pub fn take_restore_steps() -> [u64; 5] {
 static HINTED: (std::sync::Mutex<()>, std::sync::Condvar) =
     (std::sync::Mutex::new(()), std::sync::Condvar::new());
 
+/// Whether the running engine is to look how long it has gone without a
+/// checkpoint (`Globals::flashtex_end_long_run`): set [`LOOK_AFTER`] after
+/// newer work came. A macro that calls itself without end reaches no
+/// checkpoint, and the host answered nothing any more
+/// (`\newcommand{}` in a beamer deck's preamble, on the way to
+/// `\newcommand{\name}`; pdfTeX never ends there either).
+static LOOK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const LOOK_AFTER: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Engine time without a page (before S₀: without a checkpoint) after which
+/// newer work ends a run, at least and at most: between them, a quarter more
+/// than the longest time a run of this process took over a page
+/// ([`SLOWEST`]: up to 2.4 s for one of `\ce` formulas), the most while none
+/// is known. The checkpoints on the way to a page do not count: an
+/// environment without its `\end` took hundreds while it read the rest of a
+/// book into one box, and none could stop the run, which had not come to the
+/// page typed on.
+const LONG_PAGE_S: (f64, f64) = (0.2, 3.0);
+
+/// The same for a run from the format until its first checkpoint, late in
+/// the preamble.
+const LONG_START_S: (f64, f64) = (1.0, 9.0);
+
+/// A page slower than any before is given up too, and starts again with the
+/// next key: every so many runs given up in a row ([`GIVEN_UP`]), one gets
+/// [`LONG_PAGE_S`]'s most, twice that the next time, and so on up to
+/// [`LONGEST_S`] (the app ends a host that was silent for a minute of
+/// processor time).
+const PATIENT_EACH: u32 = 8;
+const LONGEST_S: f64 = 40.0;
+
+/// The longest time over a page, and to a first checkpoint, in microseconds
+/// of engine time (0: none yet).
+static SLOWEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SLOWEST_START: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Runs given up in a row, none getting past the page the last one was given
+/// up on ([`GIVEN_UP_AT`], the pages it had shipped).
+static GIVEN_UP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static GIVEN_UP_AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How long a run may go on.
+fn long_run_s(from_start: bool) -> f64 {
+    use std::sync::atomic::Ordering::Relaxed;
+    let (known, (least, most)) = if from_start {
+        (&SLOWEST_START, LONG_START_S)
+    } else {
+        (&SLOWEST, LONG_PAGE_S)
+    };
+    let once = match known.load(Relaxed) {
+        0 => most,
+        us => (1.25 * us as f64 / 1e6).clamp(least, most),
+    };
+    let n = GIVEN_UP.load(Relaxed);
+    if n % PATIENT_EACH == PATIENT_EACH - 1 {
+        (most * f64::from(1u32 << (n / PATIENT_EACH).min(6))).min(LONGEST_S)
+    } else {
+        once
+    }
+}
+
+/// Set [`LOOK`] in a while (one timer at a time).
+fn look_later() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    static WAITS: AtomicBool = AtomicBool::new(false);
+    if WAITS.swap(true, SeqCst) {
+        return;
+    }
+    let timer = || {
+        std::thread::sleep(LOOK_AFTER);
+        WAITS.store(false, SeqCst);
+        LOOK.store(true, SeqCst);
+    };
+    if std::thread::Builder::new().spawn(timer).is_err() {
+        WAITS.store(false, SeqCst);
+    }
+}
+
 /// Newer work may be waiting for the engine (the host's server thread).
 pub fn hint_preempt() {
+    look_later();
     PREEMPT_HINT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // (taken, so that a waiter that has just asked is waiting by now)
     drop(HINTED.0.lock().unwrap_or_else(|e| e.into_inner()));
@@ -707,6 +790,14 @@ pub struct Layer {
     pub timed_at_objects: bool,
     /// When the last checkpoint was taken.
     pub last_checkpoint: Option<std::time::Instant>,
+    /// The thread's CPU time when the last page was shipped (before S₀: when
+    /// the last checkpoint was taken), or when the run started.
+    pub last_page_cpu: f64,
+    /// Whether this run has taken a checkpoint or started from one.
+    pub has_checkpoint: bool,
+    /// The run was left in the middle of a command, for newer work
+    /// (`Globals::flashtex_end_long_run`).
+    pub given_up: bool,
     /// When the last timed checkpoint due was held back
     /// (`Observer::take_held_timed`): the next is due `timed_s` later.
     pub timed_held_at: Option<std::time::Instant>,
@@ -1835,6 +1926,18 @@ impl Globals {
         a < b && v[a..b].iter().any(|k| k == key)
     }
 
+    /// The abandoned run died and set output files aside
+    /// (`system::remove_output`): those the old run's tails are of are put
+    /// back, to be written over with its bytes (`reattach_pending`).
+    pub fn revive_pending_outputs(&mut self) {
+        let paths: Vec<String> = self
+            .layer_ref()
+            .and_then(|l| l.pending.as_ref())
+            .map(|p| p.tails.iter().map(|t| t.path.clone()).collect())
+            .unwrap_or_default();
+        system::revive_removed(&paths);
+    }
+
     fn reattach_blocked_(&mut self) -> Option<String> {
         let p = self.layer_ref()?.pending.as_ref()?;
         // (a tail kept from 0 -- a file the old run opened after the
@@ -2866,6 +2969,63 @@ impl Globals {
         None
     }
 
+    /// Whether to look how long the run has gone without a checkpoint
+    /// (changes/checkpoint.ch, `end_token_list`).
+    #[inline(always)]
+    pub fn flashtex_long_run(&self) -> bool {
+        LOOK.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Leave a run that has gone too long without a page while newer
+    /// work waits ([`long_run_s`]). It is left in the middle of a command, so
+    /// nothing goes on from here: `Layer::given_up`.
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_end_long_run(&mut self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        LOOK.store(false, Relaxed);
+        let Some(l) = self.layer_ref().filter(|l| l.observer.is_some()) else {
+            return;
+        };
+        let limit = long_run_s(!l.has_checkpoint);
+        let ran = crate::os::thread_cpu_s() - l.last_page_cpu;
+        if ran < limit {
+            look_later();
+            return;
+        }
+        if let Some(o) = l.observer.as_ref().filter(|o| o.newer_waits()) {
+            GIVEN_UP.fetch_add(1, Relaxed);
+            GIVEN_UP_AT.store(o.shipped(), Relaxed);
+            if std::env::var_os("FLASHTEX_INCR_DEBUG").is_some() {
+                eprintln!(
+                    "[ckpt] {ran:.2} s without a page, limit {limit:.2}: left for newer work"
+                );
+            }
+            self.layer().given_up = true;
+            std::panic::resume_unwind(Box::new(StopRun));
+        }
+    }
+
+    /// The run has shipped a page, or taken a checkpoint before S₀: its time
+    /// (`flashtex_end_long_run`) starts again.
+    fn note_progress(&mut self, page: bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let l = self.layer();
+        let now = crate::os::thread_cpu_s();
+        let took = ((now - l.last_page_cpu).max(0.0) * 1e6) as u64;
+        let from_start = !std::mem::replace(&mut l.has_checkpoint, true);
+        l.last_page_cpu = now;
+        if from_start {
+            SLOWEST_START.fetch_max(took, Relaxed);
+        } else if page {
+            SLOWEST.fetch_max(took, Relaxed);
+        }
+        let shipped = l.observer.as_ref().map_or(0, |o| o.shipped());
+        if page && shipped >= GIVEN_UP_AT.load(Relaxed) {
+            GIVEN_UP.store(0, Relaxed);
+        }
+    }
+
     /// Look at [`PREEMPT_HINT`] (`dl_note_node`): when it moved since this
     /// thread last looked, ask for [`REQ_PREEMPT`] at the next `big_switch`
     /// of a run that takes segment checkpoints (where newer work can stop
@@ -2934,7 +3094,10 @@ impl Globals {
                     self.take_s0_point();
                 }
             }
-            REQ_SHIPOUT => self.hook_checkpoint(Point::Shipout),
+            REQ_SHIPOUT => {
+                self.note_progress(true);
+                self.hook_checkpoint(Point::Shipout)
+            }
             // (asked for before a BOX-MEMO span began: still asked for, and
             // taken at the first command after the span, where a replay of
             // the span, which runs no command, leaves it asked for too)
@@ -3111,6 +3274,7 @@ impl Globals {
                 }
             }
             REQ_NOTE_SHIPOUT => {
+                self.note_progress(true);
                 let l = self.layer();
                 let t = l.run_started.map_or(0.0, |s| s.elapsed().as_secs_f64());
                 l.shipout_times.push(t);
@@ -3236,6 +3400,10 @@ impl Globals {
                     .retain(|(i, _)| Some(*i) == s0 || Some(*i) == aux);
                 l.seconds += t.elapsed().as_secs_f64();
                 l.last_checkpoint = Some(std::time::Instant::now());
+                if l.s0.is_none() || why == Point::BeginDocument {
+                    self.note_progress(false);
+                }
+                let l = self.layer();
                 l.lines_at_checkpoint = l.lines;
                 if why == Point::BeginDocument && l.stop_at_s0 {
                     std::panic::resume_unwind(Box::new(system::EngineExit(-1)));
@@ -3605,6 +3773,8 @@ impl Globals {
         let l = self.layer();
         l.run_started = Some(std::time::Instant::now());
         l.last_checkpoint = l.run_started;
+        l.last_page_cpu = crate::os::thread_cpu_s();
+        l.given_up = false;
         l.timed_held_at = None;
         l.shipout_times.clear();
         let r = std::panic::catch_unwind(AssertUnwindSafe(|| f(self)));
@@ -3643,6 +3813,7 @@ impl Globals {
     /// (tex.web §1337's tail: `main_control`, `final_cleanup`,
     /// `close_files_and_terminate`).
     pub fn resume_to_end(&mut self) -> Result<ExitStatus, String> {
+        self.layer().has_checkpoint = true;
         self.catch_exit(|g| {
             g.ckpt_resuming = true;
             g.main_control();

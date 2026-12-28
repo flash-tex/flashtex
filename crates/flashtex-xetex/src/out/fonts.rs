@@ -37,7 +37,7 @@
 //! §5.1), and the pages using it are flagged INCOMPLETE.
 
 use super::agl::Agl;
-use super::fontmap::{enc_name, parse_enc, FontMap, MapIndex};
+use super::fontmap::{enc_name, parse_enc, FontMap, MapIndex, MapMode};
 use super::vf::{sqxfw, Tfm, Vf, VfFontDef};
 use flashtex_display_list::json::Json;
 use flashtex_display_list::sha256::{hex, sha256, Sha256};
@@ -71,7 +71,13 @@ pub struct FontCache {
     /// What `type1c::load` made of each Type 1 program, by the program's
     /// address (its `Arc` kept with it, so no other program has it).
     type1: Mutex<HashMap<usize, KeptType1>>,
+    /// Each Type 1 font used as a native font, made an OpenType font
+    /// ([`super::t1native`]), by the Type 1 program's SHA-256.
+    native_type1: Mutex<HashMap<[u8; 32], Made>>,
 }
+
+/// A font program made from another, and its SHA-256.
+type Made = (Arc<Vec<u8>>, [u8; 32]);
 
 /// [`FontCache::type1`]: the program and what loading it made.
 type KeptType1 = (Arc<Vec<u8>>, Arc<Result<super::type1c::Loaded, String>>);
@@ -146,6 +152,12 @@ impl FaceData {
     }
 }
 
+fn make_native_type1(program: &[u8]) -> Result<Made, String> {
+    let made = super::t1native::opentype(program)?;
+    let sha = sha256(&made);
+    Ok((Arc::new(made), sha))
+}
+
 /// A face's key in [`FontCache`]: its program's SHA-256 and its index.
 pub fn face_key(sha: &[u8; 32], index: u32) -> [u8; 32] {
     flashtex_display_list::resource::opentype_font_key(sha, index, &[])
@@ -216,6 +228,18 @@ impl FontCache {
         l
     }
 
+    /// Type 1 `program` (whose SHA-256 is `sha`) as the OpenType font a
+    /// native font is drawn from, made once.
+    fn native_type1(&self, program: &[u8], sha: &[u8; 32]) -> Result<Made, String> {
+        let mut kept = self.native_type1.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(m) = kept.get(sha) {
+            return Ok(m.clone());
+        }
+        let made = make_native_type1(program)?;
+        kept.insert(*sha, made.clone());
+        Ok(made)
+    }
+
     /// Face `index` of `program` (whose SHA-256 is `sha`), parsed once.
     pub fn face(&self, sha: &[u8; 32], program: &Arc<Vec<u8>>, index: u32) -> Arc<FaceData> {
         let key = face_key(sha, index);
@@ -263,8 +287,12 @@ impl FontCache {
     pub fn retain(&self, used: &HashSet<String>) {
         let mut programs = self.programs.lock().unwrap_or_else(|e| e.into_inner());
         programs.retain(|p, _| used.contains(p));
-        let shas: HashSet<[u8; 32]> = programs.values().map(|(_, _, h)| *h).collect();
+        let mut shas: HashSet<[u8; 32]> = programs.values().map(|(_, _, h)| *h).collect();
         drop(programs);
+        let mut made = self.native_type1.lock().unwrap_or_else(|e| e.into_inner());
+        made.retain(|from, _| shas.contains(from));
+        shas.extend(made.values().map(|(_, h)| *h));
+        drop(made);
         self.faces
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1062,6 +1090,25 @@ impl Fonts {
         }
     }
 
+    /// `x:fontmapfile` / `pdf:mapfile` (`\pdfmapfile`): `[+-]file`. An
+    /// `Err` where there is no such map file, which changes nothing.
+    pub fn map_file(&mut self, arg: &[u8]) -> Result<(), String> {
+        let (mode, name) = MapMode::of(arg);
+        let end = name.iter().position(u8::is_ascii_whitespace);
+        let name = String::from_utf8_lossy(&name[..end.unwrap_or(name.len())]).into_owned();
+        if name.is_empty() {
+            return Err("No fontmap file specified.".into());
+        }
+        let data = find_suffixed(&name, ".map", Format::Map)
+            .and_then(|p| std::fs::read(p).ok())
+            .ok_or_else(|| format!("Couldn't open font map file \"{name}\"."))?;
+        self.font_map();
+        if let Some(m) = self.map.as_mut() {
+            m.apply_file(mode, &data);
+        }
+        Ok(())
+    }
+
     fn add(&mut self, key: [u8; 32], info: Json, program: Arc<Vec<u8>>, kind: ResKind) -> u16 {
         if let Some(&id) = self.by_key.get(&key) {
             return id;
@@ -1183,6 +1230,18 @@ impl Fonts {
         let Some((program, sha)) = self.read_program(&path) else {
             return self.missing(&path, format!("cannot read the font file {path}"));
         };
+        let (program, sha) = if super::t1native::is_pfb(&program) {
+            let made = match &self.cache {
+                Some(c) => c.native_type1(&program, &sha),
+                None => make_native_type1(&program),
+            };
+            match made {
+                Ok(m) => m,
+                Err(e) => return self.missing(&path, format!("{path}: {e}")),
+            }
+        } else {
+            (program, sha)
+        };
         let data = self.face_data(&sha, &program, n.index);
         let font = match &data.font {
             Ok(f) => f,
@@ -1190,6 +1249,10 @@ impl Fonts {
         };
         let cff = font.outlines == flashtex_pdf::truetype::Outlines::Cff;
         let upm = font.units_per_em;
+        let ps_name = super::ttsimple::ps_font_name(&program, n.index).map_or_else(
+            || font.postscript_name.clone(),
+            |n| String::from_utf8_lossy(&n).into_owned(),
+        );
         let mut advances = data.advances.clone();
         let vmetrics = (n.flags & XDV_FLAG_VERTICAL != 0).then(|| data.vmetrics(&program, n.index));
         if let Some(a) = vmetrics.as_ref().and_then(|v| v.dvi_advances()) {
@@ -1212,7 +1275,7 @@ impl Fonts {
             ),
             ("variations".into(), Json::Arr(vec![])),
             ("family".into(), Json::Str(family)),
-            ("ps_name".into(), Json::Str(font.postscript_name.clone())),
+            ("ps_name".into(), Json::Str(ps_name.clone())),
             ("file".into(), Json::Str(path.clone())),
             ("program_sha256".into(), Json::Str(hex(&sha))),
             ("program_bytes".into(), Json::Int(program.len() as i64)),
@@ -1225,7 +1288,7 @@ impl Fonts {
                 path,
                 index: n.index,
                 cff,
-                ps_name: font.postscript_name.clone(),
+                ps_name,
                 sha,
             },
         );
@@ -1420,13 +1483,40 @@ impl Fonts {
                 tfm: Some(tfm),
                 ..self.load_tfm(&t)
             },
-            Err(e) => self.missing(&name, format!("TFM font {name}: {e}")),
+            Err(e) => self.stops(&name, format!("TFM font {name}: {e}"), e),
         };
         self.located[id] = Loaded {
             def: FontDef::Tfm(t),
             ..loaded
         };
         id
+    }
+
+    /// mpost.c's `mp_setfont`: the font a MetaPost picture names, at `size`
+    /// (DVI units), located as a virtual font's own fonts are.
+    pub fn locate_named(&mut self, name: &[u8], size: i32) -> FontRef {
+        let same =
+            |l: &Loaded| matches!(&l.def, FontDef::Tfm(t) if t.name == name && t.size == size);
+        if let Some(id) = self.located.iter().position(same) {
+            return FontRef::Located(id);
+        }
+        let d = VfFontDef {
+            name: name.to_vec(),
+            ..VfFontDef::default()
+        };
+        let id = self.locate(&d, size);
+        let l = &self.located[id];
+        match (&l.problem, l.vf) {
+            (Some(_), _) => {}
+            (None, Some(v)) => self.select_vf(v),
+            (None, None) => self.locate_dev(FontRef::Located(id)),
+        }
+        FontRef::Located(id)
+    }
+
+    /// mpost.c's `is_fontname`.
+    pub fn is_font_name(&mut self, name: &[u8]) -> bool {
+        self.font_map().get(name).is_some() || self.tfm_file(name).is_ok()
     }
 
     /// The VF file of font `name` (`kpse_vf_format`), read once.
@@ -1474,21 +1564,21 @@ impl Fonts {
     /// The font program map entry `e` names for a TFM font.
     fn load_entry(&mut self, t: &TfmDef, e: super::fontmap::MapEntry) -> Loaded {
         let tfm = String::from_utf8_lossy(&t.name).into_owned();
-        let Some(ff) = e
+        // (fill_in_defaults: an entry without a font file means the TFM's
+        // name)
+        let ff = e
             .font_file
             .as_ref()
-            .map(|f| String::from_utf8_lossy(f).into_owned())
-        else {
-            return self.missing(
-                &tfm,
-                format!("TFM font {tfm}: the map entry names no font file"),
-            );
-        };
+            .map_or_else(|| tfm.clone(), |f| String::from_utf8_lossy(f).into_owned());
         let is_t1 = ff.ends_with(".pfb") || ff.ends_with(".pfa") || !ff.contains('.');
         if !is_t1 {
             return self.load_truetype(t, &tfm, &e, &ff);
         }
-        let Some(path) = flashtex_engine::system::find_file(&ff, Format::Type1) else {
+        let Some(path) = find_suffixed(&ff, ".pfb", Format::Type1) else {
+            // (`lmroman10-regular`, a name that says no format)
+            if !ff.contains('.') {
+                return self.load_truetype(t, &tfm, &e, &ff);
+            }
             let names = map_encoding(&e).ok().flatten();
             let why = format!("TFM font {tfm}: cannot find {ff}");
             return self.load_pk(t, &tfm, &ff, names, why);
@@ -1589,8 +1679,7 @@ fn map_encoding(
         return Ok(None);
     };
     let enc = String::from_utf8_lossy(file).into_owned();
-    let data =
-        flashtex_engine::system::find_file(&enc, Format::Enc).and_then(|p| std::fs::read(p).ok());
+    let data = find_suffixed(&enc, ".enc", Format::Enc).and_then(|p| std::fs::read(p).ok());
     let names = data.as_deref().and_then(parse_enc).ok_or(enc)?;
     // (no `/Name`: a NULL xdvipdfmx would crash on; the file's)
     let name = data
@@ -1615,14 +1704,14 @@ impl Fonts {
     ) -> Loaded {
         // pdf_font_open_type1c: the file as an OpenType font, else as a
         // TrueType one, if it is a CFF font
-        let otf = flashtex_engine::system::find_file(ff, Format::OpenType)
-            .or_else(|| flashtex_engine::system::find_file(ff, Format::TrueType))
+        let otf = find_suffixed(ff, ".otf", Format::OpenType)
+            .or_else(|| find_suffixed(ff, ".ttf", Format::TrueType))
             .and_then(|path| Some((self.read_program(&path)?, path)))
             .filter(|((program, _), _)| super::cffsimple::open(program, 0).is_some());
         if let Some(((program, sha), path)) = otf {
             return self.load_type1c(t, tfm, e, program, sha, path);
         }
-        let found = flashtex_engine::system::find_file(ff, Format::TrueType)
+        let found = find_suffixed(ff, ".ttf", Format::TrueType)
             .and_then(|path| Some((self.read_program(&path)?, path)))
             .filter(|((program, _), _)| super::ttsimple::is_truetype(program, 0));
         let Some(((program, sha), path)) = found else {
@@ -1788,11 +1877,15 @@ impl Fonts {
     /// output...") when a page first selects it. Under FlashTeX's confined
     /// reads (its own mode) the font is only noted and the PDF is made.
     fn no_physical(&mut self, tfm: &str, problem: String) -> Loaded {
+        let stop = "Cannot proceed without .vf or \"physical\" font for PDF output...";
+        self.stops(tfm, problem, stop.into())
+    }
+
+    /// A font xdvipdfmx stops at with `stop`.
+    fn stops(&mut self, tfm: &str, problem: String, stop: String) -> Loaded {
         let mut l = self.missing(tfm, problem);
         if !flashtex_engine::system::reads_are_confined() {
-            l.locate = Locate::Fatal(
-                "Cannot proceed without .vf or \"physical\" font for PDF output...".into(),
-            );
+            l.locate = Locate::Fatal(stop);
         }
         l
     }
@@ -1950,13 +2043,10 @@ pub fn builtin_encoding(program: &[u8]) -> Vec<Vec<u8>> {
     } else {
         program
     };
-    let map = flashtex_pdf::type1::builtin_encoding(clear);
-    (0..256)
-        .map(|c| {
-            map.get(&(c as u8))
-                .map(|n| n.as_bytes().to_vec())
-                .unwrap_or_else(|| b".notdef".to_vec())
-        })
+    super::type1c::builtin_encoding(clear)
+        .unwrap_or_else(|| vec![None; 256])
+        .into_iter()
+        .map(|n| n.unwrap_or_else(|| b".notdef".to_vec()))
         .collect()
 }
 

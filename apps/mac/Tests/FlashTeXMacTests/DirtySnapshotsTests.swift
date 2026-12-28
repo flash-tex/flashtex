@@ -262,7 +262,8 @@ final class DirtySnapshotsTests: XCTestCase {
         XCTAssertEqual(model.preserveDirtyBuffers(reason: "again").map(\.file).sorted(), [main.path, chapter.path].sorted())
         XCTAssertEqual(model.dirtySnapshots.read(for: two)?.text, "Two, edited.\n", "a clean member is not kept; its earlier snapshot is left for an explicit decision")
         XCTAssertNil(model.preserveDirtyText("Two.\n", at: two, reason: "same as disk"))
-        XCTAssertNil(model.dirtySnapshots.read(for: two), "a text equal to disk is not dirty and clears the stale entry")
+        XCTAssertEqual(model.dirtySnapshots.read(for: two)?.text, "Two, edited.\n", "nor does a text equal to disk take it away")
+        model.dirtySnapshots.remove(for: two)
 
         // Detach with unsaved edits: session memory plus the store.
         model.updateActiveText("Two, edited twice.\n")
