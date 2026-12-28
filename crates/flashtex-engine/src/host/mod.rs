@@ -33,6 +33,7 @@
 //! those chunks, 16 KB-aligned, which are mapped copy-on-write (copied in
 //! where they cannot be mapped).
 
+pub mod contain;
 pub mod crash;
 pub mod damaged;
 pub mod diag;
