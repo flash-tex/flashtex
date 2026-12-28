@@ -1035,9 +1035,9 @@ final class ShellModel {
         autosaveWork?.cancel()
         autosaveWork = nil
         guard !autosaveHeldForQuit else { return } // Don't Save answered (AppDelegate.confirmQuit)
-        // A buffer with no file keeps a crash draft instead, whatever the
-        // setting (UntitledDrafts.swift); never a Save panel.
-        guard documentURL == nil || EditorPreferences.shared.autosave else { return }
+        // Also with autosave off: the pass then only keeps a copy for after a
+        // crash (`keepWhatNoSaveWrites`; UntitledDrafts.swift for a buffer
+        // with no file), never a Save panel.
         let item = DispatchWorkItem { [weak self] in self?.performAutosave(inBackground: true) }
         autosaveWork = item
         guard !autosaveSuppressed else { return } // flushPendingAutosave() performs it, on demand
@@ -1079,6 +1079,7 @@ final class ShellModel {
         // behind would make a later, unrelated busy spell restart the helper
         // at once, the very thing the deferral prevents (S-REVIEW on #2443).
         if documentURL == nil { autosaveDeferral = nil; keepUntitledDraft(); return } // UntitledDrafts.swift
+        keepWhatNoSaveWrites() // DirtySnapshots.swift
         guard EditorPreferences.shared.autosave else { autosaveDeferral = nil; return }
         // A save whose reply is still outstanding (it outlived its wait):
         // the file layer rebinds a busy helper, which would drop that late

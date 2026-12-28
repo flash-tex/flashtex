@@ -296,7 +296,7 @@ final class ProjectScaffoldState {
                 guard let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) else { continue }
                 let snapshot = DirtySnapshot(file: url.standardizedFileURL.path, text: text, diskSha256: nil, savedAt: Date(),
                                              reason: "its text before New Project replaced it")
-                guard model.dirtySnapshots.write(snapshot) != nil else {
+                guard model.storeSnapshot(snapshot) != nil else {
                     note = "Not created: the current text of \(rel) could not be kept (\(model.dirtySnapshots.lastError ?? "snapshot store not writable"))."
                     return .stopped(.refused("snapshot not kept"))
                 }

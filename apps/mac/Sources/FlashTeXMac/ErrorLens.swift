@@ -192,8 +192,8 @@ final class ErrorLensPainter {
     private func clip(_ text: String, to width: CGFloat, attrs: [NSAttributedString.Key: Any]) -> String {
         guard (text as NSString).size(withAttributes: attrs).width > width else { return text }
         var s = text
-        while s.count > 8, (s as NSString).size(withAttributes: attrs).width > width { s = String(s.dropLast(2)) }
-        return s.count > 8 ? String(s.dropLast()) + "…" : String(s.prefix(1)) // no room for a word: the mark alone
+        while s.count > 8, (s + "…" as NSString).size(withAttributes: attrs).width > width { s = String(s.dropLast(2)) }
+        return s.count > 8 ? s + "…" : String(s.prefix(1)) // no room for a word: the mark alone
     }
 }
 
