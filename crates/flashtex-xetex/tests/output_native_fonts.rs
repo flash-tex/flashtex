@@ -118,3 +118,23 @@ fn the_systems_own_faces_are_not_found_by_name() {
     let log = String::from_utf8_lossy(&log);
     assert!(log.contains("\nAB.\n"), "{log}");
 }
+
+/// A Type 1 font named as a native font: its text was missing from the PDF
+/// and the preview, and its kerns, which are in its AFM file, from the
+/// paragraph.
+#[test]
+fn a_type1_font_is_a_native_font_with_its_afms_kerns() {
+    let Some((log, fonts, content)) = compile(
+        "type1",
+        "\\font\\a=\"[cmr10.pfb]\" \\setbox0=\\hbox{\\a AVAWA. To}
+\\immediate\\write16{ex \\the\\fontdimen5\\a, wd \\the\\wd0}
+\\shipout\\box0",
+    ) else {
+        return;
+    };
+    let log = String::from_utf8_lossy(&log);
+    assert!(log.contains("\nex 4.31pt, wd 53.32pt\n"), "{log}");
+    assert_eq!(fonts, "CMR10-Identity-H");
+    let want = "[<0043>111<0058>111<0043>111<0059>111<00430030>-332<0056>82<0071>]TJ";
+    assert!(content.contains(want), "{content}");
+}
