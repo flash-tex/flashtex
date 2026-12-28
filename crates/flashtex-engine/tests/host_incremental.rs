@@ -2290,6 +2290,149 @@ fn a_slow_page_after_the_one_typed_on_holds_no_key() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A macro that calls itself without end never comes to a checkpoint, where
+/// newer work stops a run (`\newcommand{}` in a beamer preamble, typed on
+/// the way to `\newcommand{\name}`): the host answered no key any more. The
+/// next key ends the run (`Globals::flashtex_end_long_run`), and the one
+/// that takes the macro out again finds the document as it was. So it does
+/// after a box left open that takes the rest of the document into memory
+/// (`\begin{theorem}`, typed): the engine made the whole document again
+/// without replays (`capacity::take_rerun`), and the last good run was gone.
+#[test]
+fn a_key_ends_a_run_that_cannot_be_the_result() {
+    let fill = "\\edef\\big{\\big\\big}".repeat(19);
+    let endless = [
+        "\\def\\on{\\on}\\on ",
+        "\\loop\\iftrue\\repeat ",
+        "\\def\\on{\\message{on}\\on}\\on ",
+        "\\def\\on{\\immediate\\write-1{on}\\on}\\on ",
+    ];
+    // (calls replayed first, or the overflow is pdfTeX's own: as in
+    // `a_run_that_replayed_and_runs_out_of_main_memory_is_compiled_again`)
+    let measure = "\\def\\kloop{\\ifnum\\count200<20000 \\advance\\count200 1 \\kern0.1pt \\expandafter\\kloop\\fi}\
+        \\def\\measure{\\begingroup\\setbox0\\hbox{\\count200=0 \\kloop}\\global\\dimen1=\\wd0 \\endgroup}\
+        \\measure\\measure\\measure";
+    let swallows = format!("{measure}\\setbox0\\vbox\\bgroup\\def\\big{{0123456789}}{fill} ");
+    for typed in endless.into_iter().chain([&*swallows]) {
+        a_key_after(typed);
+    }
+}
+
+/// Only newer work ends such a run: a page that takes far longer than a run
+/// may go without a checkpoint is typeset to its end when nobody types.
+#[test]
+fn a_slow_page_is_finished_when_no_key_waits() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-slow-page");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    write_book(&proj, 3);
+    let host = start_host("sl");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    compile(&mut c, &mut view, &req(1, &proj, &out, "main.tex"));
+    let text = std::fs::read_to_string(proj.join("ch2.tex")).unwrap();
+    let at = text.find("end of paragraph 9.").unwrap() as u64;
+    let key = |id: i64, offset: u64, insert: &str| {
+        let mut r = req(id, &proj, &out, "main.tex");
+        r.edits = vec![Edit {
+            path: "ch2.tex".into(),
+            offset,
+            delete: 0,
+            insert: insert.into(),
+        }];
+        r
+    };
+    let slow = "\\count255=0 \\loop\\setbox0\\hbox{x}\\advance\\count255 by 1 \\ifnum\\count255<9000000 \\repeat ";
+    // a key while it runs: the run is left, and the key's own, with nobody
+    // typing, is not
+    c.compile(&key(2, at, slow)).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    c.compile(&key(3, at + slow.len() as u64, "x")).unwrap();
+    let _ = edit_fuzz::receive(&mut c, &mut view, None);
+    let done = edit_fuzz::receive(&mut c, &mut view, None).done;
+    assert_eq!(done.str_field("status"), Some("ok"), "{done}");
+    eprintln!("slow page: {done}");
+    let (p2, o2) = snapshot(&base, &proj, &out, "sls");
+    let scratch = start_host("sls");
+    let what = "the slow page";
+    compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", what);
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+fn a_key_after(typed: &str) {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-endless");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    write_book(&proj, 3);
+    let host = start_host_env("el", &[("FLASHTEX_BOXMEMO_NAMES", "measure")]);
+    let (tell, told) = std::sync::mpsc::channel();
+    let (sock, p, o, typed) = (host.1.clone(), proj.clone(), out.clone(), typed.to_string());
+    // (without the fix no answer comes: the host ends with this function)
+    std::thread::spawn(move || {
+        let mut c = Client::connect(&sock).unwrap();
+        let mut view = View::default();
+        for id in 1..=2 {
+            compile(&mut c, &mut view, &req(id, &p, &o, "main.tex"));
+        }
+        let left = |view: &View| {
+            let read = |f: &str| std::fs::read(o.join(f)).unwrap();
+            let mut log = read("main.log");
+            // (its first line has the time)
+            log.drain(..log.iter().position(|&b| b == b'\n').unwrap());
+            (view.count, read("main.aux"), read("main.pdf"), log)
+        };
+        let before = left(&view);
+        let at = std::fs::read_to_string(p.join("ch2.tex")).unwrap();
+        let at = at.find("end of paragraph 9.").unwrap() as u64;
+        let key = |id: i64, delete: usize, insert: &str| {
+            let mut r = req(id, &p, &o, "main.tex");
+            r.edits = vec![Edit {
+                path: "ch2.tex".into(),
+                offset: at,
+                delete: delete as u64,
+                insert: insert.into(),
+            }];
+            r
+        };
+        c.compile(&key(3, 0, &typed)).unwrap();
+        loop {
+            match c.next_event().unwrap().expect("host closed the connection") {
+                Event::Started(d) if d.int_field("id") == Some(3) => break,
+                _ => {}
+            }
+        }
+        c.compile(&key(4, typed.len(), "")).unwrap();
+        let first = edit_fuzz::receive(&mut c, &mut view, None);
+        assert_eq!(first.done.str_field("status"), Some("cancelled"));
+        let second = edit_fuzz::receive(&mut c, &mut view, None);
+        assert_eq!(second.done.str_field("status"), Some("ok"));
+        // (the last good run came back whole: nothing is typeset)
+        assert_eq!(second.done.str_field("mode"), Some("unchanged"));
+        assert!(left(&view) == before, "not as it was: {}", second.done);
+        let (p2, o2) = snapshot(p.parent().unwrap(), &p, &o, "els");
+        let scratch = start_host("els");
+        compare_with_scratch(&scratch.1, &view, &p, &o, &p2, &o2, "main.tex", &typed);
+        let _ = c.bye();
+        tell.send(()).unwrap();
+    });
+    told.recv_timeout(std::time::Duration::from_secs(120))
+        .expect("the host answered the next key");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A run that came a long way and rejoined the old pages just after the page
 /// typed on is not stopped by the next key, so it does not wait for one: the
 /// key then waited too, to 250 ms after the key before.
