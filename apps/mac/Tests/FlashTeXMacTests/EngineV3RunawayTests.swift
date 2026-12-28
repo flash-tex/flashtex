@@ -446,6 +446,34 @@ final class EngineV3RunawayTests: XCTestCase {
         XCTAssertEqual(m.engineV3Diagnostics, rows, "nor does it replace the current cycle's rows")
     }
 
+    /// ⌘B while the host starts again after such a loop is that host's first
+    /// compile, with ⌘B's long limit.
+    func testCommandBWhileTheHostStartsAgainAfterAnEditedLoopIsExplicit() async throws {
+        try EngineV3TestHost.require()
+        let m = ShellModel()
+        m.replaceProject(entryText: Self.good, named: "main.tex")
+        m.engineV3Enabled = true
+        m.autoCompile = true
+        let s = m.engineV3
+        s.start(model: m)
+        defer { s.stop() }
+        try await EngineV3TestHost.awaitReady(s)
+        let ok = try await waitUntil("the first compile", timeout: 120) { s.statusNote.hasPrefix("ok") && !s.compiling }
+        XCTAssertTrue(ok, s.statusNote)
+        // All on the main thread, no suspension: an older run typesets while the edit's compile waits.
+        m.updateActiveText(Self.fixed)
+        s.handle(.started(.object(["id": .int(0), "mode": .string("resident")])))
+        s.checkStall(nowNs: MonotonicClock.nowNs() + 3_600_000_000_000)
+        guard case .starting = s.phase else { return XCTFail("not starting: \(s.phase) \(s.statusNote)") }
+        XCTAssertNil(s.firstError, "the text at hand did not loop")
+        var explicit: Bool?
+        s.afterEvent = { [weak s] out in if case .started = out, explicit == nil { explicit = s?.explicitCompileOut } }
+        s.compileNow(model: m)
+        let fixed = try await waitUntil("the fixed text", timeout: 120) { s.statusNote.hasPrefix("ok") && !s.compiling }
+        XCTAssertTrue(fixed, s.statusNote)
+        XCTAssertEqual(explicit, true, "the compile got an edit's limit")
+    }
+
     /// A tool that hangs, dies without a word or reports errors: the note says which.
     func testAToolThatFailsSaysHowInWords() {
         env.set("FLASHTEX_HOST", "none")

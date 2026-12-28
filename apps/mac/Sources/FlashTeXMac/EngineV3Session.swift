@@ -928,7 +928,7 @@ final class EngineV3Session {
         // that edit, so the text at hand compiles on the fresh host.
         if let t = typesettingID, lastSentID > t {
             stopRunningCompile(statusNote: "starting again: \(why) on the text before your last edit", firstError: nil)
-            stalledTexts = nil
+            stalledTexts = [:] // (no text is held; a ⌘B while the host starts still gets its long limit, `compileNow`)
             return
         }
         stopRunningCompile(statusNote: "stopped · \(why) · ⌘B compiles with a \(next) limit",
