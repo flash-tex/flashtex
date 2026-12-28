@@ -91,7 +91,7 @@ final class TeXpandPromptPanel: NSPanel, NSTextFieldDelegate {
         field.delegate = self
         field.setAccessibilityLabel("Abbreviation")
         preview.font = .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
-        preview.textColor = .secondaryLabelColor
+        preview.textColor = DS.NSColors.textSecondary
         preview.maximumNumberOfLines = 12
         preview.lineBreakMode = .byClipping
         preview.setAccessibilityLabel("Expansion preview")
@@ -134,7 +134,7 @@ final class TeXpandPromptPanel: NSPanel, NSTextFieldDelegate {
         guard let editor else { return }
         let p = editor.promptPreview(field.stringValue)
         preview.stringValue = p.text
-        preview.textColor = p.ok ? .secondaryLabelColor : .systemRed
+        preview.textColor = p.ok ? DS.NSColors.textSecondary : DS.Palette.severityError
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {

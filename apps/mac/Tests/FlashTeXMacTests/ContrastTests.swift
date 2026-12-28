@@ -82,6 +82,34 @@ final class ContrastTests: XCTestCase {
         }
     }
 
+    /// The pop-ups at the caret: every text in the completion list and the
+    /// signature help, on their surface and (the list) on the chosen row.
+    func testPopupTextReads() throws {
+        let item = Completion.Suggestion(label: "\\frac", insertText: "\\frac{}{}", kind: .command, detail: "a fraction")
+        let row = CompletionRowView(frame: NSRect(x: 0, y: 0, width: 400, height: 24))
+        row.configure(item)
+        let list = CompletionPopup()
+        list.update(items: [item], selected: 0)
+        let help = SignatureHelpPanel()
+        let info = try XCTUnwrap(SignatureHelp.info(in: "\\frac{", caretUTF16: 6))
+        let argument = try XCTUnwrap(info.display.active)
+        let active = try XCTUnwrap(SignatureHelpPanel.attributed(info).attribute(.foregroundColor, at: argument.location, effectiveRange: nil) as? NSColor)
+        func fields(_ v: NSView?) -> [NSTextField] { (v?.subviews ?? []).flatMap { [$0 as? NSTextField].compactMap { $0 } + fields($0) } }
+        let inRow = fields(row).compactMap(\.textColor)
+        let texts = inRow + fields(list.contentView).compactMap(\.textColor) + fields(help.contentView).compactMap(\.textColor) + [active]
+        XCTAssertEqual(inRow.count, 2)
+        XCTAssertGreaterThan(texts.count, 6)
+        everywhere { dark, _, context in
+            @MainActor func check(_ text: NSColor, on surface: NSColor, _ what: String) {
+                let ground = resolve(surface, dark: dark)
+                let shown = resolve(text, dark: dark).composited(over: ground)
+                XCTAssertGreaterThanOrEqual(shown.contrast(with: ground), 4.5, "\(what), \(context)")
+            }
+            for (i, text) in texts.enumerated() { check(text, on: DS.Palette.raised, "text \(i)") }
+            for text in inRow { check(text, on: DS.Palette.selectionFocused, "the chosen row") }
+        }
+    }
+
     /// Selected rows and tabs take the accent's hue, stand out from the panel,
     /// and look different once their window or list loses focus — also with the
     /// Graphite accent, which has no hue to tell them apart by.
