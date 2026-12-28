@@ -1323,6 +1323,7 @@ impl Engine {
     /// what to do about the reads before it ([`Engine::nearer`]; `typing`: a
     /// key's first pass, by a client that keeps its pages, which would be sent
     /// a comparison's twice); and what changed, where it goes on in the body.
+    #[allow(clippy::too_many_arguments)]
     fn start_for(
         &mut self,
         key: &PointKey,
@@ -2823,6 +2824,17 @@ impl Engine {
                 self.asked = asked_before;
             }
         } else {
+            if joined.is_some() {
+                // (nor are the old run's files it had not come to again, as
+                // beamer's `.nav`, another program's)
+                let own = opens.len();
+                for (p, held) in before.1.into_iter().zip(before.2) {
+                    if !opens[..own].contains(&p) {
+                        opens.push(p);
+                        instances.push(held);
+                    }
+                }
+            }
             // the font directories the page checkpoints' lookups by name
             // were made from: this run's catalog's, else (a run that went
             // on from a checkpoint holding a catalog) those checked at its
