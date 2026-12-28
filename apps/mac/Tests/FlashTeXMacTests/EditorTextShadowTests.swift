@@ -146,6 +146,8 @@ final class EditorTextShadowTests: XCTestCase {
     /// keys makes a later key copy it: the word count's scheduled scans each
     /// held the text they were given for 300 ms (13 of 30 keys copied), and
     /// the outline scans started at once while a document's first scan ran.
+    /// The first scan itself holds one text, and whether it ends before that
+    /// text is wanted again depends on the scan and the Mac: one key may copy.
     func testTypingInTheHostedEditorCopiesTheTextForFewKeys() async throws {
         SourceEditorView.Coordinator.verifyShadow = true
         let model = ShellModel()
@@ -176,7 +178,7 @@ final class EditorTextShadowTests: XCTestCase {
         }
         XCTAssertEqual(co.shadowDrifts, 0)
         let warmup = EditorTextShadow.Spares.capacity
-        XCTAssertEqual(copied.filter { $0 > warmup }, [], "keys after the first \(warmup) copied the text: something held a text a few keys old")
+        XCTAssertLessThanOrEqual(copied.filter { $0 > warmup }.count, 1, "keys \(copied) copied the text: more than the first scan held a text a few keys old")
         print("EditorTextShadow hosted: 30 keys at \(model.activeText.utf8.count) bytes: keys \(copied) copied the text, reused \(EditorTextShadow.Spares.reusedInPlace)")
     }
 
