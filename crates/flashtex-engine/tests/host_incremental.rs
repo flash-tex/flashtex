@@ -1413,6 +1413,74 @@ fn an_include_in_a_subdirectory_writes_its_aux_under_the_output_directory() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// `\input{\jobname-temp}` of the `\jobname-temp.tex` the run wrote, with
+/// the output directory elsewhere (TeX Live's curve2e manual shows its
+/// examples this way). pdfTeX with `-output-directory` doesn't find it; the
+/// host's run is pdflatex's in the project directory, which does. The
+/// second compile follows an edit of what is written.
+#[test]
+fn a_file_the_run_wrote_is_input_without_its_extension() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-input-written");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, here) = (base.join("proj"), base.join("out"), base.join("here"));
+    for d in [&proj, &out, &here] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let argv: Vec<String> = ["pdflatex", "-interaction=nonstopmode", "main.tex"]
+        .map(String::from)
+        .to_vec();
+    let host = start_host("iw");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    for title in ["First", "Second"] {
+        let doc = format!(
+            "\\documentclass{{article}}\n\\newwrite\\w\n\\begin{{document}}\nText.\n\
+             \\immediate\\openout\\w=\\jobname-temp.tex\n\
+             \\immediate\\write\\w{{\\string\\section{{{title}}}}}\n\
+             \\immediate\\closeout\\w\n\\input{{\\jobname-temp}}\n\
+             \\label{{size\\pdffilesize{{\\jobname-temp}}}}More.\n\\end{{document}}\n"
+        );
+        for d in [&proj, &here] {
+            std::fs::write(d.join("main.tex"), &doc).unwrap();
+        }
+        run_engine(&argv, &here);
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+        assert_eq!(
+            o.done.str_field("status"),
+            Some("ok"),
+            "{title}: {}",
+            o.done
+        );
+        let want = std::fs::read_to_string(here.join("main.aux")).unwrap();
+        assert!(want.contains(title), "{want}");
+        let got = std::fs::read_to_string(out.join("main.aux")).unwrap();
+        assert_eq!(got, want, "{title}");
+    }
+    // The author's own file of that name, once the document writes none: not
+    // the one still in the output directory.
+    for d in [&proj, &here] {
+        let doc = "\\documentclass{article}\n\\begin{document}\nText.\n\
+                   \\input{\\jobname-temp}\n\\end{document}\n";
+        std::fs::write(d.join("main.tex"), doc).unwrap();
+        std::fs::write(d.join("main-temp.tex"), "\\section{Mine}\n").unwrap();
+    }
+    run_engine(&argv, &here);
+    compile(&mut c, &mut view, &req(id + 1, &proj, &out, "main.tex"));
+    let want = std::fs::read_to_string(here.join("main.aux")).unwrap();
+    assert!(want.contains("Mine") && out.join("main-temp.tex").is_file());
+    let got = std::fs::read_to_string(out.join("main.aux")).unwrap();
+    assert_eq!(got, want);
+    let _ = c.bye();
+    drop(host);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Every parity fixture through the socket host (run with `--ignored`; it
 /// takes minutes): a word replaced at the middle of the document, a comment
 /// line inserted early and a word replaced late; after every compile every
@@ -9311,6 +9379,121 @@ fn a_reopen_after_an_edit_that_changed_the_aux_goes_on_from_s1() {
     let (pdf0, log0) = s1_scratch_pdf_log(&proj, &out);
     assert_same_pdf(&out, &pdf, &pdf0, "the reopen and a scratch compile");
     assert!(log == log0, "the log differs from a scratch compile's");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Plain words typed far down an `\input` chapter leave the stored rungs of
+/// its pages before them as they were, but those are keyed by the whole
+/// chapter (LaTeX's `\input` takes its length first), so the next reopen
+/// refused the first of them and every one after (Infinite Descent: 353 of
+/// 592 pages typeset). The idle save now writes them again. A change made to
+/// the chapter while no host runs is still refused.
+#[test]
+fn a_reopen_after_words_typed_in_a_chapter_loads_every_rung() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1-chapter");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    for d in [&proj, &out, &cache] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let whole = article(18);
+    let (pre, body) = whole.split_once("\\begin{document}\n").unwrap();
+    let body = body.replacen("\\end{document}\n", "", 1);
+    // (some pages, then the chapter)
+    let (first, body) = body.split_at(body.find("\\section{Part 2}").unwrap());
+    let main = format!(
+        "{pre}\\begin{{document}}\n{first}\\input{{chap}}\n\\end{{document}}\n"
+    );
+    std::fs::write(proj.join("main.tex"), main).unwrap();
+    std::fs::write(proj.join("chap.tex"), body).unwrap();
+    // (the edit's part, and the words put at its start)
+    let typed = |text: &str, part: &str, words: &str| {
+        let key = format!("\\section{{{part}}}\n\n");
+        assert!(text.contains(&key), "no {part}");
+        text.replacen(&key, &format!("{key}{words}"), 1)
+    };
+    let env = [
+        ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+        ("FLASHTEX_S1_LADDER", "3"),
+        ("FLASHTEX_S1_LADDER_FILLS_BELOW", "0"),
+    ];
+    let top = || {
+        let pages = std::fs::read_dir(&cache).unwrap().flatten().filter_map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            n.rsplit_once("s1r").and_then(|(_, p)| p.parse::<i64>().ok())
+        });
+        pages.max().expect("no rung stored")
+    };
+    // (the first edit runs from the chapter's opening, to compare; the next
+    // in the same place starts beside it, `incr::Session::trusts`)
+    let once = typed(body, "Part 8", "Some more words here. ");
+    let edited = typed(body, "Part 8", "Some more words here, and more. ");
+    let (tx, notes) = std::sync::mpsc::channel();
+    let host = start_host_lines("s1cha", &env, Some(tx));
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    for (what, text) in [("the open", body), ("words", &once), ("more", &edited)] {
+        std::fs::write(proj.join("chap.tex"), text).unwrap();
+        let o = s1_compile_until_unchanged(&mut c, &mut view, &proj, &out, &mut id);
+        if what == "more" {
+            // (the run kept the chapter's rungs, or nothing is shown)
+            let at = o.done.int_field("restart_page");
+            assert!(at.is_some_and(|p| p >= 9), "{}", o.done);
+        }
+        let said = loop {
+            let l = notes
+                .recv_timeout(Duration::from_secs(900))
+                .expect("the host said nothing of S1");
+            if l.contains("\"saved_s1\"") || l.contains("\"no_s1\"") {
+                break l;
+            }
+        };
+        assert!(said.contains("\"saved_s1\""), "{what}: {said}");
+    }
+    let _ = c.bye();
+    drop(host);
+    let scratch = start_host("s1chs");
+    let last = top();
+    for (k, text) in [
+        ("the reopen", None),
+        ("words before the rungs", Some(typed(&edited, "Part 2", "Other words. "))),
+        ("words after some rungs", Some(typed(&edited, "Part 9", "Other words. "))),
+    ] {
+        // (each from the files the edit's host left)
+        let (kept, p, o) = (base.join("kept"), proj.join("chap.tex"), &out);
+        if text.is_none() {
+            copy_dir(&cache, &kept.join("s0"));
+            copy_dir(o, &kept.join("out"));
+        } else {
+            for (from, to) in [("s0", &cache), ("out", &out)] {
+                std::fs::remove_dir_all(to).unwrap();
+                copy_dir(&kept.join(from), to);
+            }
+        }
+        if let Some(text) = &text {
+            std::fs::write(&p, text).unwrap();
+        }
+        let host = start_host_env("s1chr", &env);
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let mut r = req(1, &proj, &out, "main.tex");
+        r.viewport = Some(S1_VIEW);
+        let done = compile(&mut c, &mut view, &r).done;
+        let from = done.int_field("s1_pages");
+        match text {
+            None => assert_eq!(from, Some(last), "{k}: {done}"),
+            Some(_) => assert!(from.is_none_or(|n| n < last), "{k}: {done}"),
+        }
+        let (p2, o2) = snapshot(&base, &proj, &out, "r");
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", k);
+        let _ = c.bye();
+        drop(host);
+    }
     let _ = std::fs::remove_dir_all(&base);
 }
 
