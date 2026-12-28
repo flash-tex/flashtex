@@ -78,11 +78,15 @@ crates/flashtex-engine/src/hashcache.rs LOCAL 1 cache
 crates/flashtex-engine/src/hashcache.rs READS 1 session
 crates/flashtex-engine/src/hashcache.rs SERIAL 1 session
 crates/flashtex-engine/src/host/contain.rs NAME 1 unreviewed
+crates/flashtex-engine/src/host/crash.rs BAD_LEN 1 session
+crates/flashtex-engine/src/host/crash.rs BAD_PATH 1 session
+crates/flashtex-engine/src/host/crash.rs BEFORE 1 session
 crates/flashtex-engine/src/host/crash.rs INSTALL 1 unreviewed
 crates/flashtex-engine/src/host/crash.rs LAST 1 unreviewed
 crates/flashtex-engine/src/host/crash.rs LAST_LEN 1 unreviewed
 crates/flashtex-engine/src/host/crash.rs LOG_LEN 1 unreviewed
 crates/flashtex-engine/src/host/crash.rs LOG_PATH 1 unreviewed
+crates/flashtex-engine/src/host/crash.rs N 1 session
 crates/flashtex-engine/src/host/crash.rs REQUESTS 1 unreviewed
 crates/flashtex-engine/src/host/external.rs SCRATCH 1 unreviewed
 crates/flashtex-engine/src/host/leave.rs OPEN 1 unreviewed
