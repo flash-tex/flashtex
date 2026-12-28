@@ -946,7 +946,7 @@ final class ProjectDocuments {
     /// A `git checkout` changes many files, each reported by its own
     /// watcher: one compile starts for all that are reported within
     /// `recompileDelay`. (One per file read the project's folder again each time.)
-    private func recompileSoon() {
+    func recompileSoon() {
         guard !recompileScheduled else { return }
         recompileScheduled = true
         let generation = implicitPassGeneration
