@@ -2414,7 +2414,10 @@ final class EngineV3Session {
             let status = j["status"]?.string ?? "?"
             switch status {
             case "ok", "warnings": toolNote = nil
-            default: toolNote = "\(name)\(file): \(status)\(j["message"]?.string.map { " (" + $0 + ")" } ?? "")"
+            default:
+                let what = status == "timeout" ? "did not finish" : status == "errors" ? "found errors" : "failed"
+                let why = j["message"]?.string.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+                toolNote = "\(name)\(file) \(what)\(why.isEmpty ? "" : ": " + why)"
             }
             problemsOwed = true // published once per drain (`flushEvents`)
         case "skip":
@@ -2780,6 +2783,10 @@ final class EngineV3Session {
             }
             statusNote = "error: \(j["code"]?.string ?? "?") \(j["message"]?.string ?? "")"
             log(statusNote)
+            // A COMPILE refused before it started (the main file is gone):
+            // no DONE follows, so it is over now.
+            if let id = j["id"]?.int.map(Int.init), typesettingID != id, unanswered.removeValue(forKey: id) != nil,
+               id >= lastSentID, compiling { compiling = false; compileRunningLong = false }
             if let project, !project.exists, let model { compile(model: model, reason: "recover") }
         }
     }

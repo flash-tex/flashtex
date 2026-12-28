@@ -1,3 +1,4 @@
+import FlashTeXDisplayListV3
 import Foundation
 import XCTest
 @testable import FlashTeXMac
@@ -351,6 +352,27 @@ final class EngineV3RunawayTests: XCTestCase {
         XCTAssertNil(s.toolNote, "a superseded cycle's run does not show as running")
         s.handle(.tool(.object(["id": .int(9), "event": .string("done"), "tool": .string("bibtex"), "status": .string("ok")])))
         XCTAssertEqual(m.engineV3Diagnostics, rows, "nor does it replace the current cycle's rows")
+    }
+
+    /// A tool that hangs, dies without a word or reports errors: the note says which.
+    func testAToolThatFailsSaysHowInWords() {
+        env.set("FLASHTEX_HOST", "none")
+        let m = ShellModel()
+        m.replaceProject(entryText: Self.good, named: "main.tex")
+        m.engineV3Enabled = true
+        let s = m.engineV3
+        defer { s.stop() }
+        func note(_ status: String, _ message: String?) -> String? {
+            var j: [String: DL3JSON] = ["id": .int(1), "event": .string("done"), "tool": .string("biber"), "file": .string("/p/main.bcf"), "status": .string(status)]
+            if let message { j["message"] = .string(message) }
+            s.handle(.tool(.object(j)))
+            return s.toolNote
+        }
+        XCTAssertEqual(note("timeout", "stopped after 120 s"), "biber main.bcf did not finish: stopped after 120 s")
+        XCTAssertEqual(note("error", ""), "biber main.bcf failed")
+        XCTAssertEqual(note("error", "ERROR - no such file\n"), "biber main.bcf failed: ERROR - no such file")
+        XCTAssertEqual(note("errors", nil), "biber main.bcf found errors")
+        XCTAssertNil(note("ok", nil))
     }
 
     /// An export waiting for a compile that is stopped fails at once instead of hanging.
