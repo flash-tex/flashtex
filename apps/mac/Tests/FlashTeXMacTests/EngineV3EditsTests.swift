@@ -131,6 +131,15 @@ final class EngineV3EditsTests: XCTestCase {
         }
     }
 
+    /// Half a surrogate pair is sent as U+FFFD, three bytes; the count stopped at it.
+    func testHalfASurrogatePairIsCounted() {
+        let text = NSMutableString(string: "ab")
+        text.append(String(utf16CodeUnits: [0xD83D], count: 1))
+        text.insert("é日", at: 3)
+        XCTAssertEqual(EngineV3Edits.utf8Count(text, NSRange(location: 0, length: 5)), (text as String).utf8.count)
+        XCTAssertEqual(EngineV3Edits.utf8Count(text, NSRange(location: 1, length: 3)), 1 + 3 + 2)
+    }
+
     /// The slow path's byte check of the fast path's last splice.
     func testFastCheckHolds() {
         let text = "naïve 😀 café"
