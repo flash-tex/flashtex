@@ -756,6 +756,9 @@ fn region(g: &Globals, name: &str) -> std::ops::Range<usize> {
 /// came, and the save gives way to it (`resident::Engine::save_s1`).
 pub const GAVE_WAY: &str = "a request came";
 
+/// A header as encoded, and its hash.
+type HashedHead = (Vec<u8>, [u64; 2]);
+
 /// How many chunks it goes through between two looks at `stop`.
 const LOOK_EVERY: usize = 16;
 
@@ -767,7 +770,7 @@ pub fn prepare_with_head(
     g: &mut Globals,
     i: Input,
     stop: &dyn Fn() -> bool,
-) -> Result<(S0Image, (Vec<u8>, [u64; 2]), MapTable), String> {
+) -> Result<(S0Image, HashedHead, MapTable), String> {
     // (nothing below changes the engine, so it can end at any of these)
     let go_on = || match stop() {
         true => Err(GAVE_WAY.to_string()),

@@ -1098,7 +1098,15 @@ fn done(
             "first_page_ms".to_string(),
             first_page_ms.map_or(Json::Null, ms),
         ),
-        ("pdf".to_string(), js(pdf.to_string_lossy().into_owned())),
+        (
+            "pdf".to_string(),
+            if job.export {
+                flashtex_engine::host::export_stage::whole_pdf(pdf)
+            } else {
+                Some(pdf)
+            }
+            .map_or(Json::Null, |p| js(p.to_string_lossy())),
+        ),
         ("log".to_string(), js(log.to_string_lossy().into_owned())),
         (
             "mode".to_string(),
