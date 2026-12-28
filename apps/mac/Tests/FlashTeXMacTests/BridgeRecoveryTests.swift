@@ -1403,6 +1403,32 @@ final class BridgeRecoveryTests: XCTestCase {
         model.detachBridge()
     }
 
+    /// A letter typed while the insertion is being recorded: the capture went
+    /// to a place worked out before it, or the recorded text replaced it.
+    func testWhatIsTypedWhileACaptureIsRecordedStays() async throws {
+        let store = try BridgeClientTests.tempStore(), ledger = try BridgeClientTests.tempStore()
+        let model = ShellModel()
+        model.autoCompile = false
+        defer { model.detachBridge() }
+        let proposal = try await stage(model, store: store, ledgerStore: ledger, captureId: "hang-after-commit-1")
+        let bridge = try XCTUnwrap(model.bridge)
+        bridge.ledgerApplyTimeout = 3
+        var outcome: ShellModel.ApproveOutcome?
+        Task { outcome = await model.approveBridgeProposal(proposal, latex: proposal.latex) }
+        func recorded() -> Bool {
+            let files = FileManager.default.enumerator(at: ledger, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
+            return files.contains { (try? String(contentsOf: $0, encoding: .utf8))?.contains("fakecapture") == true }
+        }
+        try await T.waitUntil { recorded() }
+        XCTAssertNil(outcome)
+        model.updateActiveText("Oh, Hello FlashTeX.\n")
+        guard await expectWithin(60, "the approval returns", { outcome != nil }) else { return }
+        if let edit = model.pendingEdit, edit.revision == nil || edit.revision == model.editorRevision { // the editor makes it
+            model.editApplied(edit, newText: (model.activeText as NSString).replacingCharacters(in: edit.nsRange, with: edit.text))
+        }
+        XCTAssertTrue(["Oh, Hello FlashTeX.\n", "Oh, Hello\\fakecapture{hang-after-commit-1} FlashTeX.\n"].contains(model.activeText), model.activeText)
+    }
+
     /// The edit ledger takes `apply` and never answers (alive, not reading),
     /// before or after its durable commit. Without a deadline the approval
     /// never returned. Now it times out, the helper is stopped and the store

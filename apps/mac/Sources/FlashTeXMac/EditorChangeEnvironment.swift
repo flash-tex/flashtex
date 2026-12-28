@@ -25,7 +25,7 @@ enum EditorChangeEnvironment {
 
         var message: String {
             switch self {
-            case .notInside: return "Caret is not inside an environment."
+            case .notInside: return "The caret is not inside an environment."
             case .unbalanced: return "The environment is unbalanced."
             case .verbatim: return "Cannot change an environment from inside a verbatim body."
             case .invalidName(let n): return "“\(n)” is not an environment name."

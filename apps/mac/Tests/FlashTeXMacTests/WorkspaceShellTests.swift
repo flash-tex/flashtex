@@ -82,7 +82,7 @@ final class WorkspaceShellTests: XCTestCase {
         model.updateActiveText("short")
         model.reveal(outlineItem: items[3])
         XCTAssertEqual(model.selection?.token, token, "no new selection")
-        XCTAssertEqual(model.navigationNote, "Long title moved: the outline is older than the buffer.")
+        XCTAssertEqual(model.navigationNote, "Long title moved: the outline is older than the text. Try again in a moment.")
     }
 
     func testSwitchOrNoteReportsRefusals() {

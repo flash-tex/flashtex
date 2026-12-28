@@ -1207,6 +1207,38 @@ final class ProjectReplaceUndoTests: XCTestCase {
         }
     }
 
+    /// A tab or window closed, or the app quit, with an accent or a Japanese
+    /// word half typed: the editor shows that text, and it was dropped.
+    func testHalfTypedTextIsSavedWhenItsTabOrWindowCloses() async throws {
+        let autosave = EditorPreferences.shared.autosave
+        EditorPreferences.shared.autosave = true
+        defer { EditorPreferences.shared.autosave = autosave }
+        func compose(_ path: String) async throws -> ShellModel {
+            let (model, tv) = try await open()
+            model.files.policy = .disabled(reason: "test: direct")
+            try await show(path, model, tv)
+            tv.setMarkedText("\u{304B}", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: 0, length: 0))
+            return model
+        }
+        func disk(_ path: String) throws -> String { try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8) }
+
+        let closing = try await compose(seven)
+        let outcome = await closing.closeTab(seven).value
+        XCTAssertEqual(outcome, .closed)
+        XCTAssertEqual(try disk(seven), "\u{304B}" + sevenText)
+
+        let quitting = try await compose(one)
+        XCTAssertTrue(AppDelegate.quitNeedsAsking(quitting))
+
+        let list = ProjectWindows(defaults: nil)
+        let id = ProjectWindowID()
+        let windowed = try await compose("main.tex")
+        list.makeModel = { _ in windowed }
+        _ = list.model(for: id)
+        XCTAssertTrue(list.shouldClose(id) { _ in XCTFail("asked, though it could be saved"); return .cancel })
+        XCTAssertTrue(try disk("main.tex").hasPrefix("\u{304B}\\documentclass"))
+    }
+
     /// The composition is cancelled: nothing was typed, so the outside change is taken.
     func testAnOutsideChangeIsTakenOnceACompositionIsCancelled() async throws {
         for path in [seven, "main.tex"] {

@@ -17,33 +17,9 @@ recorded 2026-10-06 … 10-31); [`reviews/2026-10-05.md`](reviews/2026-10-05.md)
 [`reviews/2026-10-02.md`](reviews/2026-10-02.md),
 which superseded the unmerged 2026-10-01 review (PR #1334); [`reviews/2026-09-30.md`](reviews/2026-09-30.md).
 
-**Phase status (verified gates):** P0 ✔ (2026-09-29) · P1 ✔ trip byte-identical (2026-09-29) ·
-P2 ✔ verified independently on main `d4f2a1581` (2026-09-29): trip, etrip 18/18,
-pdfTeX regression 7/7, lockstep 260/260, parity fixtures P-T1 83/83 and P-T2 83/83,
-T2 LaTeX suites 1,520/1,529 with 0 unexpected failures · **P3 ✔ verified and gated on main
-`2e7203e03` (2026-10-05): preview 669/669 at 0 px, P-T2 86/86, positions 86/86 exact; CI
-`preview-parity.yml` run 37381958089** (§12) · **P4 ✔ met 2026-10-21** under the owner's
-ruling at S4 (T7 reference run #1876, 120/120 gated rows; §12) · **P5: retirement complete
-(S7 #1888, S8 #1902, 2026-11-01); three complete all-green boards with #1915's T3 baseline
-on main `6e66beddf` (41655949084, 41851982711, 42357659737, 11-03 … 11-07); not met while
-main's post-merge CI is red (#2144)** (§12).
-**Status 2026-12-12 (main `1ac9f7b25`; §12's 2026-12-12 table is current):** P3's preview sweep
-is red (31 probe renders, #2214), P4 has no T7 reference run since 10-21, and P5 is not met:
-the board is red on infrastructure (qpdf under AppArmor) and main is red.
-
-*The rest of this block is the 2026-10-05 snapshot, kept as recorded; §12 is current.*
-Re-measured 2026-10-05 on the NixOS PC (TeX Live 2026) on main `9f29302fe`
-(reviews/2026-10-05.md §2):
-- lockstep **1,466/1,466**;
-- fixtures P-T1 **86/86** and P-T2 **86/86**;
-- T7 30/56 (non-reference);
-- the nightly's T2 harness fails before the engine runs;
-- **the fixture soundness test fails** (conf-paper edit 0, §5.3).
-**CI gates** lockstep, the P-T1/P-T2 fixtures (`merge_group`, #1262) and, since #1336
-(2026-10-02), `trip`, `etrip` and `pdftex-regression` (`CI required`). Not gated: the P5 board
-(daily, not all green: T2 1,576/1,590 with 14 unexpected, T4 missing), T2 (the nightly has
-failed 4 nights of 4 since 10-01), T7 (no reference host) and the zero-tolerance preview sweep
-(it skips in CI) (§8).
+**Phase status:** P0 to P3 hold, P4 needs a reference run, and P5 waits for the TeX bundle and a
+green main. §12's table has the figures, their sources and the dates. How a key press becomes a
+page, as built, is [KEYSTROKE.md](KEYSTROKE.md).
 
 ---
 
@@ -167,40 +143,7 @@ keys: every key at 50, 60, 80, 100 and 150 ms intervals meets the targets above 
 own compile (a key folded into a later compile is a miss). T7 gates these as its `typing@Nms`
 rows (#1605; 50/60/80 ms rows added by lane P4-TYPING-200WPM).
 
-*Superseded (review 2026-11-01):* P4 was met on 2026-10-21 by the T7 reference run #1876 (120/120 gated rows; §12 P4). The status below is the 2026-10-05 record.
-
-**Status (review 2026-10-05; REPORTED unless marked; no reference run exists).** The one
-harness is `tools/incr-bench/t7.py` (#1391). Its only run is on main `ab9893935`. It was on an
-M1 Max, on battery, in Low Power Mode, so it is non-reference
-(`docs/evidence/t7-latency-2026-10-02/`). It passed **8 of 56** gated rows:
-- the edited page's host share ≤ 11 ms p95 in 4 of 48 in-body rows: plain-* 8–23 ms, full-*
-  19–122 ms;
-- preamble at full-1000: 3.4–4.8 s, before #1300. After #1300, full-* took 413–498 ms in Low
-  Power Mode (`p4-preamble-cost-2026-10-02`);
-- cold reopen, host share: 544–721 ms.
-
-About 15 incremental PRs have landed since that run (#1300, #1397, #1404, #1414, #1439, #1442,
-#1498, #1507, #1533, #1536 and others).
-
-**Re-measured 2026-10-05 (VERIFIED, NixOS PC, main `9f29302fe`; non-reference: shared PC, power
-state unknown, load 0.7–3.4).** 30 of 56 rows pass
-(`reviews/2026-10-05/t7-table.md`):
-- **every preamble row** (plain-* 74–90 ms, full-* 296–335 ms p95);
-- **every in-body row on plain-10, plain-100 and plain-300** (≤ 9 ms p95).
-
-The misses are the in-body rows of full-10, full-300 and full-1000, three of full-100, and five
-of plain-1000, at 11.2–21.6 ms p95. In addition:
-- a cold reopen takes 298–384 ms (host share);
-- RSS is 1.18 GB at plain-1000 and 1.49 GB at full-1000, over the 1 GB budget (§5.2).
-
-In the app:
-- key → commit p95 is 20–31 ms with keep-warm off (`docs/evidence/app-v3-preview-2026-09-29/`);
-- main-thread work per keystroke fell 41 → 11 ms (#1432);
-- reopen from stored pages is 16–29 ms in the running app, which meets its row, and
-  **101–365 ms at launch**, which does not;
-- the preamble row has never been measured to the first visible page in the app.
-
-**The gate is not met**, and its host is an open owner question (Q1, §8).
+**Status:** §12, row P4.
 
 ---
 
@@ -419,47 +362,31 @@ benchmarks, an adversarial review and preview-renderer measurements, all dated
 
 ## 5. Incremental system
 
+[KEYSTROKE.md](KEYSTROKE.md) says how it works today, with every limit and switch. This section
+keeps the design and the reasons and measurements behind it. The Unicode engine has its own,
+smaller incremental code: [xetex/INCREMENTAL.md](../xetex/INCREMENTAL.md).
+
 ### 5.1 L1: resident engine and post-preamble snapshot
 
 - The engine host process stays resident per document. At `\begin{document}` it takes
   snapshot S₀.
 - The key for S₀ is the **read-set**: the content hash of every file read, the `.aux`,
   the pinned date, the job name and the engine build. Never key on preamble text alone.
-- S₀ persists to disk (memory-mapped). That alone does not give the ≤ 100 ms reopen target:
-  a fresh host process takes 150–521 ms to the first page (kpathsea initialisation and the
-  font map; P4-L2-L3 evidence), and the app adds launch and host warm-up (177.5 ms, #1254).
-- **Reopen (owner, 2026-09-30, decision 8):** a pre-warmed host does **not** count, and no
-  hosts are kept warm in advance. Reopen is met by **stored pages**: the app keeps the last
-  session's pages per project (a 256 MB budget, least recently written evicted), shows them
-  **stale** at once, invalidates them when any input file changed outside the app, and keeps
-  each one stale until the host sends that page. Landed with #1332 (2026-10-01). Measured
-  (REPORTED, `docs/evidence/app-v3-preview-2026-09-29/` "Instant reopen"): 16–29 ms in the
-  running app, which meets the row; **at launch, 101–365 ms** (stored pages, plain-10 to
-  plain-1000, including window and editor creation), which does not. The cold-reopen gap is
-  open work for P4 (§12). On the host side, a cold reopen takes 544–721 ms to page 1 (T7,
-  non-reference, 2026-10-02). It is a 3-pass cold compile; #1537 (landed 2026-10-07) keeps S₀
-  and the `.aux`, so a reopen takes 1 pass (−65.7 % instructions, REPORTED).
-- **Persisted body checkpoint S₁ (#1899, 2026-11-01).** Once a compile settles and the host is
-  idle, it persists S₁, the page checkpoint a page or two before the last viewport, bound to
-  S₀ (the chunks that differ from S₀'s file, a key over the reads between S₀ and S₁, the host
-  record, the output prefixes by length and hash, the journal and the page frames). A reopen
-  at or after S₁ checks the build, the S₀ tag, the key and the PDF prefix hash, writes S₁ over
-  S₀ through the barrier and runs from there; the pages before S₁ are filled from S₀ by a pass
-  that must converge with S₁'s run, like any other. `FLASHTEX_S1=off` disables its use.
-  Measured (REPORTED, PC): *Infinite Descent ×2* reopened at page 882 shows that page in 0.30 s
-  instead of 34.9 s. Its convergence rules landed separately (#1897). Its reopen test
-  `a_reopen_from_s1_puts_back_a_file_rewritten_after_it` failed intermittently on main's macOS
-  release leg (#1917; reviews/2026-11-01.md §3). #2006 (2026-11-02) makes the S₁ tests wait on
-  the host's `saved_s1`/`no_s1` signal instead of on time, and closed #1917. Later S₀/S₁
-  hardening: a persisted S₀ carries the forms its preamble wrote (#1985), is refused when a full
-  run would load another format (#2025), and its writes remove dead writers' partial files and
-  fail on a failed sync (#2028).
-- **Keep-warm (owner, 2026-09-30, decision 10):** only while the user is typing. After each
-  compile the host alternates 100 µs sleeps and spins for 2 s, never while idle, because an idle
-  Apple Silicon core runs the next keystroke at about a third of its clock (first page 18 ms
-  after a 300 ms gap against 7 ms back to back; #1269 §1). With it the host's first page is
-  8–15 ms p50 (#1269 §6). Built in #1300 (landed 2026-10-03, with the host-memory work:
-  plain-1000 7.4 → 0.62 GB); `--keep-warm 0` turns it off.
+- S₀ persists to disk (memory-mapped). That alone does not make a reopen fast: a new host process
+  still has to initialise kpathsea and the font map before its first page.
+- **Reopen (owner, 2026-09-30, decision 8):** a pre-warmed host does **not** count, and no hosts
+  are kept warm in advance. The app keeps the last session's pages per project (a 256 MB budget,
+  least recently written evicted) and shows them **stale** at once. It drops them when any input
+  file changed outside the app, and keeps each one stale until the host sends that page.
+- **Stored pages (S₁, #1899, 2026-11-01; several of them since #2890).** Once a compile has settled
+  and the host is idle, it stores page checkpoints beside S₀: one before the pages last viewed and
+  others spread through the document. A reopen checks them and starts at the one before the place
+  it needs. Measured when S₁ was one checkpoint (REPORTED, PC): *Infinite Descent ×2* reopened at
+  page 882 shows that page in 0.30 s instead of 34.9 s.
+- **Keep-warm (owner, 2026-09-30, decision 10):** only while the user is typing, never while idle,
+  because an idle Apple Silicon core runs the next keystroke at about a third of its clock (first
+  page 18 ms after a 300 ms gap against 7 ms back to back; #1269 §1). After each compile the host
+  alternates 100 µs sleeps and spins for 2 s; `--keep-warm 0` turns it off.
 
 ### 5.2 L2: checkpoints
 
@@ -470,13 +397,12 @@ benchmarks, an adversarial review and preview-renderer measurements, all dated
   CPU per page and 284–343 MB max RSS on 1,000-page documents with a checkpoint at every
   shipout (review track 1 §1.5); with the between-page points the Mac measured
   382 → 638 MB on full-1000 (P4-L5). Both are inside the 1 GB budget.
-- **Segment hold (#1614, 2026-10-06):** between the restart point and the edited page, the
+- **Segment hold (#1614):** between the restart point and the edited page, the
   between-page segment checkpoints are *held*: the preemption check still runs at every
   segment boundary, and a held checkpoint is materialised wherever newer work stops the run,
   but the copies are otherwise deferred until the edited page ships (6–7 % fewer typesetting
   instructions). A later edit or preemption that would have used a skipped segment point
-  restarts from the previous checkpoint, which is always valid. Independently reviewed;
-  every soundness sweep 0 bad.
+  restarts from the previous checkpoint, which is always valid.
 - **Before an edited line in a box (2026-12-27):** `build_page` does not run while a
   `\vbox` is being made, so a long boxed proof has no segment checkpoint inside. A
   keystroke's run takes one as it reads the line before the edited one there
@@ -509,17 +435,14 @@ benchmarks, an adversarial review and preview-renderer measurements, all dated
       can't be enforced in-process.
     - `Arc` chunk tables: over 1 ms per snapshot at 200 MB.
     - A full memcpy: 1.2–3.6 ms.
-  - **Still open, closed in P4:** the 3% hot-loop gate needs the real engine's hot loop
-    as its denominator. Re-run the barrier phase there. If far-back restores dominate
-    the p95 of edited-page latency, build shadow-paged keyframes as the fallback.
 - **Each checkpoint records:** input consumed per file, **at line granularity**
-  (`\futurelet` looks ahead), the running state hash, and the per-page external-effect
-  logs (`\write`, `\openout`, PDF objects, `\pdfsavepos`, marks and inserts).
+  (`\futurelet` looks ahead), how much of the run's read journal came before it, pdfTeX's state
+  outside the word space, and the length of every output file.
 - **Retention:** dense near the cursor and viewport, log-spaced elsewhere (TeXpresso's
   decimation). The **budget drives the policy** (default 1 GB): a fixed dense-16 plus
   4-per-octave scheme measured 0.68–3.69 GiB over 1,000 checkpoints, so the spacing
   is derived from the budget, not fixed.
-- **Attention (lane INF-FIRST, 2026-12-26; `incr/attend.rs`, protocol `ATTEND`):** far from
+- **Attention (`incr/attend.rs`, protocol `ATTEND`):** far from
   the cursor there is no restart point inside a page, so the first key at a new place typesets
   one or two pages before its own. Told where the caret or the visible page is, the idle host
   typesets those pages first, with nothing changed: an ordinary incremental run from the restart
@@ -529,236 +452,83 @@ benchmarks, an adversarial review and preview-renderer measurements, all dated
   that a key typed at the place itself waits for the run's end where the run has less left to do
   than the key would repeat (`Preparing::worth`). A caret whose line was read on the last page of
   the run may be typeset on the next one: a second run does the pages up to the next checkpoint,
-  for the calls it records, and any newer work stops that. Both run at the keystroke's priority
-  (`sched::Work::Key`): on a Mac kept busy the background class left them unfinished 0.7 s
-  after the click. It is
+  for the calls it records, and any newer work stops that. After a reopen the first preparation may
+  run from S₀ to the first stored page, and a key then waits for it. All of them run at the
+  keystroke's priority (`sched::Work::Key`): on a Mac kept busy the background class left them
+  unfinished 0.7 s after the click. It is
   refused where the run would repeat a shell command, or a file has changed. It joins the old
   run only for its whole future: with a barrier (§5.3) later in the document it is dropped, for
   no compile stands behind it to finish the document, and a run that has joined goes to the end.
 
 ### 5.3 L3: restart and converge (D8)
 
-- **Restart** from the newest checkpoint whose consumed input is entirely before the
-  edited line.
-- **Stop early** at a later checkpoint *k* when both hold:
-  - (a) the canonical 128-bit state hash equals the old run's at *k*;
-  - (b) no external input read by old pages ≥ *k* has changed.
-- The state hash is structural and incremental, updated on every `eq_define` and
-  combined with hashes of box registers and lists. It is independent of addresses,
-  string numbers, hash slots and font indices.
-- **PDF object numbers and font numbers are relocatable.** Reuse is blocked only if
-  later pages read `\pdflastobj`, `\pdflastxform`, `\pdflastannot` or `\pdfpageref`.
-- **Barriers** (they block reuse past the point where they are read): `\write18`,
-  `\pdfelapsedtime`, `\pdffilemoddate` of a changed file, `\read` of a file written in
-  this run.
-- **External writes** are spliced from per-page logs (`.aux`, `.log`, `.toc` and
-  others). `\end{document}` always re-runs.
-- **A restore sees the files as the run had them at the checkpoint.** Each `\write18`
-  notes the files it changed (the working and output directories, and the engine's
-  outputs) with their state before it. A checkpoint is not restored when a command after
-  it changed a file the run had made by then and the file is not back as it was; the
-  restart walks back past it (#2867).
-
-**As built (review 2026-09-30, track 1 §3.1; P4-L2-L3 "Deviations").** The text above is the
-D8 specification; what landed differs, and D8's rewording is proposed to the owner (§2):
-
-- There is **no running state hash**. Convergence at checkpoint *k* is an on-demand
-  comparison: (a) the same input position, modulo the edit's length; (b) no changed file is
-  read by the old run later, and no file written by the runs is read later; (c) pdfTeX's
-  C-part state is equal (`cstate.same_as`); (d) the word space is equal except for a
-  hand-proved whitelist (dead words, file positions, free memory), or else structurally
-  isomorphic: `iso.rs` (2,466 lines) walks both states from the roots in lock step and
-  compares every data field. It cannot collide, and costs 2–10 ms per test, after the edited
-  page. `state_hash` (`checkpoint.rs`) is used only by the measuring tools.
-- **PDF object and font numbers are not relocatable yet:** they must be equal. Only PDF file
-  offsets are relocated.
-- **Convergence on hyperref documents** (P4-FINISH, #1269, on main; `tools/incr-bench/matrix.py`,
-  Mac, REPORTED). Words pdfTeX never reads are now dead for the test, each rule citing its
-  `pdftex.web` source: the unread halves of annot, link, thread and destination whatsits (their
-  object numbers included), the high-water marks (`max_buf_stack` and the rest, which §1.1
-  treats as accounting), `best_height_plus_depth`, `hc`/`hu`, and the intrinsics' recording
-  scratch while nothing records. Converged compiles out of 66 (48 letters + 18 sentences),
-  before → after: full-100 10 → 38, full-300 8 → 50, full-1000 22 → 50; pages re-run p50 at
-  full-1000 64 → 10; the owner's 1,072-page book converges within 3–33 pages instead of
-  re-typesetting 943. Remaining classes by count: `pdf_char_used` (64), unsettled reflows,
-  hyperref token chains, `intr_data`, the PDF writer's buffers, `page_so_far`. Each miss still
-  re-typesets to the end in the background (full-1000 p95 2.7 s CPU). The rate is
-  deterministic across machines.
-- **Rule (adopted 2026-09-30, §13).** Convergence compares **semantic state**, not raw
-  numbering: PDF object numbers are relocatable (as specified above), and input line numbers
-  are shifted by the edit's line delta, just as byte offsets are; any read of a line number
-  into state (`\inputlineno`, text written to a `\write` stream) stays a barrier.
-  `pdf_char_used` becomes a per-page external effect unioned at the end, and the intrinsics'
-  caches are treated as derived state. The **convergence rate** and background pages re-run per
-  edit are part of T7 and of the P4 exit gate (§8, §12). *Status (review 2026-10-05):*
-  - Object relocation and line shifting are **still not built**. Object numbers are dead only
-    where they are unread, and `line` is still compared. *(Line shifting has since been built;
-    see "As built: line shifting" below.)*
-  - So T7's newline and split rows never converge on any document, and sentence rows do not on
-    plain-10/100/1000 or full-10. They re-typeset to the end: 150 of 300 pages, 501 of 1,000,
-    and 1,503 in two passes on plain-1000 (NixOS PC, `9f29302fe`, 2026-10-05,
-    `reviews/2026-10-05/t7-table.md`).
-  - The edit kinds now exist. `tools/incr-bench` has newline, split and join edits (#1387), and
-    T7 measures them (#1391).
-  - `pdf_char_used` is unioned soundly into the old run's later history (#1300, landed
-    2026-10-03).
-  - Rules have landed with soundness cases: #1397 follows intrinsics pointers, #1498 adds a
-    barrier read point, #1507 makes a changed later lookup block convergence, and #1399 closes
-    two interrupted-compile holes.
-  - Sweeps A, C and D reported 0 mismatches (`p6-hyperopt-2026-10-04`, REPORTED).
-  - Soundness issues open on 2026-10-05, all since closed: #1348 (two restore holes in
-    output-file tracking; closed 10-05), #1550 / #1556 (a file read while open for output;
-    #1556 merged 10-05), #1552 (racy stat signatures; merged 10-05). The fixture-wide
-    soundness test failed on main then (conf-paper, edit 0); the nightly's
-    `incremental soundness (every fixture)` job passed on 11-02 and 11-04 (41500637653,
-    41866551502).
-  - *Open on 2026-11-08 (review 2026-11-08):* #2148, one incremental mismatch in 20 on
-    `sound-vol` `vol-closed` under `profile=low-memory` on main `1fba2ea01`; #2145, the
-    beamer-polish sweep under BOX-MEMO `verify` takes 3,656 s on main.
-- **As built: line shifting** (P4-NEWLINE-CONVERGE, #1570; `src/lineshift.rs`,
-  `changes/lineshift.ch`).
-  - **Lines moved by δ.** An edit moves the lines after it by δ, the line ends it adds minus
-    those it removes.
-  - **`line`/`line_stack`.** For a level reading the edited file these may differ by δ. They
-    are corrected whenever the old run's later checkpoint is restored (`Reloc`).
-  - **Open levels, groups and conditionals.** Each one's line carries its file (the SyncTeX
-    tag, in new word-space arrays). A line of the edited file past the edit must differ by
-    δ; any other must be equal.
-  - **SyncTeX node lines.** These are dead: they are written and copied, never read.
-  - **Line journal.** Every `\inputlineno` read and every printed line number is journalled.
-    One the edit may have moved, read by the old run after the convergence point, is a
-    barrier (`rerun_point`).
-  - **`\the\inputlineno` in an `\edef` body.** For LaTeX's `\begin` this marks the token list
-    instead, and expanding, comparing or showing that list is the read.
-  - **Dropped checkpoints.** An old checkpoint that cannot be corrected (a marked list alive,
-    or a line of no known file) is dropped.
-  - **Soundness cases.** Each rule has one that fails without it (tests/incremental.rs).
-  - **Measured (PC, non-reference, #1570):** newline and split converge on 19/19 T7
-    keystrokes on plain/full-100/300/1000, except plain-1000 split. That split changes the
-    page count (§5.4).
-  - **Where split convergence comes from.** After a reflow the pending object stream holds
-    the re-typeset pages' resources. A split converges once that stream is flushed (≤ 33
-    pages).
-  - **What is still missing.** PDF object relocation is not needed for these rows and is
-    still not built.
-- **Every convergence rule is a soundness risk** (adopted 2026-10-01, §13): two rules were
-  found unsound on 2026-09-30 (P4-FINISH's first `pdf_char_used` union, and the older (b′) read
-  test, which skipped later reads of files the old run closes again), and only the soundness
-  sweeps caught them. So each
-  new rule ships with a soundness case that fails without it, and sweeps A, C, D and the budget
-  sweeps run nightly (§8 T7).
-- **Companion notes (2026-12-13).** Each records what a mechanism does, why it is sound,
-  what makes it fall back and its known gaps:
-  - [SHELL-COMMANDS.md](SHELL-COMMANDS.md): shell commands and restores. Keeping a
-    makeindex run whose inputs repeat (in PR #2715, an exception to §4.5's "any executed
-    command is a barrier"), replaying `latexminted` (in PR #2857), outputs a command removed
-    (in PR #2848), and refusing a checkpoint whose files a later command changed (in PRs
-    #2875, #2877).
-  - [CONVERGENCE-RULES.md](CONVERGENCE-RULES.md): strings compared by their text (in PR
-    #2851), no re-test while the object stream is being filled (in PR #2850), going on from
-    the old run's checkpoint inside `\end{document}` (in PR #2859, which replaces "always
-    re-runs" above when its conditions hold), and the rule that tests asserting a restart
-    path run without timed checkpoints (#2866).
-  - XeTeX: [INCREMENTAL.md §6](../xetex/INCREMENTAL.md#6-state-that-differs-but-is-never-read-again-in-prs-2864-and-2868),
-    state that differs but is never read again (in PRs #2864, #2868).
-  - [REG-SHIFT.md](REG-SHIFT.md): sparse `\count`s that differ by a constant, such as pgf's
-    picture counter after a page break moves, and the digits of their values copied into
-    definitions (#2834).
-  - Earlier rules: [READ-TRACK.md](READ-TRACK.md), [REVALIDATE.md](REVALIDATE.md).
+- **Restart** from the newest checkpoint whose consumed input is entirely before the change.
+- **Stop early** at a later page *k* when the new run's state equals the old run's there and
+  nothing the old run read after *k* has changed. The engine then jumps to the old run's last
+  state and keeps its later pages and checkpoints.
+- **The comparison is of the states themselves, on demand.** There is no running state hash (D8's
+  first wording had one). `iso.rs` walks both states from their roots in lock step and compares
+  every data field, so it cannot collide. It runs after the edited page is out.
+- **Convergence compares semantic state, not raw numbering** (adopted 2026-09-30, §13). Values that
+  no later page reads are dead. Line numbers after the edit are shifted by the lines it added.
+  PDF object numbers may differ where the old run does not touch the objects again. Each such rule
+  cites its `pdftex.web` source or has a note of its own, listed below.
+- **Barriers** are what a later page may not be reused past: an external command, `\pdfelapsedtime`,
+  `\pdffilemoddate` of a changed file, a `\read` of a file this run wrote, a moved line number that
+  is printed or read, a value set aside by a rule and then used. The old pages before the barrier
+  stay, the run goes on from there, and it looks for equality again after it.
+- **External writes** (`.aux`, `.log`, `.toc` and others) are kept with the pages that wrote them.
+  `\end{document}` runs again, from its start or from the old run's checkpoint inside it when
+  nothing it read has changed (CONVERGENCE-RULES.md §3).
+- **A restore sees the files as the run had them at the checkpoint.** Each `\write18` notes the
+  files it changed (the working and output directories, and the engine's outputs) with their state
+  before it. A checkpoint is not restored when a command after it changed a file the run had made
+  by then and the file is not back as it was; the restart walks back past it (#2867).
+- **Every convergence rule is a soundness risk** (adopted 2026-10-01, §13). Two rules were found
+  unsound on 2026-09-30, and only the soundness sweeps caught them. So each new rule ships with a
+  soundness case that fails without it, and sweeps A, C, D and the budget sweeps run nightly (§8
+  T7).
+- **Notes on single mechanisms**: what each does, why it is sound, what makes it fall back and its
+  known gaps.
+  - [SHELL-COMMANDS.md](SHELL-COMMANDS.md): shell commands and restores.
+  - [CONVERGENCE-RULES.md](CONVERGENCE-RULES.md): strings by their text, the object stream, the end
+    of the document, warnings, tests without timed checkpoints.
+  - [OBJ-RENUMBER.md](OBJ-RENUMBER.md): PDF objects renumbered by an edit.
+  - [REG-SHIFT.md](REG-SHIFT.md): counters an edit shifted by a constant.
+  - [RECONVERGE.md](RECONVERGE.md): converging again after a barrier.
+  - [READ-TRACK.md](READ-TRACK.md): a line read but not used yet.
+  - [REVALIDATE.md](REVALIDATE.md): a file read whole whose reader gets the same answer.
+  - [AUX-SHIFT.md](AUX-SHIFT.md): meanings that only the `.aux` defines (off by default).
 
 ### 5.4 L4: viewport first
 
 - Re-typeset from the restart point up to the page being viewed, render it, then
   continue to convergence (or the end) in the background.
 - Later pages that aren't current yet are shown **marked stale**.
-- **An edit far past one not taken up yet** (lane INF-STARVE, 2026-12-27). A run for an
-  edit at one place cannot converge while the old run reads another changed file further on,
-  so typing in a second chapter made the engine typeset every page between the two: 170 pages
-  and 8.3 s on *Infinite Descent*, from page 272 to page 443. Rule (`Session::hold_back`):
-  where the edit typed now is `FAR_PAGES` (8) or more past the earliest change, in another
-  file, and the old run reads none of the earlier changed files from there on, the first pass
-  restarts beside it and is for it alone. The journal keeps the files left out as the old run
-  read them, so they are still changed files to the pass after it, which always runs and takes
-  them up; `DONE`, a save and the output files come after that pass. The first pass is
-  provisional, and `PAGES` marks every page from the earlier change on stale, also those the
-  first pass does not typeset. A stopped run on its way to such an edit is abandoned for it.
-  One that cannot be (nothing to go back to) goes on, but a newer key stops it every
-  `FAR_PAGES` pages and goes on from there. Two places in one file are not covered: the run
-  still goes from the first to the second.
-- **Edits before the document has converged: the provisional page** (lane COLD-TYPE,
-  2026-12-14). Right after a first open the run is complete but not converged: it left its
-  own outputs (`.aux`, `.toc`) for the next pass, which waits for the tools (`DONE`
-  `deferred`, §5.5) and re-typesets from near the start. An edit's pass used to take those
-  changes up too, so it restarted at S₀ and re-typeset every page before the edit: on
-  *Infinite Descent ×2*, page 887 reached the client 35 s after each keystroke (host level,
-  this Mac, loaded; the app measured 51 s). Rule: a user's compile whose last complete run's
-  own outputs changed since that run read them runs its **first pass on them as that run
-  read them** (§5.5: the previous run's `.aux` is fixed input; a stopped run abandoned for
-  the edit already did this). It restarts at the edit and converges with the last run. Its
-  pages are **provisional**: the host sends them at once, and `PAGES` marks them stale from
-  the first one on. The passes after it take up the changed files and replace them before
-  `DONE`; if none runs before `DONE` (the tools are due first), the pages stay stale until
-  the follow-up compile sends them again. That is the host's list, for a client that wants
-  to know what may still change. **The Mac app marks a page stale only while it still shows
-  old text**: a page that the newest client compile has sent, or has listed as current, is
-  not dimmed, not counted in the status line and not "stale" to VoiceOver, whatever that
-  compile's later passes or its tools' follow-up list. A page not yet sent for the newest
-  edit, a stored page after a reopen and the old pages kept after a fatal error are marked
-  as before. So are the pages that the follow-up lists after an edit to a `.bib`: its
-  compile sends no page, and the follow-up is the first run to show the change.
-  A compile with a provisional pass may run one pass more than the
-  `MAX_PASSES` cap, since the provisional pass takes nothing up. `DONE` and the output files
-  are the later passes', so the final output equals a fresh compile's. The same holds for a
-  stopped background pass the edit is ahead of: it is abandoned, as before, and the pages
-  that pass had sent are re-sent by the passes after the provisional one, not by it (a
-  provisional pass with no edit to restart at re-sends them itself). Where no pass is due
-  after it (it wrote back the `.aux` it read: a change undone after a stopped run had written
-  its own), one more pass re-sends those pages if any are owed; if none are, the first pass
-  was the last one: its pages are current and `DONE` says `provisional: false`. Measured after the
-  change on the same document: 8 keys 150 ms apart, page 887 in 37 ms to 624 ms (p50
-  238 ms); the final PDF and `.aux`, `.toc`, `.idx`, `.ind` match those of main's
-  engine on the same keys byte for byte (the PDF's `/ID`, which hashes the output path,
-  aside). Socket host: on. `iserve`: `FLASHTEX_PROVISIONAL=1`. **Was open, now built (below):** the tools' follow-up
-  pass after a first open (its `.aux` appeared, so it restarts at S₀) is not abandoned
-  for an edit typed while it runs: the host log shows each late key continuing it
-  (`Some(false)`), so the edit waits for that pass to reach the edited page. The app's
-  real-document gate, whose late keys come just after the first `DONE`, went from 74 s
-  to 31 s, not to typing speed. Reproduced at the host level (`dl3-keys --open-once
-  --delay-ms 1500`: 21 s a key), the debug log says why: that pass has no pending branch
-  (the complete run's checkpoints after S₀ are not kept when it starts), so there is no
-  checkpoint at the edit to go back to. That is deliberate (`restore_discard` for a pass
-  that cannot converge): keeping them holds two runs' undo logs, 2 × 807 MB on a
-  1,072-page book. The next step needs a cheaper hold, such as only the checkpoints near
-  the pages on screen.
-  **Built (2026-12-22):** a pass from the anchor that runs no convergence tests (the tools'
-  follow-up after a first open, or a user's compile's first pass outside S₁) keeps the old run
-  as a pending branch while its logs fit a quarter of the undo budget (`HOLD_SHARE`). Over that
-  it keeps only the checkpoints within three pages of the pages on screen and the last edit, the
-  pinned ones, and one every N pages, with N doubling until the branch fits. If it still does not
-  fit, or another program changed an output the old run opened later, it keeps nothing, as
-  before. The held run is never a convergence target. An edit during the pass abandons it: the
-  guarded outputs are put back and a provisional pass starts at the edit. The pass's end frees the
-  branch. `paused_how` reports "settled" whenever abandoning fell back to settling. Measured
-  (Linux, `dl3-keys --open-once`, an index in each document): the edited page during the
-  follow-up 2.5–2.7 s → 41–95 ms on 1,000 pages, 0.6–1.1 s → 35–91 ms on 300; the open's time
-  unchanged; its peak memory +85 MB on 1,000 pages, +10 MB on 300. Host test:
-  `a_key_during_the_tools_follow_up_abandons_it_and_gets_its_page_first`.
-  **Extended to the open's own next pass (2026-12-25, lane COLD-TYPE-2):** the first compile's
-  own pass from the anchor kept nothing (it would cost 135 MB on 900 pages for no edit). That is
-  the pass a cold open of Infinite Descent ×2 runs after the tools, in the app too (the host log
-  numbers it a compile's second pass, so the follow-up rule above never applied there), and the
-  app's real-document gate missed it: its late keys come after the open has settled (92–110 ms
-  to pixels with or without the hold). It now holds the old run like the passes above. Measured
-  on this Mac, loaded (`dl3-keys --during-open-ms 3000 --interval-ms 1000`, 8 keys at page 887
-  while that pass runs): to the edited page p50 25.9 s → 0.75 s, max 28.9 s → 0.89 s. In the
-  app (`EngineV3RealDocTypingTests` with `FLASHTEX_REALDOC_CONVERGING=5`, fresh cache, 5 keys
-  50 ms apart 3 s into that pass): keystroke to pixels p50 45.5 s → 0.73 s, max 45.6 s →
-  0.83 s; the late phase unchanged (p50 128 → 149 ms, load noise), the stall gate passed. The hold
-  kept every 8th page's checkpoint, 167 MB of the old run's 435 MB, chosen in 0.6 s at the pass's
-  start; the host's peak memory footprint 974 → 1,140 MB over the open. `mem_gate.sh` typing
-  peak RSS: full-1000 516 → 618 MB, plain-1000 372 → 444 MB (limit 1.0 GB). Host test:
-  `a_key_during_the_opens_own_next_pass_abandons_it_and_gets_its_page_first` (fails before:
-  "settled").
+- **An edit far past one not taken up yet** (`Session::hold_back`). A run cannot converge while the
+  old run reads another changed text further on. Typing in a second place therefore used to typeset
+  every page between the two: 170 pages and 8.3 s on *Infinite Descent*, from page 272 to page 443.
+  Where the edit typed now is `FAR_PAGES` (8) or more past the earliest change, the first pass
+  restarts beside it and is for it alone. The earlier change may be in another file or higher up
+  in the same one (#3345). It stays a changed text for the next pass, which always runs, and
+  `DONE`, a save and the output files come after that pass.
+- **Edits before the document has converged: the provisional page.** Right after a first open the
+  run is complete but not converged: its `.aux` and `.toc` wait for the next pass. A user's edit
+  then runs its first pass on those files **as the last run read them**, restarts at the edit and
+  converges with the last run. Its pages are **provisional**: the client gets them at once, and
+  `PAGES` lists them as stale until the later passes have replaced or confirmed them. `DONE` and the
+  output files are the later passes', so the final output equals a fresh compile's. On *Infinite
+  Descent ×2* page 887 took 35 s a key before this rule and 37 to 624 ms after it (12-14).
+- **The Mac app marks a page stale only while it still shows old text.** A page that the newest
+  client compile has sent, or has listed as current, is not dimmed, whatever that compile's later
+  passes list. A page not yet sent for the newest edit, a stored page after a reopen and the old
+  pages kept after a fatal error are marked.
+- **A pass from the document's start keeps the complete run beside it** (`Session::hold_old`), so
+  that an edit typed meanwhile abandons the pass and restarts at the edit. It keeps the old run's
+  checkpoints while they fit a quarter of the undo budget (`HOLD_SHARE`). Over that, it keeps those
+  near the pages on screen and the last edit, and one every N pages. Measured on *Infinite Descent
+  ×2* when it landed (12-25, loaded Mac): 25.9 s to 0.75 s to the edited page, and the host's peak
+  footprint over the open grew from 974 to 1,140 MB.
 - **Page-count shifts:** an edit that adds a page changes `\c@page` for the rest of
   the document, so the state never converges. That common case is handled by viewport
   first, not by convergence.
@@ -771,12 +541,10 @@ D8 specification; what landed differs, and D8's rewording is proposed to the own
 
 ### 5.5 L5: multi-pass and memoisation
 
-- **`.aux`:** the previous run's `.aux` is fixed input. Each page records which
-  `\r@…`/`\b@…` entries it read. Re-run in the background only when a read entry
-  changed. Detect oscillation (repeated states) as well as capping at 5 passes.
-  *As built (#1242, P4-L5 "Deviations"):* every control-sequence read is recorded per
-  checkpoint, not only `\r@…`/`\b@…`, and the extra passes run on the engine thread within
-  the same `compile` call rather than as a separate background job.
+- **`.aux`:** the previous run's `.aux` is fixed input. Every control sequence a page reads is
+  recorded, so another pass runs only when something the last one read has changed, and it restarts
+  before the first use of a changed entry. A state seen before ends the passes, as does a cap of 5
+  (`MAX_PASSES`). The passes run on the engine thread, inside the same compile.
 - **External tools: BibTeX, biber, makeindex** (adopted 2026-09-30, §13). pdflatex does not
   run them; latexmk and every IDE do, and a first `.bib` needs one. **FlashTeX orchestrates
   the user's TeX Live tools** (`bibtex`, `biber`, `makeindex`) in latexmk's documented
@@ -805,9 +573,8 @@ D8 specification; what landed differs, and D8's rewording is proposed to the own
   and bib2gls are not run, and say so. biber stays TeX Live's program (options for the
   owner in that README). Both ports refuse non-regular and oversized inputs (64 MiB), where
   TeX Live's programs would read `/dev/zero` without end.
-- **tikz/pgfplots picture memoisation** comes later (P6). It needs epoch-level
-  read-sets and must handle `remember picture`, global counters and shadings. The
-  CTAN `memoize` package is prior art.
+- **Remembered boxes and pictures** ([BOX-MEMO.md](BOX-MEMO.md)): an environment or a TikZ or pgfplots
+  picture whose inputs have not changed is put back instead of being typeset again.
 
 ### 5.6 L6: raw-speed program (after P-T1 parity)
 
@@ -856,7 +623,7 @@ D8 specification; what landed differs, and D8's rewording is proposed to the own
    - compress page streams and embed fonts in parallel at export. zlib is
      deterministic, so the PDF stays byte-identical.
 
-### 5.7 L3.5: segment memo for large reflows (planned for P4, gated)
+### 5.7 L3.5: segment memo for large reflows (not built)
 
 This is the owner's "one long page" idea in its verified form. Evidence:
 `docs/evidence/reflow-galley-2026-09-29/`.
@@ -1256,8 +1023,10 @@ Rules:
   - *Status 2026-11-01 (lane MULTI-WINDOW; #1926, #1928 and this PR):* every window is one
     project with its own model, engine session and `flashtex-host` (one host per project).
     A document already open comes forward instead of opening twice. The app reopens its
-    windows at launch. While the front window compiles, the hosts behind it run at Darwin
-    background priority. A restore starts the front window's host first and the others
+    windows at launch. While the front window compiles, the hosts behind it do idle work
+    (saves, preparation) at Darwin background priority; an opening or an edit's compile
+    behind it keeps normal priority (since 2026-12-28: in the background state, at a load
+    average of 45, a 41-page deck opened in 36 to 50 s instead of 3). A restore starts the front window's host first and the others
     after its first DONE. Measured on an M5 Pro: about 0.6 GB per host and 0.23 GB of app
     per 1,000-page project; no main-thread turn over 16 ms while typing with three windows open.
     Restoring 4 × 1,000-page projects at a load average of about 130, the front window's
@@ -1308,117 +1077,42 @@ Rules:
 | **P5 Switch-over** | New engine is the default per document (a per-document switch the scoreboard flips); then the old engine and everything in §10 are deleted (git keeps them) | **Scoreboard: new engine ≥ old on every tier; arXiv L1 ≥ 90%; retirement complete.** *Decision 3 (owner, 2026-09-30) replaces this with a stronger gate and no soak; its thresholds are **pending owner confirmation** (Q3, reviews/2026-10-02.md), so this text stands and the proposal is measured alongside it:* the scoreboard (#1299) all green on a complete nightly run, new ≥ old on every row; P-T2 ≥ 99 % and P-T1 ≥ 98 % of measured documents on the arXiv and T4 tiers; zero panics on T4; T2 with 0 unexpected failures; a no-TeX-Live (bundle) gate; the app feature-parity checklist (§10) closed; deletion at once |
 | **P6 Speed and polish** | L6 program; picture memoisation; contiguous tokens; multi-window and multi-project (decision 7) | Measured wins; P-T1 unchanged |
 
-**Gate status 2026-12-23 (main `41833d8b3`).** This table is current; the 2026-12-12 table and
-the per-phase notes below it are the history it supersedes where they differ. Every row was read
-from the run it names on 2026-12-23. A run on an older commit says so.
+**Gate status 2026-12-27.** Every row names what was read and on which commit. A result on an
+older commit says so: it is not proof for today's main. Earlier tables are in this file's git
+history and in [`reviews/`](reviews/).
 
-| Gate | Status | Source | Gap |
+| Gate | Status | Source | What is missing |
 |---|---|---|---|
-| P0–P2 | **Holds.** Lockstep, both engine-test shards and both P-T fixture shards are green; #2489 (engine tests that could not fail) is closed | ci 51263281992 | — |
-| P3 | **Holds.** Preview parity: 1,023 of 1,023 page renders identical, 0 differing pixels; PDF fallback 24/1,047 (2.3 %). P-T2 on the fixtures: 88/88 (board, below) | preview-parity 51263281979 | — |
-| P4 | **Stale.** Last met 2026-10-21 (#1876). `t7-reference.yml` reports success every night but measures nothing: no reference Mac is registered (`FLASHTEX_HEAVY_MAC` is unset). The real-doc gate is green | t7-reference 51049793937; ci 51263281992 | One `scripts/t7-reference.sh` run on the reference Mac |
-| P5 board | **All green** on `ab3f79459` (2026-12-22, before that day's later merges): T4 P-T2 3,821/3,821 and P-T1 195/195 of the 5,000-document corpus, 0 crashes; arXiv 127/127 on both; T2 1,732/1,732; package smoke 480/480; fonts 447/447 | p5-scoreboard 51084720116 | The next scheduled board covers the later merges |
-| P5 main green | **Holds.** Every job, the hosted Mac legs included; `main-red` #2903 is closed. nightly 51101204029 is red only because GitHub had no Mac for two of its jobs (cancelled, never started) | ci 51263281992 | — |
-| P5 no-TeX-Live | **Red since 2026-12-14.** The lock names `texbundle-tl2026-6`, which was never published: an app built from main cannot download its TeX files on a Mac without TeX Live. The bundle was packed and passed the gate on 2026-12-14, and its publish job has waited since for the required reviewer (`texbundle-release`). v0.2.0 is not affected: its lock names `-5`, which is published | notex-gate 50806821980; bundle-publish 49198573678 | The reviewer's approval, before the run's artifacts expire on 2026-12-28 (after that, a new run), then a green notex-gate |
-| P5 rest | App checklist and retirement S0–S8: met per review 2026-11-08, not re-checked | reviews/2026-11-08.md | — |
-| Unicode (owner's bar, not a §12 row) | Not re-measured since 2026-12-12 (425/467), before the 2026-12-22 merges. `unicode-m3.yml` is switched off in GitHub; Unicode preview parity is green | unicode-preview-parity 51263281917 | A new measurement |
+| P0 to P2 | **Holds, but its CI is red.** Lockstep and both P-T fixture jobs pass on `2b4b76ce02` (12-27). In the same run four engine tests fail (see "Main green") | ci 52167644024 | A run with every engine test passing |
+| P3 | **Holds.** Preview: 1,023 of 1,023 page renders identical to pdflatex's PDF, 0 differing pixels, on `9fc08735fb` (12-27). 24 of 1,047 renders (2.3 %) are drawn from the PDF instead. P-T2 on the fixtures: 91 of 91 (the board) | preview-parity 52170574697 | Nothing |
+| P4 | **Not met.** The last reference run is 2026-10-21 (#1876, 120 of 120 rows), before most of today's incremental code. `t7-reference.yml` ends green every night and measures nothing: no reference Mac is registered. In the real app, typing after a first open is at or near the target and typing after a reopen is not (figures below) | t7-reference 52100308887; the app runs below | The reopen fixed and measured again, then one `scripts/t7-reference.sh` run |
+| P5 board | **All green** on `91537dfe8e` (12-26, before the merges of 12-27). P-T1 and P-T2: fixtures 91 of 91, arXiv 127 of 127, templates 17 of 17, packages 89 of 89. The 5,000-paper corpus: P-T2 3,821 of 3,821, P-T1 195 of 195, 0 crashes. LaTeX's own tests 1,732 of 1,732, package smoke 928 of 928, fonts 447 of 447 | p5-scoreboard 51923914384 | A board on today's main |
+| Wider arXiv sample (not a §12 gate) | 556 of 556 papers equal pdflatex's in P-T1 and P-T2, on `bdd06b085f` (12-26). 575 were started; pdflatex itself fails on the other 19 | Lane `arxiv-wide-2`, one Mac, TeX Live 2026; its list of papers is not in the repository | Committing the list, so that others can repeat it |
+| Incremental equals from scratch (§5, §8) | **Not met.** With font expansion on, a line that misses its width by next to nothing can keep the wrong word spacing, in the engine's PDF too. #3449 removed one trigger. Two generated documents made of such lines still settle with a wrong page | #3449; lanes `wrong-pages` and `inf-page`, one Mac; [KEYSTROKE.md](KEYSTROKE.md) | The fix, and a test that fails without it |
+| P5 main green | **Not met.** `main-red` #3020 is open since 12-25. On `2b4b76ce02` these fail: `attending_a_place_prepares_its_first_key_and_changes_nothing` (fixed since, #3390), `a_jump_in_a_file_whose_size_was_read_starts_beside_the_letter_typed`, `a_pdf_write_failure_leaves_the_host_serving`, `remembered_maths_fonts_are_the_ones_in_force`, and clippy on both engines. The job "gate checks and engine T0 (ubuntu)" fails too. The Mac jobs were cancelled by newer merges | ci 52167644024 | The three other tests, clippy and the gate-checks job, then one complete run |
+| P5 no-TeX-Live | **Not met since 2026-12-14.** The lock names `texbundle-tl2026-6`, which was never published, so an app built from main cannot download its TeX files on a Mac without TeX Live. The bundle passed the gate on 12-14; its publish job ended without publishing on 12-25. v0.2.0 is not affected: it uses `-5`, which is published | notex-gate 50806821980; bundle-publish 49198573678 | A new publish run with its approval, then a green notex-gate |
+| P5 rest | App checklist and retirement S0 to S8: met in the review of 2026-11-08, not checked again | reviews/2026-11-08.md | Nothing |
+| Unicode (owner's bar, not a §12 gate) | TeX Live's xelatex documents: 503 of 503 equal in log and XDV (12-26, #3115, on a Mac). The no-TeX-Live Unicode run passes on `2b4b76ce02`. The Unicode preview job is red: its case `u21-mesh-pattern` compiles with neither xelatex nor FlashTeX on GitHub's Mac, so no page is compared | #3115; unicode-m3 52167643997; unicode-preview-parity 52185531917 | `u21-mesh-pattern` repaired; the 503 documents again on today's main |
 
-So on 2026-12-23 **P3 holds**, **P4 needs a reference run**, and **P5 is not met** only for the
-no-TeX-Live gate.
+**P4 in the app.** *Infinite Descent* (592 pages, one copy) in the FlashTeX app on an M5 Pro in
+use by other work (load 7 to 10), on `0c23e70e5a` (12-27). Milliseconds from the key event to the
+commit that shows the edited page, 144 keys a row at six places in the book:
 
-**Gate status 2026-12-12 (main `1ac9f7b25`, unchanged since 2026-11-16).** History, superseded by
-the table above. Evidence key: **V** = the run or artifact was read on 2026-12-12; **R** = reported
-by a PR, review or halt note, not re-checked.
+| Keys | After a first open, median / p95 | After quitting and reopening, median / p95 |
+|---|---|---|
+| Usual typing: 100 to 200 ms apart, 600 ms after every third word | 10.0 / 15.2 | 14.2 / 70.9 |
+| 500 ms apart | 11.3 / 14.7 | 13.9 / 72.2 |
+| 50 ms apart | 11.6 / 17.7 | 13.3 / 115.5 |
 
-| Gate | Status on `1ac9f7b25` | Source | Gap |
-|---|---|---|---|
-| P0–P2 | Holds by CI, but CI's engine-test step cannot fail (#2489). The push run's engine-parity legs are green (job conclusions only; logs not read) | V: ci 43821347413 | Land #2085, then #2088 (touches workflows; owner); rerun engine tests and triage anything hidden since 10-05 |
-| P3 (P-T2) | Not measurable on the hosted board since 11-13: Ubuntu 26.04 AppArmor stops qpdf reading `~/.cache`, so every document is `PT2OracleUnreadable`. The merge-queue P-T legs use `$RUNNER_TEMP` and pass. #2480 fixes the board: its hosted run gives P-T2 100 % on every tier (limit 5) | V: board 49001343497; #2480 run 43750299584 | #2480 is a draft: undraft and land |
-| P3 (preview) | **Red.** 824/855 renders identical; 31 differ, all `fixtures/preview-probes` (pv-fonts, pv-images, pv-pdf-inclusion; #2214). PDF fallback 84/939 (8.9 %). The inputs job also fails on qpdf (DL3 is `/Users/runner/...` on ubuntu-26.04, which #2480 does not cover) | V: run 43821347352 | #2496 (workflow; owner) or a tool-side temp-dir fix, then #2224 (R: 0/939 differ outside the fallback, with pv-pdf-inclusion p9 INCOMPLETE), then #2099 |
-| P4 | Met 2026-10-21 (#1876, 120/120, M5 Pro). **No T7 reference run since** (newest `t7-reference-2026-10-21i`), despite many hot-path PRs. The real-doc gate is **red on every push**: on infdesc-x2's late page, 7 of 40 keys take over 100 ms from key to text storage (max 468 ms; longest main-thread turn 410 ms, hosted macOS). The nightly T7 job is red | V: ci 43821347413 log; R: review 11-08 §3 | Main-thread stalls on a 1,152-page document; a fresh T7 reference run |
-| P5 board | **Red: 31 rows** (T3 all "not run", T4 "invalid 0/0"), all from the qpdf block above. Not red on parity: T2 1,590/1,590, smoke 481/481, fonts 441/441. #2480's sample: T4 P-T2 69/69, L0 68/69 (2510.20094v2: "error count without a keyed error diagnostic"), 0 crashes. Last all-green board: 11-12 (PC 43249716907) | V: 49001343497 SUMMARY and T4 artifacts | #2480, then a complete board; triage the T4 L0 miss |
-| P5 main green | **Red** since 11-02 (#2144). Head: `mac app` has 2 failures of 2,233 (the failed log names neither; #2151, #2477 and #2478 are believed); the real-doc gate; the nightly `workspace, debug (macos-15)` font-discovery flake | V: 43821347413, nightly 48691554386 | Flake: #2559 (auto-merge on). `mac app` and the real-doc stalls remain |
-| P5 rest | No-TeX-Live gate, app checklist, Unicode M3, retirement S0–S8: met per review 11-08 | R | — |
-| P5 currency | The format follows users' `tlmgr` (D12), and LaTeX 2026-11-01 is out. The dry run is green (R, #1319 issuecomment-6729767674); the board and bundle are not re-pinned; the CROSS-ORACLE rule is adopted in §13 (2026-12-12, agent ruling under owner delegation; owner may overrule) | R: review 11-08 §5, §8.3 | Upgrade lane; make the board tool enforce the §13 CROSS-ORACLE rule |
-| XeTeX (owner's bar, not a §12 row) | TL2026 xelatex: 425/467 exact; about 22 misses are #2545, 4 are #2525 (fontspec loads; #2526, #2516) | R: halt note on #1319 | #2554 (a) is a draft; (b) variable-font named styles and (c) `.woff` are open |
+- After a first open, the first two rows meet §1.2's 16 ms and the third misses it by 1.7 ms. It is
+  inside the 20 ms that §1.2 allows on the slowest supported Mac, but this was not that Mac.
+- After a reopen no row meets it. The restart points a reopen needs were extended the same day
+  (#3395, #3401); the table has not been measured again since.
+- This is neither T7 nor *Infinite Descent ×2*, and the program that types is not in the
+  repository. The reference run is still to come.
 
-So on 2026-12-12 **P3 does not hold on main** (its preview sweep is red), **P4 is stale**, and
-**P5 is not met**.
+**P6** is in progress by measured wins, and its gate (P-T1 unchanged) holds on the board above.
 
-**Gate status (review 2026-10-05; the inventory, with a lane per remaining item, is
-reviews/2026-10-05.md §4).** By §13 R13, a gate is **met** only when it holds on main, measured
-by CI or by a named reference run. Lane runs are REPORTED evidence.
-- **P3: ✔ MET (2026-10-05); does not hold on main since 2026-11-02** (the preview sweep is red
-  on #2081's probes, #2214; see the 2026-12-12 table above; it holds again on 2026-12-23). Verified on main `2e7203e03` by the post-merge CI job
-  `preview-parity.yml` (run 37381958089, #1596): zero-tolerance preview 669/669 page
-  renders identical at 1×, 2× and 4× (223/223 each), glyph positions exact to 0 sp on 86/86,
-  P-T2 86/86; PDF fallback 30/699 renders (4.3 %, the same 10 beamer shading pages as 10-02,
-  identical by construction). A failure on main opens `main-red`. History below:
-  - P-T2 on fixtures: **86/86**. P-T1 86/86 (VERIFIED, NixOS PC, TeX Live 2026, main
-    `9f29302fe`). The board's CI run of 10-04 agrees.
-  - Zero-tolerance preview parity: J1 landed as #1390.
-    - 660/660 renders at 0 px at 1×, 2× and 4×, Type 3 included; the 31-scale sweep
-      6,820/6,820 at 0 px (REPORTED, M5 Pro, base `7fdbe0850`; §6.2).
-    - 4.3 % of renders are PDF fallbacks. They are identical by construction, so they
-      satisfy the gate's text, and they are a speed item.
-  - To call P3 passed:
-    - P3-VERIFY: the sweep re-run on current main;
-    - P3-PARITY-CI: the sweep running in CI, not skipping (§13 R12).
-  - The PDF backend's font scope is complete on main.
-- **P4: met (2026-10-21), under the owner's ruling recorded at S4 (retirement plan row 7).**
-  - The gating run is #1876: `scripts/t7-reference.sh` on main `58d6d773f`, Apple M5 Pro.
-    120 of 120 gated rows pass, on battery
-    ([`t7-reference-2026-10-21e-…`](../../evidence/t7-reference-2026-10-21e-Kabirs-MacBook-Pro/README.md)).
-  - T7 has gated for ten runs, the ones under `docs/evidence/t7-reference-2026-10-20*` and
-    `-10-21*`. Runs f–i are on `389821f53` (#1882). Two of the ten pass 120 of 120 (e and i,
-    both on battery). The other eight miss 1 to 12 rows: 10-20 misses 12, b 5, g 4, 10-21 2,
-    and c, d, f and h 1 each. The best run on mains power is 119 of 120 (c, d and f).
-  - Since then the cold-open and keystroke work has landed (2026-11-01: #1891, #1897, #1898,
-    #1899's S₁, #1907, #1908, #1913 and #1914, all on the restart, restore and convergence
-    paths). No reference run has been recorded after it; the review of 2026-11-01 recommends
-    one (reviews/2026-11-01.md §5).
-- **P5: retirement complete; met pending the first board after S7 (status 2026-11-01, review
-  2026-11-01).** S7 (#1888) and S8 (#1902) landed on 2026-11-01. The first board after S7
-  (p5-scoreboard 41306949575) had the new engine at 100 % on every T3 row but read "not all
-  green (24 rows)": every T3 old cell was `missing`, since no v1 run exists any more. #1915
-  makes T3's old column a committed one-off v1 measurement, as T4's already was
-  (`tools/parity/baselines/t3-v1-oneoff.json`, from the last complete green board with v1,
-  41203982275, 2026-10-31). P5 is met when that board is all green on main and main is green.
-  *Status 2026-11-08 (review 2026-11-08, VERIFIED from the runs' summaries):* three complete
-  boards on main `6e66beddf`, which has #1915, read **All green**: 41655949084 (11-03, PC),
-  41851982711 (11-04, PC) and 42357659737 (11-07, hosted); T3 new 100 % on every row, T4
-  3,790/3,790, T2 1,590/1,590. Every old cell is marked CROSS-ORACLE (the v1 baselines were
-  measured against other TeX Live trees). The other scheduled boards failed or were cancelled
-  on infrastructure (hosted T4 shards could not fetch e-prints, 42466277711). **Main is not
-  green:** every completed post-merge `ci.yml` run since 2026-11-02 03:05Z failed (`mac app`,
-  `real-doc gate`; `main-red` #2144, open since 11-02), and so did `preview-parity.yml` on the
-  head (§6.2). So P5 is not met. Decision 3's gate, item by item:
-  - **Board all green on a complete nightly: met.** S4 asks for 3 consecutive complete green
-    boards. They are 39350717288, 39365978113 and 39388695484, on main, ruled on #1319.
-  - **P-T2 ≥ 99 %, P-T1 ≥ 98 % on arXiv and T4; zero T4 panics; T2 with 0 unexpected
-    failures: met** on those boards.
-  - **No-TeX-Live gate: met.** It is green on main `0995a0676` (run 39537366166).
-  - **App checklist: met.** The S5 rows are closed by #1849, and the S6 rows by #1881
-    (`app_parity_rows.py gate S6` reads met). A9 is done (#1880), and the S6 app rulings
-    are in §13 (2026-10-21).
-  - **Unicode M3: met** (verdict 2026-10-21, `docs/evidence/unicode-m3-2026-10-11/README.md`,
-    #1878).
-  - **Retirement:** S0–S6 are done: S1b, S2 (#1610), S3 (#1421, #1427) with S3r (#1611), S4,
-    S5 (#1849; app v0.2.0, 2026-10-20, carries the #1421/#1427 records), S6a (#1877) and
-    S6 (#1881).
-    - **S7: done (#1888, 2026-11-01).** It deleted the old engine at once, after RQ5 and RQ6
-      were ruled, T7 had gated for ten runs, and with 0 open PRs on old-engine paths.
-    - **S8: done (#1902, 2026-11-01):** the oracle crates moved to `tests/oracles/`, licence
-      fields on every package, the `gate.sh` mapping and the final sweep of the reference
-      allowlist.
-    - `tools/parity/retirement-stages.json` holds the stage statuses.
-- **P6: in progress ahead of its phase, by measured wins. Under the owner's 2026-10-05 rule, P6
-  extras are parked** while any P3–P5 lane is unstaffed.
-  - Landed: #1309 and #1499 (−16 % instructions on *Infinite Descent*), #1302, the
-    intrinsics (#1230), P6-HYPEROPT (#1494–#1500; 0.887× pdfTeX's cycles on 13 arXiv papers,
-    REPORTED), and the MACRO-REPLAY design (#1509).
-  - MACRO-REPLAY's code (#1524–#1526) is parked.
-  - The P6 gate (P-T1 unchanged) holds on every measurement above.
 ---
 
 ## 13. Decision log

@@ -64,7 +64,7 @@ writer) was retired in October 2026; `flashtex` now runs the pdfTeX port. See
 - **Editor** — LaTeX syntax highlighting, completion for commands, environments
   and labels (⌃Space), a command palette (⌘⇧P).
 - **Per-keystroke incremental compile** — every edit is compiled by the bundled
-  engine; it re-typesets from the page the edit is on.
+  engine; it re-typesets from just before the edit.
 - **Live preview** — an exact display list of the PDF pdflatex writes,
   zoom (⌘= / ⌘- / fit width ⌘9 / actual size ⌘0), click-to-source, caret sync
   (⌘⇧J), dark preview.

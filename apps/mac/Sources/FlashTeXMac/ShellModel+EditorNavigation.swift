@@ -78,7 +78,7 @@ extension ShellModel {
         let sel = NSRange(location: min(caretUTF16, text.length), length: min(caretLengthUTF16, text.length - min(caretUTF16, text.length)))
         guard let pair = EditorNavigation.selectEnvironment(around: sel, in: text) else {
             navigationNote = sel.length > 0 && EditorNavigation.enclosingEnvironment(at: sel.location, in: text) != nil
-                ? "The selection is the outermost environment." : "Caret is not inside an environment."
+                ? "The selection is the outermost environment." : "The caret is not inside an environment."
             return
         }
         let whole = pair.whole(limit: text.length)
@@ -165,7 +165,7 @@ extension ShellModel {
         if let cite = citationKeyAtCaret() { citationRename.present(key: cite.key); return }
         let text = activeText as NSString
         guard let symbol = EditorNavigation.symbol(at: min(caretUTF16, text.length), in: text) else {
-            navigationNote = "Caret is not on a \\label/\\ref key, a citation key or a command."; return
+            navigationNote = "The caret is not on a \\label/\\ref key, a citation key or a command."; return
         }
         if case .command(let name) = symbol, definition(ofCommand: name) == nil {
             navigationNote = "\\\(name) has no \\newcommand/\\def definition in the project; only user-defined commands are renamed."; return
@@ -286,7 +286,7 @@ extension ShellModel {
         }
         let skipped = (changed.isEmpty ? "" : " Not renamed in \(changed.joined(separator: ", ")): changed since the plan; plan again.")
             + (refused.isEmpty ? "" : " Not renamed in \(refused.joined(separator: ", ")).")
-        editorNavigation.renameStatus = "\(label): \(applied) of \(plan.documents.count) buffer\(plan.documents.count == 1 ? "" : "s") applied (⌘Z undoes it in each document).\(skipped)"
+        editorNavigation.renameStatus = "\(label): \(applied) of \(plan.documents.count) file\(plan.documents.count == 1 ? "" : "s") changed (⌘Z undoes it in each one).\(skipped)"
         if occurrences > 0 { editorNavigation.renamesApplied.append("\(label): \(occurrences)") }
         editorNavigation.renamePlan = nil
         editorNavigation.renameShown = false
@@ -328,7 +328,7 @@ extension ShellModel {
             Task { @MainActor [weak self] in
                 await self?.openAndSwitch(path, role: .opened) { self?.navigationNote = $0 }
             }
-        case nil: navigationNote = "Caret is not on a command, reference or file."
+        case nil: navigationNote = "The caret is not on a command, reference or file."
         }
     }
 

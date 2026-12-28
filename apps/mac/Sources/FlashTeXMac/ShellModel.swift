@@ -600,6 +600,11 @@ final class ShellModel {
     /// test runs the live timer, or the synchronous 0 path, through these).
     @ObservationIgnored var autosaveDelay: TimeInterval = ShellModel.autosaveInterval
     @ObservationIgnored var autosaveSuppressed: Bool = ShellModel.autosaveSuppressedUnderTest
+    /// Typing without a pause never lets the autosave run. The first edit after
+    /// a pass arms this copy of the unsaved text, for after a crash, and later
+    /// edits leave it alone: at most this many seconds of typing have no copy.
+    @ObservationIgnored private var typingCopyWork: DispatchWorkItem?
+    @ObservationIgnored var typingCopyDelay: TimeInterval = 10
     /// How soon a pass deferred to an unanswered save tries again
     /// (`performAutosave`): at least this, whatever `autosaveDelay` is.
     @ObservationIgnored var autosaveRetryDelay: TimeInterval = 0.25
@@ -725,12 +730,12 @@ final class ShellModel {
     /// against the current buffer and show the preview; refusals go to the footer.
     func previewQuickFix(diagnosticIndex: Int, suggestion: Int = 0) {
         let diags = displayedDiagnostics
-        guard diags.indices.contains(diagnosticIndex) else { navigationNote = "No fix for this diagnostic."; return }
+        guard diags.indices.contains(diagnosticIndex) else { navigationNote = "This problem has no suggested fix."; return }
         let d = diags[diagnosticIndex]
         guard EditorDiagnostics.canApplyHelpReplacement(d, path: activePath, currentText: activeText,
                                                         compiledRevision: fixCompiledRevision, editorRevision: editorRevision),
               problemsAreOfCompiledText(in: activePath) else {
-            navigationNote = "No fix for this diagnostic."; return
+            navigationNote = "This problem has no suggested fix."; return
         }
         let compiled = compiledDocuments[activePath] ?? activeText
         switch EditorDiagnostics.prepareHelpReplacement(d, path: activePath, in: activeText, compiledText: compiled) {
@@ -1043,6 +1048,22 @@ final class ShellModel {
         guard !autosaveSuppressed else { return } // flushPendingAutosave() performs it, on demand
         if autosaveDelay == 0 { flushPendingAutosave(); return }
         DispatchQueue.main.asyncAfter(deadline: .now() + autosaveDelay, execute: item)
+        if typingCopyWork == nil { armTypingCopy() }
+    }
+
+    private func armTypingCopy() {
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            typingCopyWork = nil
+            if documentURL == nil { keepUntitledDraft() } else { keepWhatNoSaveWrites(typing: true) }
+        }
+        typingCopyWork = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + typingCopyDelay, execute: item)
+    }
+
+    private func cancelTypingCopy() {
+        typingCopyWork?.cancel()
+        typingCopyWork = nil
     }
 
     /// Arms a deferred pass again, always on a timer. `scheduleAutosave()`
@@ -1074,6 +1095,7 @@ final class ShellModel {
     /// edited while its save was in flight is saved again after it.
     private func performAutosave(inBackground: Bool = false) {
         autosaveWork = nil
+        cancelTypingCopy()
         guard !autosaveHeldForQuit else { return } // Don't Save answered (AppDelegate.confirmQuit)
         // A pass that ends here also ends any deferral (below): a start left
         // behind would make a later, unrelated busy spell restart the helper
@@ -1180,6 +1202,7 @@ final class ShellModel {
     func cancelPendingAutosave() {
         autosaveWork?.cancel()
         autosaveWork = nil
+        cancelTypingCopy()
         autosaveAfterBackground = false
     }
 
