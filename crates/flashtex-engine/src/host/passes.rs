@@ -240,6 +240,9 @@ impl Build {
     /// The passes and the tools; the last pass.
     fn settled(&self, passes: &mut usize) -> Result<Ran, String> {
         let mut rounds = 0;
+        // A tool made something in this build; it made a file LaTeX stops
+        // in, and the document goes without it.
+        let (mut made_now, mut without) = (false, false);
         'compile: loop {
             // The files each pass of this compile read, for a state that
             // repeats (`more_passes`' `seen`).
@@ -252,11 +255,25 @@ impl Build {
                     return Ok(ran);
                 };
                 // (as latexmk stops at a run with errors, #2815)
-                if rep.fatal || self.cancelled() {
+                if self.cancelled() {
+                    return Ok(ran);
+                }
+                if rep.fatal {
+                    let diags = rep.diags.iter().filter_map(|d| Diag::decode(d).ok());
+                    if self.policy == Policy::Auto
+                        && !without
+                        && rep
+                            .tools
+                            .drop_a_bad_file(diags, made_now, &self.conn, self.id)
+                    {
+                        without = made_now;
+                        continue 'compile;
+                    }
                     return Ok(ran);
                 }
                 let tools = self.tools_for(rep);
                 let deferred = rep.dirty != Dirty::Nothing
+                    && !without
                     && self.policy == Policy::Auto
                     && rounds < external::MAX_ROUNDS
                     && tools.due();
@@ -269,7 +286,8 @@ impl Build {
                     }
                     unsettled = true;
                 }
-                let changed = tools.run().outcomes.iter().any(|o| o.changed);
+                let changed = !without && tools.run().outcomes.iter().any(|o| o.changed);
+                made_now |= changed;
                 if self.cancelled() {
                     return Ok(ran);
                 }
