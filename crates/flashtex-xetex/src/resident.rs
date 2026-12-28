@@ -711,6 +711,11 @@ pub struct Engine {
     sizes_fail: HashSet<String>,
     /// The last run asked for another at once ([`Report::run_again`]).
     ran_again: bool,
+    /// The checkpoints are those of a run that was cancelled and had no
+    /// complete one to leave: what it had written of its output files. (On
+    /// the disk they are as the last complete run left them, for a run that
+    /// reads them; one that goes on from a checkpoint needs these.)
+    stopped_files: Vec<(String, Vec<u8>)>,
     /// The last run's terminal: a page checkpoint keeps its length only.
     terminal: Vec<u8>,
     /// The last run's notes (`crate::diag`), as `terminal`.
@@ -891,6 +896,7 @@ impl Engine {
             sizes_pass: HashMap::new(),
             sizes_fail: HashSet::new(),
             ran_again: false,
+            stopped_files: vec![],
             terminal: vec![],
             notes: vec![],
             clock,
@@ -927,6 +933,7 @@ impl Engine {
     pub fn clear(&mut self) {
         self.pending_save = None;
         self.pages.clear();
+        self.stopped_files.clear();
         self.s0 = None;
         self.point = None;
         self.opened = None;
@@ -1317,6 +1324,7 @@ impl Engine {
     /// what to do about the reads before it ([`Engine::nearer`]; `typing`: a
     /// key's first pass, by a client that keeps its pages, which would be sent
     /// a comparison's twice); and what changed, where it goes on in the body.
+    #[allow(clippy::too_many_arguments)]
     fn start_for(
         &mut self,
         key: &PointKey,
@@ -2403,6 +2411,15 @@ impl Engine {
         flashtex_engine::system::truncate_opens(n_opens);
         flashtex_engine::system::forget_open_instances(&open);
         if matches!(start, Start::Page(_)) {
+            for (p, d) in &self.stopped_files {
+                let key = flashtex_engine::system::out_key(p);
+                let mut before = self.opens.iter().take(n_opens);
+                if before.any(|o| flashtex_engine::system::out_key(o) == key) {
+                    guard.guard_out(p);
+                    let _ = std::fs::write(p, d);
+                    flashtex_engine::system::stamp_output(p);
+                }
+            }
             for (p, held) in &put_back {
                 let _ = match held {
                     Instance::Bytes(d) => std::fs::write(p, &**d),
@@ -2636,6 +2653,7 @@ impl Engine {
         let mut kept = None;
         let mut taken = None;
         let mut new_pages = vec![];
+        let mut stopped_files = vec![];
         let mut opens = vec![];
         let mut instances = flashtex_engine::system::instances_since(0);
         let mut restored_files = vec![];
@@ -2748,7 +2766,11 @@ impl Engine {
                 }
             } else if rep.cancelled {
                 // the output files as the last complete run left them
+                let own = !(start.in_body() || put_aside_back);
                 for (p, d) in r.guard {
+                    if let Some(now) = own.then(|| std::fs::read(&p).ok()).flatten() {
+                        stopped_files.push((p.clone(), now));
+                    }
                     let _ = match d {
                         Some(d) => std::fs::write(&p, d),
                         None => std::fs::remove_file(&p),
@@ -2776,6 +2798,9 @@ impl Engine {
         }
         // (a run that was cancelled and leaves the last complete one)
         let undone = rep.cancelled && (start.in_body() || put_aside_back) && joined.is_none();
+        if !undone {
+            self.stopped_files = stopped_files;
+        }
         if undone {
             // the checkpoints of the last complete run stand (the files are
             // its own again); this run's and its journal do not

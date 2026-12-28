@@ -290,7 +290,7 @@ final class EngineV3AppParityTests: XCTestCase {
         }
         XCTAssertNil(r2.conflict)
         guard case .failed(let why) = r2.state else { return XCTFail("\(r2.state)") }
-        XCTAssertTrue(why.contains("engine-v3 preview"), why)
+        XCTAssertTrue(why.contains("The preview"), why)
         XCTAssertEqual(Snapshot(same), planted)
         XCTAssertEqual(leftoverTemps(), [])
 

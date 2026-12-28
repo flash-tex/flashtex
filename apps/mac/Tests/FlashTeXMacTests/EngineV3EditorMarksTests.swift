@@ -77,7 +77,7 @@ final class EngineV3EditorMarksTests: XCTestCase {
         let before = v3.selection
         v3.goToDiagnostic(forward: true)
         XCTAssertEqual(v3.selection, before)
-        XCTAssertEqual(v3.navigationNote, "The last compile has no diagnostics.")
+        XCTAssertEqual(v3.navigationNote, "The last compile has no problems.")
     }
 
     func testV3CompileAnnouncesChangedCountsLikeTheOldPath() {
