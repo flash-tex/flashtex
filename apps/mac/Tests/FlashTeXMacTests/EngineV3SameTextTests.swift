@@ -187,6 +187,26 @@ final class EngineV3SameTextTests: XCTestCase {
         XCTAssertTrue(model.documents[1].text.hasPrefix("CHAPTER words"))
     }
 
+    /// Two tabs not shown changed by one rename: one compile is asked for, and both reach the host.
+    func testEditsOfHiddenTabsCompileOnce() async throws {
+        let model = ShellModel()
+        let (window, _, s) = try await editor(model)
+        defer { s.stop(); window.contentView = nil }
+        model.documents.append(.init(path: "ch2.tex", text: "second chapter\n"))
+        try await chapter(model, s)
+        let asked = model.fileChanges, done = s.doneCount
+        for path in ["ch.tex", "ch2.tex"] {
+            let text = try XCTUnwrap(model.documents.first { $0.path == path }?.text)
+            let at = (text as NSString).range(of: "chapter")
+            let plan = try XCTUnwrap(ProjectSearch.FileEdits.make(path: path, text: text, edits: [.init(location: at.location, length: at.length, text: "CHAPTER")]))
+            XCTAssertNil(model.editOpenDocument(plan, actionName: "Rename Symbol"))
+        }
+        try await waitUntil("a compile of the hidden edits") { s.doneCount > done }
+        XCTAssertEqual(model.fileChanges, asked + 1)
+        try await assertHostHas("second CHAPTER\n", s, path: "ch2.tex", "the second hidden tab")
+        try await assertHostHas(model.documents[2].text, s, path: "ch.tex", "the first hidden tab")
+    }
+
     /// The host refuses an edit (here past the end of a file cut short): it is sent the whole text.
     func testARefusedEditIsSentAgainWhole() async throws {
         let model = ShellModel()

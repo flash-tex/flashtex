@@ -122,6 +122,29 @@ final class RenameSymbolTests: XCTestCase {
         XCTAssertEqual(m.navigationNote, "Rename \\R to Reals: 2 of 2 files changed (⌘Z undoes it in each one).")
     }
 
+    /// Esc while Apply reads the project again: nothing is renamed.
+    func testClosingTheSheetDuringApplyRenamesNothing() async {
+        let main = "\\newcommand{\\R}{\\mathbb{R}}\n$\\R$"
+        let m = model(main: main, ch: "\\R and \\Rn")
+        m.caretUTF16 = 30
+        m.presentRenameSymbol()
+        m.editorNavigation.renameNewName = "\\Reals"
+        await m.planRenameSymbol()
+        XCTAssertNotNil(m.editorNavigation.renamePlan)
+        let apply = Task { await m.applyRenameSymbol() }
+        while !m.editorNavigation.renameApplying { await Task.yield() }
+        m.editorNavigation.renameShown = false
+        await apply.value
+        XCTAssertEqual(m.activeText, main)
+        XCTAssertEqual(m.documents[1].text, "\\R and \\Rn")
+        XCTAssertEqual(m.editorNavigation.renamesApplied, [])
+        // The next Apply, with the sheet open again, renames.
+        m.editorNavigation.renameShown = true
+        await m.planRenameSymbol()
+        await m.applyRenameSymbol()
+        XCTAssertEqual(m.documents[1].text, "\\Reals and \\Rn")
+    }
+
     func testRenameLabelAcrossDocumentsAndRefusals() async {
         let m = model(main: "\\section{A}\\label{sec:a}\nSee \\ref{sec:a}.", ch: "\\autoref{sec:a} \\cref{sec:a,sec:b}")
         m.caretUTF16 = 20
