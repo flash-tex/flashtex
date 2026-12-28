@@ -68,7 +68,9 @@ final class PalettePanelTests: XCTestCase {
         // Under a sheet it neither opens nor waits to open.
         let sheet = HostedWindowSupport.window(contentRect: NSRect(x: 0, y: 0, width: 300, height: 120), styleMask: [.titled])
         sheet.isReleasedWhenClosed = false
-        sheet.alphaValue = 0 // AppKit moves the sheet of an off-screen window onto the display
+        // AppKit moves an off-screen window with a sheet, and the sheet, onto the display.
+        sheet.alphaValue = 0
+        window.alphaValue = 0
         window.beginSheet(sheet) { _ in }
         try await settle()
         model.commandPaletteShown = true

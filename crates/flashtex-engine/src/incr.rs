@@ -6487,6 +6487,10 @@ pub struct Session {
     /// Whether the change is far from where the stopped run started, before
     /// it or after it (`paused_vs_changes`).
     paused_far: bool,
+    /// The page of the restart point the last run was given, before
+    /// revalidation moved it on (a change in the same file, read in one go
+    /// from there, is given the same one: not `paused_far`).
+    restart_page: Option<usize>,
     /// The pass running, or stopped, follows one of its compile that was
     /// given up (`Paused::dead`): stopped, it is no run to keep, whatever
     /// it typeset (it would end there too, a page or two on), and the last
@@ -6713,6 +6717,7 @@ impl Session {
             s0_taken: 0,
             paused_ahead: false,
             paused_far: false,
+            restart_page: None,
             after_dead: false,
             back_to: None,
             kept_pages: None,
@@ -8511,7 +8516,9 @@ impl Session {
                             let n = taken.iter().find(|t| t.0 == r).map(|t| t.1);
                             n.or_else(|| self.ck_pages.get(&r).copied())
                         })
-                        .is_some_and(|n| n.abs_diff(base) > FAR_PAGES);
+                        .is_some_and(|n| {
+                            n.abs_diff(base) > FAR_PAGES && Some(n) != self.restart_page
+                        });
                     self.paused_ahead = rp.zip(started).is_some_and(|(rp, k)| pos(rp) > pos(k))
                         && self.change_before_next_rung(&edits, &changed, bad);
                     match (rp, newest, started) {
@@ -10278,6 +10285,7 @@ impl Session {
                 r = e;
             }
         }
+        self.restart_page = self.ck_pages.get(&r).copied();
         // A run from before a fixed input's read reads it: as the run it
         // stands for read it (not the unfinished run's rewrite)
         if self.opts.debug {

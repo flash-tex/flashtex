@@ -10451,10 +10451,11 @@ fn a_destination_shipped_under_a_matrix_after_a_box_memo_replay() {
 
 /// pdfTeX's `hpack` leaves a line's glue setting unset when font expansion
 /// is on and the line is too wide or too narrow by so little that the ratio
-/// rounds to 0: the line shows whatever its node held before. So every node
-/// an edit's run makes must lie where a scratch run puts it. `\setbox
+/// rounds to 0: the line shows whatever its node held before. `\setbox
 /// n=\copy n`, which LaTeX does to every page it ships, once kept its list
-/// there, which moved the nodes after it, and spaces came out too wide.
+/// in an edit's pages, which moved the nodes after it, and spaces came out
+/// too wide. The preview now sets such a line without stretch or shrink
+/// (changes/unsetglue.ch; `tests/boxmemo.rs` has it after a replay).
 #[test]
 fn lines_whose_glue_pdftex_leaves_unset_are_a_scratch_runs() {
     let Some(e) = env() else {

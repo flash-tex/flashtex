@@ -63,11 +63,12 @@ use std::sync::Arc;
 // v3: the pages a base holds are references to it; v4: the run's environment
 // and kpathsea files (#2058); v5: the font files lookups by name were answered
 // with, `Meta::font_files`; v6: the record holds the diagnostics notes and
-// definition sites, `crate::diag`; v7: the font catalog's key, `Meta::font_catalog`)
-const MAGIC: &[u8] = b"flashtex xetex S0 v7";
+// definition sites, `crate::diag`; v7: the font catalog's key, `Meta::font_catalog`;
+// v8: sealed, `persist::Sealed`)
+const MAGIC: &[u8] = b"flashtex xetex S0 v8";
 
-/// A base file (see the module documentation).
-const BASE_MAGIC: &[u8] = b"flashtex xetex S0 base v1";
+/// A base file (see the module documentation; v2: sealed).
+const BASE_MAGIC: &[u8] = b"flashtex xetex S0 base v2";
 const BASE_EXT: &str = "xs0base";
 
 /// The granule of S₀'s pages in the file: Apple silicon's page, which every
@@ -956,6 +957,8 @@ fn write_file<'a>(
     pages.dedup();
     pages.enc(&mut head);
     let data_off = (8 + head.len()).next_multiple_of(S0_PAGE);
+    // (a killed host's partial file: a base's is 90 MB)
+    flashtex_engine::host::remove_dead_tmps(path);
     let (tmp, f) = {
         let mut k = 0u32;
         loop {
@@ -981,7 +984,9 @@ fn write_file<'a>(
         let _ = std::fs::remove_file(&tmp);
         e
     };
-    let mut f = std::io::BufWriter::with_capacity(1 << 20, f);
+    let f = std::io::BufWriter::with_capacity(1 << 20, f);
+    let len = data_off + pages.len() * S0_PAGE;
+    let mut f = flashtex_engine::persist::Sealed::new(f, len as u64);
     let pad = vec![0u8; data_off - 8 - head.len()];
     f.write_all(&(head.len() as u64).to_le_bytes())
         .and_then(|_| f.write_all(&head))
@@ -1006,8 +1011,10 @@ fn write_file<'a>(
             f.write_all(d).map_err(|e| gone(format!("{tmp}: {e}")))?;
         }
     }
+    let f = f.finish().map_err(|e| gone(format!("{tmp}: {e}")))?;
     let f = f.into_inner().map_err(|e| gone(format!("{tmp}: {e}")))?;
-    f.sync_all().ok();
+    // (one whose sync failed may not be on disk as written)
+    f.sync_all().map_err(|e| gone(format!("{tmp}: {e}")))?;
     drop(f);
     std::fs::rename(&tmp, path).map_err(|e| gone(format!("{path}: {e}")))?;
     std::fs::metadata(path)
@@ -1111,6 +1118,8 @@ pub fn open(
     if Vec::<u8>::dec(&mut r)? != MAGIC {
         return Err("not a Unicode-mode S0 file of this version".into());
     }
+    // (every byte, before any more of it is believed)
+    let bytes = flashtex_engine::persist::unsealed(bytes).map_err(|e| format!("S0 file {e}"))?;
     let base_ref = Option::<(String, [u64; 2])>::dec(&mut r)?;
     let meta = Meta::dec(&mut r)?;
     if meta.key.build != flashtex_engine::host::engine_build() {
@@ -1150,6 +1159,12 @@ pub fn open(
             let b = BaseFile::open(&bp).map_err(|e| format!("its base: {e}"))?;
             if b.nonce != *nonce {
                 return Err("its base was made again".into());
+            }
+            // (a damaged one goes, or every S₀ of the format would be
+            // written against it, and refused, again)
+            if let Err(e) = flashtex_engine::persist::unsealed(b.map.bytes()) {
+                let _ = std::fs::remove_file(&bp);
+                return Err(format!("its base: {e}"));
             }
             Some((b, bp))
         }

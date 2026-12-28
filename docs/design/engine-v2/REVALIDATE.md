@@ -289,7 +289,26 @@ two places of destinations under a matrix after it) converged every time and equ
 Every free cell those comparisons dropped lay in one-word memory, which no unset word comes from.
 Variable-size differences, should any arise, set the mark like any other.
 
-### 8.4 Tests
+### 8.4 A line's unset glue
+
+With font expansion on (`\pdfadjustspacing`, microtype's default), pdfTeX leaves a second kind of
+word unset. `hpack` works out how far a line's fonts must stretch or shrink and returns, counting
+on packing the line again; when that ratio rounds to 0 it does not, and the line's `glue_sign`,
+`glue_order` and `glue_set` stay what its node held before. The line is then output with them.
+
+Here there is no redo: such lines are too common for a run from the format each time (126 in a
+document made of nearly full lines). The preview sets them without stretch or shrink instead
+(changes/unsetglue.ch, `flashtex_glue_unset`), so they do not depend on the edits before. An export
+and the command line keep pdfTeX's words. **So the preview can differ from the PDF on such a line,
+where pdfTeX itself outputs a leftover.** Counted in from-scratch exports on 12-27 (each equal to
+TeX Live's PDF): one such line in 39 pages of ordinary generated text and one in 2406.11852v2,
+neither visibly different; none in HW1, the 21-242 practice sheet, the circuits exam, 2402.16428v3
+and Infinite Descent; 126 in a document made to provoke them, 7 with a leftover that is not zero,
+1 visibly different.
+
+Test: `a_line_whose_glue_pdftex_leaves_unset_does_not_show_a_replay` (tests/boxmemo.rs).
+
+### 8.5 Tests
 
 All of these equal scratch runs:
 

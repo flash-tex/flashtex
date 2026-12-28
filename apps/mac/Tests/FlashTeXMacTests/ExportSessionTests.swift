@@ -142,7 +142,7 @@ final class ExportSessionTests: XCTestCase {
         XCTAssertEqual(report?.state, .failed(reason: conflict.exportSummary))
         XCTAssertEqual(session.conflict, conflict)
         XCTAssertTrue(conflict.exportSummary.contains("conflict.pdf was modified on disk since you chose it"), conflict.exportSummary)
-        XCTAssertTrue(conflict.exportSummary.contains("the existing file is kept"), conflict.exportSummary)
+        XCTAssertTrue(conflict.exportSummary.contains("Nothing there was replaced"), conflict.exportSummary)
         XCTAssertEqual(Snapshot(out), after, "the newer file on disk is kept")
         XCTAssertEqual(leftoverTemps(), [])
 
