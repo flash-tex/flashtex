@@ -6874,6 +6874,8 @@ impl Session {
             // (the switches, the resolver, the environment: #2058; first,
             // the cheapest, and it names what changed)
             key.check_config()?;
+            // (what a host that ended while it rewrote them left)
+            host::outs::mend(std::path::Path::new(path), key);
             crate::system::file_trace(|| "S0 key: check".into());
             key.check(key.clock, &first_line)?;
             crate::system::file_trace(|| "S0 key: checked".into());
@@ -8741,6 +8743,13 @@ impl Session {
                 p.ckpt = None;
             }
         }
+    }
+
+    /// For the idle save, after a complete run: S₀'s key, and the files
+    /// the run read and rewrote (`host::outs::keep`).
+    pub fn rewritten(&self) -> Option<(&host::Key, Vec<String>)> {
+        let j = self.journal.as_ref().filter(|_| !self.is_paused())?;
+        Some((&self.s0.as_ref()?.key, own_outputs(j)))
     }
 
     pub fn is_paused(&self) -> bool {
