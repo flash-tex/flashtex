@@ -13,7 +13,7 @@ import Foundation
 /// it, as for the page itself).
 enum DL3PageIsland {
     /// The one-page PDFs, by the included page's identity and the state.
-    private static let cache = NSCache<NSString, DL3ShadingPage>()
+    private static let cache: NSCache<NSString, DL3ShadingPage> = DL3ShadingPage.cache()
     private static let lock = NSLock()
 
     /// `page` drawn after `prefix` (content operators that set the state)
@@ -39,8 +39,8 @@ enum DL3PageIsland {
         let built = withExtendedLifetime(own) { pdf(source, prefix: prefix, alphas: alphas) }
         guard let data = built, let doc = DL3Renderer.openPDF(data: data),
               let island = DL3Renderer.page(of: doc, at: 1) else { return nil }
-        let p = DL3ShadingPage(doc, island)
-        cache.setObject(p, forKey: k)
+        let p = DL3ShadingPage(doc, island, bytes: data.count)
+        cache.setObject(p, forKey: k, cost: p.bytes)
         return p
     }
 
@@ -176,7 +176,7 @@ enum DL3PageIsland {
             w.put(contents, "<< /Length \(content.count) >>\nstream\n", content, "\nendstream")
             guard let data = w.finish(root: catalog), let doc = DL3Renderer.openPDF(data: data),
                   let drawn = DL3Renderer.page(of: doc, at: 1) else { return nil }
-            let p = DL3ShadingPage(doc, drawn)
+            let p = DL3ShadingPage(doc, drawn, bytes: data.count)
             cache.setObject(p, forKey: k)
             return p
         }

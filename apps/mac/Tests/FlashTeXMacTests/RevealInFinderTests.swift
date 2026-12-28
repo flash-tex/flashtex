@@ -65,7 +65,7 @@ final class RevealInFinderTests: XCTestCase {
                                                     withDestinationURL: project.root.appendingPathComponent("project/chapter.tex"))
         let root = project.root.appendingPathComponent("project").standardizedFileURL
         XCTAssertNil(RevealInFinder.target(path: "link.tex", root: root), "the same symlink refusal ProjectDocuments.rootedFile applies elsewhere")
-        XCTAssertNil(RevealInFinder.target(path: "../outside.tex", root: root), "never escapes the project root")
+        XCTAssertNil(RevealInFinder.target(path: "../outside.tex", root: root), "never escapes the project folder")
     }
 
     // MARK: reveal(path:root:)
@@ -109,7 +109,7 @@ final class RevealInFinderTests: XCTestCase {
 
         XCTAssertTrue(RevealInFinder.revealRoot(root))
         XCTAssertEqual(seen, [[root]])
-        XCTAssertFalse(RevealInFinder.revealRoot(nil), "no project root yet")
+        XCTAssertFalse(RevealInFinder.revealRoot(nil), "no project folder yet")
         XCTAssertFalse(RevealInFinder.revealRoot(root.appendingPathComponent("gone")), "a folder that is not on disk")
         XCTAssertEqual(seen.count, 1)
     }
@@ -143,7 +143,7 @@ final class RevealInFinderTests: XCTestCase {
         RevealInFinder.activateFileViewerSelecting = { _ in callCount += 1 }
         defer { RevealInFinder.activateFileViewerSelecting = previous }
         let model = ShellModel()
-        model.replaceProject(entryText: "\\input{chapter}\n") // never saved: no project root
+        model.replaceProject(entryText: "\\input{chapter}\n") // never saved: no project folder
 
         model.showActiveDocumentInFinder()
         XCTAssertEqual(callCount, 0)

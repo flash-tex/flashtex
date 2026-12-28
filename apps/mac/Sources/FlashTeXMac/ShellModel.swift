@@ -725,12 +725,12 @@ final class ShellModel {
     /// against the current buffer and show the preview; refusals go to the footer.
     func previewQuickFix(diagnosticIndex: Int, suggestion: Int = 0) {
         let diags = displayedDiagnostics
-        guard diags.indices.contains(diagnosticIndex) else { navigationNote = "No fix for this diagnostic."; return }
+        guard diags.indices.contains(diagnosticIndex) else { navigationNote = "This problem has no suggested fix."; return }
         let d = diags[diagnosticIndex]
         guard EditorDiagnostics.canApplyHelpReplacement(d, path: activePath, currentText: activeText,
                                                         compiledRevision: fixCompiledRevision, editorRevision: editorRevision),
               problemsAreOfCompiledText(in: activePath) else {
-            navigationNote = "No fix for this diagnostic."; return
+            navigationNote = "This problem has no suggested fix."; return
         }
         let compiled = compiledDocuments[activePath] ?? activeText
         switch EditorDiagnostics.prepareHelpReplacement(d, path: activePath, in: activeText, compiledText: compiled) {

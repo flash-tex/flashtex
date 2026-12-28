@@ -55,7 +55,7 @@ struct UnicodeFontsNeed: Equatable, Sendable {
         case .command(let c): "\\\(c)"
         case .program(let p): "% !TEX program = \(p)"
         case .fontPrimitive: "XeTeX's \\font syntax for system fonts"
-        case .engineReport(let m): "a package that stopped the new engine (\(m))"
+        case .engineReport(let m): "a package that needs XeLaTeX (\(m))"
         }
     }
 }

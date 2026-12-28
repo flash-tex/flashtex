@@ -126,9 +126,9 @@ extension ShellModel {
         case .reveal(let target):
             navigationNote = "Scrolled to page \(target.page + 1)"
         case .rejectedScheme(let scheme):
-            navigationNote = "Blocked link scheme ‘\(scheme.isEmpty ? "none" : scheme)’ (allowed: http, https, mailto)"
+            navigationNote = "The link was not opened: FlashTeX opens only web and mail links, not ‘\(scheme.isEmpty ? "none" : scheme)’."
         case .unknownDestination(let name):
-            navigationNote = "Unknown destination \(name)"
+            navigationNote = "The link points at \(name), which is not in the document."
         case .unsupported(let what):
             navigationNote = "The preview does not follow this link (\(what))"
         }
