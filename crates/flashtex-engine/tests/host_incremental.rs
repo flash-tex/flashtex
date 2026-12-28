@@ -9250,7 +9250,11 @@ fn aux_edit_then_reopen(name: &str, reopen_first: bool) {
     let (main, side) = s1_doc();
     std::fs::write(proj.join("main.tex"), &main).unwrap();
     std::fs::write(proj.join("side.tex"), &side).unwrap();
-    let env = [("FLASHTEX_S0_CACHE", cache.to_str().unwrap())];
+    let mut env = vec![("FLASHTEX_S0_CACHE", cache.to_str().unwrap())];
+    if reopen_first {
+        // (a long document's: no fills once the kept pages are shown)
+        env.push(("FLASHTEX_S1_LADDER_FILLS_BELOW", "0"));
+    }
     let (tx, notes) = std::sync::mpsc::channel();
     let start = |k: &str| start_host_lines(&format!("{name}{k}"), &env, Some(tx.clone()));
     let mut host = start("a");
