@@ -12787,6 +12787,27 @@ fn spans_follow_a_file_saved_as_a_compile_starts() {
     }
 }
 
+/// The same, the file saved being the one before the edit: the run finds
+/// nothing changed, and the spans the host moved for the edit go back. The
+/// edit fuzz found it on beamer-overlays (lane wrong-pages): the frames cut
+/// and put back named lines further down by as many as were cut.
+#[test]
+fn spans_go_back_with_a_file_put_back_as_a_compile_starts() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let steps = r#"
+{"file":"main.tex","at":1346,"delete":426,"insert":"","wire":true}
+{"file":"main.tex","at":1346,"delete":0,"insert":"\n\n  This closing paragraph is on both slides.\n\\end{frame}\n\n% 2 slides: \\uncover keeps the space on slide 1; \\alert colours on slide 2.\n\\begin{frame}\n  \\frametitle{Uncover and alert}\n  The engine is \\alert<2>{incremental}: it keeps the layout of every\n  unchanged paragraph.\n\n  \\uncover<2->{This paragraph is invisible on the first slide but its space\n  is reserved, so the sentence below does not move between the two slides.}","wire":false}
+"#;
+    let src = manifest.join("../../fixtures/real-world/beamer-overlays");
+    if let Err(e) = edit_fuzz::replay_interleaved(&PdftexFuzz, &src, "main.tex", steps) {
+        panic!("{e}");
+    }
+}
+
 /// [`spans_into_the_engines_own_outputs_do_not_move`] for a file a tool
 /// the run executes writes: a `\write18` makeindex, whose `.ind` beside
 /// the sources the host kept as a user's text. The edit fuzz (lane

@@ -25,6 +25,26 @@ final class PreviewBlankStateTests: XCTestCase {
         try await check(["LaTeX Error: File `nosuch.sty' not found.", "Emergency stop."], named: "nosuch")
     }
 
+    func testADocumentWithNoTextSaysSoUntilItHasAPage() async throws {
+        let model = ShellModel()
+        model.autoCompile = false
+        model.replaceProject(entryText: "\\documentclass{article}\n\\begin{document}\n\\end{document}\n", named: "main.tex")
+        model.engineV3Enabled = true
+        let s = model.engineV3
+        defer { s.stop() }
+        func reason() -> PreviewBlankState.Reason? {
+            PreviewBlankState.reason(phase: .ready, summary: model.compileSummary, madeNoPages: s.madeNoPages)
+        }
+        s.handle(.started(.object(["id": .int(1), "keep": .bool(true)])))
+        XCTAssertNil(reason(), "nothing is known while the first compile runs")
+        s.handle(.done(.object(["id": .int(1), "status": .string("ok"), "pages": .int(0)]), compileID: 1))
+        XCTAssertEqual(reason(), .nothingYet)
+        s.handle(.started(.object(["id": .int(2), "keep": .bool(true)])))
+        XCTAssertEqual(reason(), .nothingYet, "it does not come and go with every key")
+        s.handle(.done(.object(["id": .int(2), "status": .string("ok"), "pages": .int(1)]), compileID: 2))
+        XCTAssertFalse(s.madeNoPages)
+    }
+
     private func check(_ errors: [String], named: String) async throws {
         let model = ShellModel()
         model.autoCompile = false
