@@ -10,13 +10,15 @@
 //! Every checkpoint after such a read has "consumed" the chapter, so an edit
 //! deep in the chapter restarted at the chapter's start.
 //!
-//! The window. `P0` is the restart point the ordinary test finds, `P1` the
-//! old run's first page checkpoint after it (at most [`MAX_PAGES`] on), and
-//! `P2` the newest checkpoint that passes the ordinary test once the reads
-//! the old run made between `P0` and `P1` are left out of it
-//! ([`window_journal`]), with every stream on a changed file at `P2` before
-//! its change ([`streams_before_edits`]). The run restarts at `P0` as
-//! before, and at page `P1` compares itself with the old run
+//! The window. `P0` is the restart point the ordinary test finds. `P1` is a
+//! checkpoint of the old run after it where the two runs can be compared: a
+//! read point (`Point::FileRead`) before its next page checkpoint, or that
+//! page checkpoint (at most [`MAX_PAGES`] on). `P2` is the newest checkpoint
+//! that passes the ordinary test once the reads the old run made between
+//! `P0` and `P1` are left out of it ([`window_journal`]), with every stream
+//! on a changed file at `P2` before its change
+//! ([`streams_before_edits`]). The run restarts at `P0` as
+//! before, and at `P1` compares itself with the old run
 //! ([`same_since`] and the convergence test's `cstate.same_as` and
 //! `same_words`, the full state). Equal: what the reads in the window did
 //! left nothing behind -- in the state, in the output files, the terminal,
@@ -25,10 +27,17 @@
 //! point: the run is abandoned (`Globals::reattach_pending`) and restarts at
 //! `P2`. Not equal: the run goes on from `P1` as the ordinary restart.
 //!
+//! The next key in the same place does not wait for the comparison. Where it
+//! held for the last key with the same `P0` and the same read point `P1`,
+//! and the edit moves no lines, the run starts at `P2` at once
+//! (`incr::Session::trusts` has the other conditions). The comparison is
+//! made when a pass is complete (`owed`, `compare_owed`; REVALIDATE.md §10).
+//! If it fails then, the pages from `P0` on are made again.
+//!
 //! The cost is the comparison (the convergence test's, 2-10 ms) and, when it
-//! holds, the pages from `P0` to `P1` typeset twice; the window is at most
-//! [`MAX_PAGES`] pages, and the restart at `P2` must save at least one page
-//! more than that. `FLASHTEX_REVALIDATE=off` disables it.
+//! holds, what lies between `P0` and `P1` typeset twice. The window is at
+//! most [`MAX_PAGES`] pages. `P2` must be later than a read point `P1`, and
+//! at least one page past a page's. `FLASHTEX_REVALIDATE=off` disables it.
 
 use crate::arena::CheckpointId;
 use crate::checkpoint::ExtRecord;
@@ -47,8 +56,9 @@ pub fn enabled() -> bool {
     *ON.get_or_init(|| std::env::var("FLASHTEX_REVALIDATE").as_deref() != Ok("off"))
 }
 
-/// A run's revalidation: compare at the new run's page `page` with the old
-/// run's checkpoint `p1` there; equal, restart at `p2`.
+/// A run's revalidation: compare at the new run's page `page` (or at the
+/// place `at` or `anchor` names) with the old run's checkpoint `p1` there;
+/// equal, restart at `p2`.
 #[derive(Clone)]
 pub struct Probe {
     /// The windows left out so far, this one last (journal indices), and
@@ -131,7 +141,7 @@ fn read_range(path: &str, from: u64, to: u64) -> Option<Vec<u8>> {
 }
 
 /// Everything but the engine's state, at the new run's checkpoint `new`
-/// against the old run's `old` (both at the same page, the old one from
+/// against the old run's `old` (both at the same place, the old one from
 /// the branch the restore at `P0` detached): the same input positions,
 /// before every change; the output files and the terminal the same bytes
 /// since `P0`; the same diagnostics count, external effects and read
