@@ -1,0 +1,1 @@
+\fm{NEW A}\fm{NEW B}\fm{NEW C}\fm{NEW D}\begin{tikzpicture}\begin{scope}[transparency group,opacity=.5]\fill[green] (0,0) rectangle (1,1);\node at (2,0){bad};\end{scope}\end{tikzpicture}
