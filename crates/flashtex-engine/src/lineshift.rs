@@ -90,8 +90,10 @@ crate::codec_struct!(Taint { head, first, reads });
 /// `objs` is OBJ-RENUMBER's journal for the same interval
 /// (`crate::objrows`): the `obj_tab` rows older than the checkpoint before
 /// that the run read or wrote, and the hashes of the `avl` keys it looked
-/// up or inserted (top bit set), sorted, without repeats. It lives here so
-/// that it follows the checkpoints exactly as the line journal does.
+/// up or inserted, sorted, without repeats. A note's top bits say which it
+/// is (`avl_note`, `avl_exist_note`, `avl_dup_note`, `row_dup_note`; none
+/// set: a row), and `objrows::POOL_BREAK` is a note of its own. It lives
+/// here so that it follows the checkpoints exactly as the line journal does.
 /// `regs` is REG-SHIFT's (`crate::regshift`), likewise.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rec {
@@ -182,7 +184,9 @@ impl Rec {
 /// distinct ones, which `sort_unstable` took 14 M instructions to sort at
 /// each keystroke's record. The rows, small numbers (below `obj_ptr`), go
 /// into a bitmap instead, read back in order; the key hashes (top bit set,
-/// so after every row) are sorted.
+/// so after every row) are sorted. A journal with a duplicate's note
+/// (`avl_dup_note`, `row_dup_note`: top bit clear, a high one set) is sorted
+/// whole: a bitmap up to that note would be too large.
 fn sorted_distinct(mut v: Vec<u64>) -> Vec<u64> {
     let max_row = v.iter().filter(|&&x| x >> 63 == 0).max().copied();
     let Some(max_row) = max_row.filter(|&m| v.len() >= 1024 && m / 64 <= v.len() as u64) else {
@@ -438,8 +442,10 @@ pub fn unrecord(mut here: Vec<LineRead>, mut objs: Vec<u64>, aux: (Vec<u64>, Vec
 
 /// For BOX-MEMO (src/boxmemo.rs): the journal entries made so far, the
 /// live taints, and whether a definition is confining reads. A recorded
-/// call whose run changes any of them is not replayed (a replay would make
-/// no entry and mark no list).
+/// call whose run changes any of them is not replayed (a replay would mark
+/// no list), but for a span whose new entries are all reads of its own
+/// file's lines ([`journal_since`]): its replay makes them again
+/// ([`journal_push`]).
 pub fn journal_mark() -> (u64, Vec<(i32, i32)>, bool) {
     with(|s| {
         (
@@ -560,7 +566,7 @@ pub struct Shift {
     pub first: i32,
     pub after: i32,
     pub tags: Vec<i32>,
-    /// Only the held lines move ([`Shift::relocate_held`]), no input
+    /// [`Shift::relocate`] moves only the held lines, no input
     /// level's: the correction a READ-REVALIDATE restart point owes, where
     /// every stream on the edited file is still before the edit (#1896).
     pub held_only: bool,

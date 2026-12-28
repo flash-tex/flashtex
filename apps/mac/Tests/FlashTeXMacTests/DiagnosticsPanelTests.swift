@@ -325,7 +325,7 @@ final class DiagnosticsPanelTests: XCTestCase {
         // The row label the panel builds from it.
         let row = DiagnosticRowAccessibility(diags[g.first], index: g.first, total: diags.count, status: .recovered,
                                              group: EditorDiagnostics.groupInfo(g, occurrence: 1, in: diags, texts: texts))
-        XCTAssertEqual(row.label, "Diagnostic 2 of 5: Error: \\in is not supported in math mode, 3 places, 2 of 3, main.tex line 3")
+        XCTAssertEqual(row.label, "Problem 2 of 5: Error: \\in is not supported in math mode, 3 places, 2 of 3, main.tex line 3")
     }
 
     func testStepOccurrenceWrapsWithinTheGroupAndFeedsDiagnosticNavigation() throws {

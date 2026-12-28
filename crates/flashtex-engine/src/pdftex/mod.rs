@@ -105,7 +105,6 @@ thread_local! {
     static GARBAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static UNSET_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static GARBAGE_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static UNSET_EVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Whether this run's memory may hold, in words pdfTeX leaves unset, values
@@ -139,19 +138,10 @@ pub fn set_unset_reads(n: u64) {
 /// memory may differ from a scratch run's there (`garbage`), what it read
 /// may too: the compile is redone from scratch (`take_garbage_read`).
 pub fn note_unset_read() {
-    UNSET_EVER.with(|c| c.set(true));
     UNSET_READS.with(|c| c.set(c.get() + 1));
     if garbage() {
         GARBAGE_READ.with(|c| c.set(true));
     }
-}
-
-/// Whether any run of this thread has read a destination's unset words, one
-/// since undone or replaced too: what makes the memory other than a scratch
-/// run's only to save time is then not done (`flashtex_box_self`), as the
-/// next read would redo the compile from the format.
-pub fn unset_ever() -> bool {
-    UNSET_EVER.with(|c| c.get())
 }
 
 /// Whether a read `note_unset_read` flagged is pending (`take_garbage_read`
@@ -191,12 +181,31 @@ pub fn set_last_byte_reads(n: u64) {
 /// Preview mode (`crate::incr`): PDF streams are stored (zlib level 0), not
 /// compressed. Nothing the engine prints or computes depends on the level
 /// zlib is given, only the PDF's bytes; the export is a separate normal run.
+/// And a line whose glue setting pdfTeX leaves unset is neither stretched
+/// nor shrunk (`flashtex_glue_unset`).
 pub fn set_preview(on: bool) {
     PREVIEW.with(|p| p.set(on));
 }
 
 pub fn preview() -> bool {
     PREVIEW.with(|p| p.get())
+}
+
+impl crate::generated::Globals {
+    /// `hpack` returns the line `r` without its glue setting
+    /// (changes/unsetglue.ch): it holds what its words held before, which is
+    /// what a run from scratch has there only while the nodes lie as in one:
+    /// not after a BOX-MEMO replay or a jump to an old run. So the preview
+    /// neither stretches nor shrinks it; any other run, an export for one,
+    /// leaves it as pdfTeX does.
+    pub fn flashtex_glue_unset(&mut self, r: i32) {
+        if preview() {
+            let r = r as usize;
+            self.mem[r + 5].set_hh_b0(0);
+            self.mem[r + 5].set_hh_b1(0);
+            self.mem[r + 6].set_gr(0.0);
+        }
+    }
 }
 
 /// How many `pdftex_warn`s this thread has printed (to tell whether a

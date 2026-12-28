@@ -67,12 +67,12 @@
 # LAZY-FLUSH (docs/design/engine-v2/CONTIG-TOKENS.md): flush_list without
 # walking its list; every node keeps pdfTeX's address and order.
 --change crates/flashtex-engine/changes/lazyflush.ch
-# `\setbox n=\copy n' keeps the list instead of copying and freeing it, in
-# the hosts (changes/boxself.ch).
---change crates/flashtex-engine/changes/boxself.ch
 # The stack high-water marks a recording reaches, and a replay raises to
 # (changes/stackpeak.ch; the statistics only).
 --change crates/flashtex-engine/changes/stackpeak.ch
+# A line whose glue setting pdfTeX leaves unset (changes/unsetglue.ch; the
+# preview's lines only).
+--change crates/flashtex-engine/changes/unsetglue.ch
 # AUX-SHIFT's journal of the names the .aux read defined (changes/auxshift.ch;
 # changes nothing the program computes). Applied after stackpeak.ch.
 --change crates/flashtex-engine/changes/auxshift.ch

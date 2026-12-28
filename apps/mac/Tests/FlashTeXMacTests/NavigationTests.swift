@@ -50,7 +50,7 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(why2, "No reference to label unused in this document.")
         // Plain text: not inside anything.
         guard case .notFound(let why3) = Navigation.matchingRange(in: text, caretByte: 0) else { return XCTFail() }
-        XCTAssertTrue(why3.contains("not inside"), why3)
+        XCTAssertTrue(why3.contains("The caret is not on"), why3)
     }
 
     // MARK: begin / end
@@ -101,7 +101,7 @@ final class NavigationTests: XCTestCase {
         model.caretUTF16 = 1
         model.goToMatching()
         XCTAssertEqual(model.selection, before)
-        XCTAssertTrue(model.navigationNote?.contains("not inside") == true)
+        XCTAssertTrue(model.navigationNote?.contains("The caret is not on") == true)
         model.caretUTF16 = ns.length + 10
         model.goToMatching()
         XCTAssertTrue(model.navigationNote?.contains("not valid") == true, model.navigationNote ?? "nil")
@@ -203,7 +203,7 @@ final class NavigationTests: XCTestCase {
             .init(severity: .error, message: "e", source: .init(path: "other.tex", startByte: 0, endByte: 1), recovery: nil),
         ]
         model.goToDiagnostic(forward: false)
-        XCTAssertEqual(model.navigationNote, "None of the 2 diagnostics has a source in main.tex.")
+        XCTAssertEqual(model.navigationNote, "None of the 2 problems has a place in main.tex.")
         model.engineV3Diagnostics = []
         model.goToDiagnostic(forward: true)
         XCTAssertTrue(model.navigationNote?.contains("no problems") == true, model.navigationNote ?? "nil")
@@ -637,6 +637,6 @@ final class NavigationHelperTests: XCTestCase {
         let before = model.selection
         model.goToMatching()
         XCTAssertEqual(model.selection, before)
-        XCTAssertTrue(model.navigationNote?.contains("not inside") == true, model.navigationNote ?? "nil")
+        XCTAssertTrue(model.navigationNote?.contains("The caret is not on") == true, model.navigationNote ?? "nil")
     }
 }

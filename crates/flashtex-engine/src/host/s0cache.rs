@@ -75,9 +75,9 @@ pub fn hold(paths: &[&Path]) {
 }
 
 /// The cache's name for `p`: its document's hash, if it is `HASH.s0`,
-/// `HASH.s1`, `HASH.sigs`, `HASH.s1rNNNNNN` (a ladder's rung,
-/// `s1::rung_path`) or `HASH.s1mXXXXXXXXXXXXXXXX` (a font map table,
-/// `s1::map_path`).
+/// `HASH.s1`, `HASH.sigs`, `HASH.s1p` or `HASH.s1q` (the kept pages,
+/// `host::pages`), `HASH.s1rNNNNNN` (a ladder's rung, `s1::rung_path`) or
+/// `HASH.s1mXXXXXXXXXXXXXXXX` (a font map table, `s1::map_path`).
 fn entry_of(p: &Path) -> Option<String> {
     let ext = p.extension()?.to_str()?;
     let stem = p.file_stem()?.to_str()?;

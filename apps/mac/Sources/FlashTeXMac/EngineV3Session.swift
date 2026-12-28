@@ -76,7 +76,7 @@ final class EngineV3Session {
     private(set) var staleCount = 0
     /// A COMPILE is out and its DONE has not come back.
     private(set) var compiling = false {
-        didSet { if compiling != oldValue { compilingChanged?(compiling) } }
+        didSet { if compiling != oldValue { compilingChanged?(compiling); setHostPriority() } }
     }
     /// Told when `compiling` changes (ProjectWindows: the windows behind
     /// run in the background only while the front one compiles).
@@ -415,6 +415,10 @@ final class EngineV3Session {
     /// what it inserted.
     @ObservationIgnored private var fastAnchors: [String: EngineV3Edits.Anchors] = [:]
     @ObservationIgnored private var fastCheck: [String: (offset: Int, bytes: [UInt8])] = [:]
+    /// Whether the host has every change of the shown document but the one at hand.
+    @ObservationIgnored private var hostStep = EngineV3HostStep()
+    /// The compile that last sent every document whole after a refusal (`resendRefused`).
+    @ObservationIgnored private var resentID = 0
     @ObservationIgnored private var project: EngineV3Mirror?
     /// The project copy the host compiles in (tests).
     var projectCopyRoot: URL? { project?.root }
@@ -525,11 +529,22 @@ final class EngineV3Session {
 
     // MARK: lifecycle
 
-    /// This window is not the frontmost project window: its host runs at
-    /// background priority (`EngineV3HostProcess.background`; ProjectWindows.swift).
+    /// This window is behind one that compiles: its host may run at
+    /// background priority (`hostInBackground`; ProjectWindows.swift).
     var inBackground = false {
-        didSet { if inBackground != oldValue { host?.background = inBackground } }
+        didSet { if inBackground != oldValue { setHostPriority() } }
     }
+
+    /// The host runs at background priority: this window is behind, and
+    /// what the host still does (saves, preparation) nobody waits for. An
+    /// opening or an edit's compile always runs at normal priority, where
+    /// the host itself gives way with the pages out of view (`sched.rs`):
+    /// in the background state a busy Mac holds it off the CPU (at a load
+    /// average of 45, a 41-page deck opened in 36 to 50 s instead of 3).
+    var hostInBackground: Bool { inBackground && settledGeneration == hostGeneration && !compiling && !toolsRunning }
+    /// The host (`hostGeneration`) that finished a compile last.
+    @ObservationIgnored private var settledGeneration = 0
+    private func setHostPriority() { host?.background = hostInBackground }
 
     /// Restoring several windows: this one's host waits until the front
     /// window's first compile is done (`releaseStart`); its stored pages
@@ -732,11 +747,11 @@ final class EngineV3Session {
             // project compile in a host launched confined; `compile`
             // relaunches when that changes.
             blockedReads = []
+            forgetConfinement()
             let h = try EngineV3HostProcess(executable: exe, mode: mode.mode, format: mode.format, confineRoots: model.flatMap { confineRoots(for: $0) }) { event in
                 EngineV3Session.onMain { ref.value?.hostEvent(event, generation: generation) }
             }
             host = h
-            h.background = inBackground // a background window's new host starts in the background
             hostStarts += 1
         } catch {
             phase = .failed("could not start \(exe.lastPathComponent): \(error.localizedDescription)")
@@ -862,7 +877,9 @@ final class EngineV3Session {
     /// to its `settled`, or until a newer client compile starts (a cycle a
     /// newer compile superseded may never settle), or the host restarts.
     /// Observed: the status bar says the document is still compiling (ShellChrome).
-    private(set) var toolsCycleID: Int?
+    private(set) var toolsCycleID: Int? {
+        didSet { if toolsCycleID != oldValue { setHostPriority() } }
+    }
     /// The newest client compile (not a tools follow-up) whose STARTED came.
     @ObservationIgnored private var newestClientStartedID = 0
     /// Bibtex, biber or makeindex, and the compiles they cause, run (silent phases are normal).
@@ -1202,8 +1219,15 @@ final class EngineV3Session {
         problemHold.lastEditNs = MonotonicClock.nowNs()
         // A change of this editor's text the fast path does not send leaves
         // its anchors stale.
+        let r = storage.editedRange, delta = storage.changeInLength
         var sent = false
-        defer { if !sent { fastAnchors = [:] } }
+        defer {
+            if !sent {
+                fastAnchors = [:]
+                hostStep.missed(r, delta: delta, marked: tv.hasMarkedText(), whole: r.location == 0 && r.length == storage.length)
+            }
+        }
+        guard hostStep.allows(r, delta: delta) else { return }
         guard phase == .ready, connection != nil, let model, model.engineV3Enabled, model.autoCompile, !exportRunning,
               !tv.hasMarkedText() else { return }
         // Live Share: the fast path never sends to a host whose confinement
@@ -1212,9 +1236,10 @@ final class EngineV3Session {
         guard fastPathAllowed(model: model) else { return }
         let typing = nextKeystrokeNs != nil || NSApp.currentEvent?.type == .keyDown
         let path = model.activePath
+        // A key can arrive between a tab switch and the editor showing the new tab.
+        if let shown = (tv.delegate as? SourceEditorView.Coordinator)?.lastDocumentID, shown != model.editorDocumentIdentity { return }
         guard typing, let base = hostBytes[path], sentTexts[path] != nil || fastPending.contains(path) else { return }
         guard let project, project.exists, recreatingCopy !== project else { return } // the slow path re-creates it
-        let r = storage.editedRange, delta = storage.changeInLength
         let oldLength = r.length - delta
         guard r.location != NSNotFound, r.length <= 4096, oldLength >= 0, oldLength <= 4096 else { return }
         let now = MonotonicClock.nowNs()
@@ -1222,8 +1247,10 @@ final class EngineV3Session {
         let insert = text.substring(with: r)
         let (prefix, delete, total, anchors) = EngineV3Edits.fastSplice(text: text, edited: r, delta: delta, base: base,
                                                                         anchors: fastAnchors[path])
-        guard delete >= 0, prefix + delete <= base else { return }
+        guard delete >= 0, prefix + delete <= base,
+              hostStep.agrees(held: fastPending.contains(path) ? nil : sentTexts[path], prefix: prefix, units: oldLength, delete: delete) else { return }
         sent = true
+        hostStep.sent(shown: true)
         fastAnchors = [path: anchors]
         // What the slow path checks the model's text against (bytes, not a
         // count: a wrong offset with the right total would go unseen).
@@ -1255,17 +1282,48 @@ final class EngineV3Session {
     /// Live Share's (`confineRoots(_:)`), else an untrusted project's
     /// (`untrustedRoots`), else nil (pdfTeX's own rules, exactly).
     func confineRoots(for model: ShellModel) -> [String]? {
-        if let r = Self.confineRoots(model) { return r }
+        if sessionPinned(model) { return Self.confineRoots(model) }
         guard let root = model.project.projectRoot else { return nil }
         // The walk's decision applies to the project it was made for.
         let decided: Bool? = !trustPending && project?.source == root ? projectTrusted : nil
         if decided == true { return nil } // (at every key typed: before the main file is looked for)
         let main = root.appendingPathComponent(Self.mainFile(model: model))
         guard Self.wantsUntrustedConfinement(root: root, main: main, decided: decided) else { return nil }
+        if decided != nil, let u = untrusted, u.root == root, u.main == main, u.files == trustSharedFiles { return u.roots }
+        confinementLookups &+= 1
         // A shared folder: the files the decision found the document reads,
         // else (not decided yet) the main file alone.
         let shared = EngineV3Trust.isShared(root) ? (decided != nil ? trustSharedFiles ?? [main] : [main]) : nil
-        return Self.untrustedRoots(projectRoot: root, sharedFiles: shared)
+        let roots = Self.untrustedRoots(projectRoot: root, sharedFiles: shared)
+        if decided != nil { untrusted = (root, main, trustSharedFiles, roots) }
+        return roots
+    }
+
+    /// `forcesPinnedCompile` for `model`'s project, asked up to three times
+    /// at every key: where the folder lies is looked up on disk once.
+    private func sessionPinned(_ model: ShellModel) -> Bool {
+        if model.liveShare.isActive { return true }
+        guard let root = model.project.projectRoot else { return false }
+        if let c = sessionCopy, c.root == root { return c.isCopy }
+        confinementLookups &+= 1
+        let isCopy = model.liveShare.forcesPinnedCompile(root: root)
+        sessionCopy = (root, isCopy)
+        return isCopy
+    }
+
+    /// What the file system said of the project's confinement (whether it is
+    /// a Live Share copy; an untrusted project's roots, for which TeX Live is
+    /// searched for in some twenty folders). Kept while typing, and looked up
+    /// again at every other compile (`forgetConfinement`): each key of a
+    /// downloaded project read `/etc/paths` and listed TeX Live's folders.
+    @ObservationIgnored private var sessionCopy: (root: URL, isCopy: Bool)?
+    @ObservationIgnored private var untrusted: (root: URL, main: URL, files: [URL]?, roots: [String])?
+    /// Times the file system was asked (tests).
+    @ObservationIgnored private(set) var confinementLookups = 0
+
+    private func forgetConfinement() {
+        sessionCopy = nil
+        untrusted = nil
     }
 
     /// Whether a project's compiles are read-confined because it is not
@@ -1358,7 +1416,7 @@ final class EngineV3Session {
         let want = confineRoots(for: model)
         guard host.confineRoots != want else { return false }
         // Live Share confines to the project alone; trust adds the TeX tree and fonts.
-        let why = Self.confineRoots(model) != nil || (host.confined && !Self.areUntrustedRoots(host.confineRoots)) ? "Live Share" : "project trust"
+        let why = sessionPinned(model) || (host.confined && !Self.areUntrustedRoots(host.confineRoots)) ? "Live Share" : "project trust"
         log("relaunching the host \(want == nil ? "unconfined" : "confined") (\(why))")
         if host.confined, want == nil { clearOutputAfterSession() }
         blockedReads = []
@@ -1423,6 +1481,7 @@ final class EngineV3Session {
     func textChanged(model: ShellModel, activeText: String? = nil, keystrokeNs: UInt64? = nil) {
         if let activeText {
             caretModelTextChanged(model: model, text: activeText)
+            hostStep.modelChanged(outside: caretEditorOutOfStep)
             problemHold.lastEditNs = MonotonicClock.nowNs()
         }
         guard phase == .ready, connection != nil else { return }
@@ -1441,8 +1500,9 @@ final class EngineV3Session {
         }
         if let activeText, fastPending.contains(path) {
             fastPending.remove(path)
-            if activeText.utf8.count == hostBytes[path], Self.fastCheckHolds(fastCheck[path], activeText) {
+            if !hostStep.behind, activeText.utf8.count == hostBytes[path], Self.fastCheckHolds(fastCheck[path], activeText) {
                 sentTexts[path] = activeText
+                hostStep.sent(shown: true)
                 // The fast path's compiles (and any sent since) read this text.
                 if let id = fastSentID[path] {
                     for k in compiledTexts.keys where k >= id { compiledTexts[k]?[path] = activeText }
@@ -1491,12 +1551,30 @@ final class EngineV3Session {
     static func mainFile(model: ShellModel) -> String {
         let entry = model.project.entryPath
         let docs = model.documents
-        func declaresClass(_ text: String) -> Bool {
-            text.range(of: #"(?m)^[^%\n]*\\documentclass"#, options: .regularExpression) != nil
-        }
         if let e = docs.first(where: { $0.path == entry }), declaresClass(e.text) { return entry }
         return docs.first(where: { declaresClass($0.text) })?.path ?? entry
     }
+
+    /// Whether `text` has a `\documentclass` with no `%` before it on its
+    /// line. Asked at every key, and a chapter opened alone has none to stop
+    /// at: a byte search (a regular expression went through each line of it).
+    nonisolated static func declaresClass(_ text: String) -> Bool {
+        var text = text
+        return text.withUTF8 { b in
+            guard let base = b.baseAddress else { return false }
+            var at = 0
+            while at < b.count, let hit = memmem(base + at, b.count - at, classCommand, classCommand.count) {
+                let found = UnsafeRawPointer(hit) - UnsafeRawPointer(base)
+                var i = found - 1
+                while i >= 0, b[i] != 0x25, b[i] != 0x0A, b[i] != 0x0D { i -= 1 }
+                if i < 0 || b[i] != 0x25 { return true }
+                at = found + classCommand.count
+            }
+            return false
+        }
+    }
+
+    nonisolated private static let classCommand = Array("\\documentclass".utf8)
 
     /// The window opened another project or file (ShellModel.replaceProject):
     /// compile it now, from a fresh copy of the project.
@@ -1716,7 +1794,7 @@ final class EngineV3Session {
         // Owner decision 9A: a project from elsewhere runs no shell commands until trusted.
         // Live Share: a session copy, or any project while a session runs,
         // compiles with the session pins (proposal §6.2), trusted or not.
-        let pinned = model.liveShare.forcesPinnedCompile(root: model.project.projectRoot)
+        let pinned = sessionPinned(model)
         req.shellEscape = pinned ? "off" : EngineV3Trust.shellEscape(trusted: projectTrusted && !trustPending)
         // Protocol 3.2: bibtex, biber and makeindex run in the host as latexmk
         // would, only for a trusted project (DESIGN.md §4.5, owner 9A); an
@@ -1859,6 +1937,7 @@ final class EngineV3Session {
         // Live Share: a session's text compiles only in a confined host (and
         // a host launched confined serves nothing else). Relaunch, not
         // counted as a crash; the fresh host compiles when it is ready.
+        if reason != "edit" { forgetConfinement() }
         if relaunchIfConfinementChanged(model: model) { return }
         // A Unicode document runs in flashtex-host-unicode (EngineV3Mode).
         if relaunchIfModeChanged(model: model, activeText: activeText) { return }
@@ -1995,10 +2074,11 @@ final class EngineV3Session {
             Self.sendQueue.async { for path in closed { project.relink(path) } }
         }
         var req = request(model: model)
+        hostStep.sent(shown: activeText != nil && !caretEditorOutOfStep)
         for doc in docs {
             if fastPending.contains(doc.path) { continue } // the fast path holds it; the model's copy is behind
             if let old = sentTexts[doc.path] {
-                if old == doc.text { continue }
+                if old.sameBytes(as: doc.text) { continue } // (`==` takes a letter composed differently for the same)
                 var a = old, b = doc.text
                 a.makeContiguousUTF8(); b.makeContiguousUTF8()
                 let edit: DL3CompileRequest.Edit? = a.utf8.withContiguousStorageIfAvailable { ab in
@@ -2732,7 +2812,7 @@ final class EngineV3Session {
                     // and the package scan follow their publication.
                     // An untrusted project's refused reads (not Live Share's:
                     // trusting does not end a session's confinement).
-                    if let host, host.confined, Self.confineRoots(model) == nil {
+                    if let host, host.confined, !sessionPinned(model) {
                         let r = host.refusals()
                         if r != blockedReads { blockedReads = r }
                     } else if !blockedReads.isEmpty {
@@ -2755,7 +2835,7 @@ final class EngineV3Session {
             if compileID >= lastSentID, compiling { compiling = false; compileRunningLong = false }
             if let t = typesettingID, compileID >= t { typesettingID = nil }
             for k in unanswered.keys where k <= compileID { unanswered[k] = nil }
-            if status != "cancelled" { lastDoneID = max(lastDoneID, compileID); contentStamp &+= 1; scheduleCaretMark() }
+            if status != "cancelled" { settledGeneration = hostGeneration; setHostPriority(); lastDoneID = max(lastDoneID, compileID); contentStamp &+= 1; scheduleCaretMark() }
             restartsWithoutDone = 0 // this host finishes compiles
             maybeSendExport()
         case .progress:
@@ -2778,8 +2858,18 @@ final class EngineV3Session {
             }
             statusNote = "error: \(j["code"]?.string ?? "?") \(j["message"]?.string ?? "")"
             log(statusNote)
-            if let project, !project.exists, let model { compile(model: model, reason: "recover") }
+            if let project, !project.exists, let model { compile(model: model, reason: "recover") } else { resendRefused(j) }
         }
+    }
+
+    /// The host could not take a compile's changes (an edit past the end of
+    /// its text, a full disk): its texts are no longer what was sent, so
+    /// every document goes out whole, once until another compile is refused.
+    private func resendRefused(_ j: DL3JSON) {
+        guard ["request", "files"].contains(j["code"]?.string ?? ""), let id = j["id"]?.int.map(Int.init), id > resentID, let model else { return }
+        sentTexts = [:]; hostBytes = [:]; fastPending = []; fastAnchors = [:]; fastCheck = [:]
+        resentID = nextID
+        compile(model: model, reason: "recover")
     }
 
     // MARK: instant reopen
@@ -3940,10 +4030,16 @@ enum EngineV3Edits {
     /// UTF-8 length of `range` of `s` (Core Foundation's converter, no copy).
     static func utf8Count(_ s: NSString, _ range: NSRange) -> Int {
         guard range.length > 0 else { return 0 }
-        var used: CFIndex = 0
-        CFStringGetBytes(s as CFString, CFRange(location: range.location, length: range.length),
-                         CFStringBuiltInEncodings.UTF8.rawValue, 0, false, nil, 0, &used)
-        return used
+        var at = range.location, total = 0
+        while at < NSMaxRange(range) {
+            var used: CFIndex = 0
+            at += CFStringGetBytes(s as CFString, CFRange(location: at, length: NSMaxRange(range) - at),
+                                   CFStringBuiltInEncodings.UTF8.rawValue, 0, false, nil, 0, &used)
+            total += used
+            // It stops at half a surrogate pair, which becomes U+FFFD in the text sent.
+            if at < NSMaxRange(range) { at += 1; total += 3 }
+        }
+        return total
     }
 
     /// Where the fast path last measured a document (lane LIVE-30MS): points
