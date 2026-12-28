@@ -328,6 +328,10 @@ impl Target {
 /// and the display-list sink (both on the engine thread).
 struct Live {
     pages: Vec<Option<Cached>>,
+    /// After a compile TeX gave up on: the last good run's pages after the
+    /// last one it shipped (the first one's index, and they), which the next
+    /// compile goes on from (`incr::Paused::dead`).
+    behind: Option<(usize, Vec<Option<Cached>>)>,
     forms: HashMap<u32, Cached>,
     next_version: u64,
     target: Option<Target>,
@@ -340,6 +344,7 @@ impl Live {
     fn new() -> Live {
         Live {
             pages: Vec::new(),
+            behind: None,
             forms: HashMap::new(),
             next_version: 1,
             target: None,
@@ -349,7 +354,27 @@ impl Live {
 
     fn clear(&mut self) {
         self.pages.clear();
+        self.behind = None;
         self.forms.clear();
+    }
+
+    /// The document has `count` pages; `dead`: as far as TeX got before it
+    /// gave up, and the pages after them are kept aside.
+    fn end_at(&mut self, count: usize, dead: bool) {
+        if dead && self.pages.len() > count {
+            self.behind = Some((count, self.pages.split_off(count)));
+        }
+        self.pages.truncate(count);
+    }
+
+    /// A compile starts: the pages set aside (`end_at`) are the document's
+    /// again.
+    fn take_behind(&mut self) {
+        if let Some((from, pages)) = self.behind.take() {
+            if from == self.pages.len() {
+                self.pages.extend(pages);
+            }
+        }
     }
 
     /// Pack the cached pages from now on (`on`), queueing those already
@@ -1695,6 +1720,8 @@ impl Engine {
             }
         }
         let old_count = self.live.borrow().pages.len().max(s1_head.unwrap_or(0));
+        // (the client was told of `old_count` pages, `end_at`)
+        self.live.borrow_mut().take_behind();
         let viewport = req
             .int_field("viewport")
             .and_then(|v| u32::try_from(v).ok());
@@ -2052,8 +2079,13 @@ impl Engine {
                 } else {
                     rep.pages
                 };
-                live.pages.truncate(count);
+                live.end_at(count, rep.fatal);
                 live.catch_up(&mut t, count as u32);
+                if rep.fatal {
+                    // (it was told there are no more: sent again, should the
+                    // next compile keep them)
+                    t.ps.held.retain(|&j, _| (j as usize) < count);
+                }
                 // A provisional first pass's pages are replaced by the
                 // passes after it. With none after it they are current if
                 // none was due, and else stay stale (the tools are due

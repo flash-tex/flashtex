@@ -6566,8 +6566,9 @@ struct Paused {
     report: Report,
     t0: Instant,
     /// The run cannot be the document's: it ran on without end and was left
-    /// in the middle of a command (`checkpoint::Layer::given_up`), or it was
-    /// to be made again as newer work came (`gives_way`). It is over, and
+    /// in the middle of a command (`checkpoint::Layer::given_up`), it was to
+    /// be made again as newer work came (`gives_way`), or TeX gave it up
+    /// (`fatal_error_stop`; its report does not say `paused`). It is over, and
     /// never gone on with. It is kept beside the run it was replacing as a
     /// stopped one is, so that the next compile goes on from that run: its
     /// later pages, its checkpoints and its `.aux`.
@@ -6594,6 +6595,8 @@ struct Before {
     s1_open: Option<CheckpointId>,
     /// `Session::owed` as the pass found it.
     owed: Option<std::rc::Rc<crate::revalidate::Probe>>,
+    /// How the old run ended (`FATAL_ERROR_STOP`).
+    history: i32,
 }
 
 impl Session {
@@ -8923,6 +8926,24 @@ impl Session {
             // (a file it wrote changed or deleted since: the app deletes a
             // `.toc` that a run stopped in, #2793)
             let touched = system::closed_output_changed(usize::MAX, &[]);
+            let given_up = self.paused.as_ref().is_some_and(|p| p.report.paused);
+            if vs == Some(false)
+                && !given_up
+                && self.force_cold.is_none()
+                && system::stale_command_before(usize::MAX).is_none()
+                && touched.is_none()
+            {
+                // (it would end there again)
+                let last = self.paused.as_ref().map(|p| &p.report);
+                return Ok(Report {
+                    mode: "unchanged".into(),
+                    status: last.map_or(1, |r| r.status),
+                    pages: last.map_or(0, |r| r.pages),
+                    fatal: true,
+                    total_s: t0.elapsed().as_secs_f64(),
+                    ..Report::default()
+                });
+            }
             if let Some(why) = touched {
                 if self.opts.debug {
                     eprintln!("[incr] the directory as it is now: {why}");
@@ -10007,14 +10028,16 @@ impl Session {
             .g
             .as_mut()
             .map(|g| {
+                let history = g.history;
                 let l = g.layer();
                 (
                     l.aux_done,
                     l.aux_close_rs,
                     (l.aux_point, l.aux_path.clone(), l.aux_at_arm, l.aux_moved),
+                    history,
                 )
             })
-            .map(|(aux_done, aux_close_rs, aux_point)| Before {
+            .map(|(aux_done, aux_close_rs, aux_point, history)| Before {
                 s0_retaken: false,
                 journal: self.journal.clone(),
                 defpatch: self.defpatch.clone(),
@@ -10024,6 +10047,7 @@ impl Session {
                 aux_point,
                 s1_open: self.s1_open,
                 owed: self.owed.clone(),
+                history,
             });
     }
 
@@ -13678,15 +13702,23 @@ impl Session {
         // restart from: the next compile runs from the format, as after any
         // run without one. A reopen's own run, from S₁, is what its fills
         // converge with, `s1_fill`.)
-        if obs.converged.is_none() && self.gives_way(&obs) && self.may_keep_dead() {
-            crate::capacity::forget_rerun();
-            rep.paused = true;
-            rep.preempted = true;
+        // Nor is one TeX gave up on (a `\begin{align}` typed in a slide without
+        // its `\end`): the next compile would read the `.aux` it cut short.
+        let again = self.gives_way(&obs);
+        if obs.converged.is_none() && (again || self.gave_up()) && self.may_keep_dead() {
+            if again {
+                crate::capacity::forget_rerun();
+                rep.paused = true;
+                rep.preempted = true;
+            }
             rep.status = status;
             rep.rerun_pages += obs.pages_from_here();
-            // (the later pages are stale until the next compile, as a stopped
-            // run's are)
-            rep.pages = obs.pages_so_far().max(self.pages.len());
+            rep.pages = obs.pages_so_far();
+            if again {
+                // (the later pages are stale until the next compile, as a
+                // stopped run's are)
+                rep.pages = rep.pages.max(self.pages.len());
+            }
             self.take_s0_of_stopped(&obs)?;
             self.keep_stopped(obs, t0, rep, true);
             return Ok(());
@@ -14178,6 +14210,13 @@ impl Session {
                 return Ok(());
             }
             rep.tail_pages += o2.new_pages.len();
+            if self.gave_up() && self.may_keep_dead() {
+                // (the rest of the document, `Paused::dead`)
+                rep.status = st;
+                rep.pages = o2.pages_so_far();
+                self.keep_stopped(o2, t0, rep, true);
+                return Ok(());
+            }
             self.pages.extend(o2.new_pages.iter().cloned());
             for (id, n) in &o2.taken {
                 self.ck_pages.insert(*id, *n);
@@ -14247,6 +14286,16 @@ impl Session {
             rep.page_s = rep.total_s;
         }
         Ok(())
+    }
+
+    /// Whether TeX gave up on the run that just ended, and not on the one
+    /// before it: that one is no better to go back to, and its `.aux`, cut
+    /// short, is read from the document's start (`\include\end{frame}` on the
+    /// way to `\includegraphics`: that run could not be undone).
+    fn gave_up(&self) -> bool {
+        let fatal = |h: i32| h == FATAL_ERROR_STOP;
+        self.g.as_ref().is_some_and(|g| fatal(g.history))
+            && self.before_pass.as_ref().is_some_and(|b| !fatal(b.history))
     }
 
     /// Whether the run that just ended is to be made again (`mem_rerun`) and
