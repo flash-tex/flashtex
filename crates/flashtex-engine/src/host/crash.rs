@@ -18,8 +18,8 @@
 //! again, at every start. So a host that crashes (a panic, `SIGABRT`,
 //! `SIGSEGV`, `SIGBUS`) before its first compile from stored files is done
 //! leaves `HASH.bad` beside them, and the next host drops them and compiles
-//! from the format ([`drop_suspects`]). A host that is told to end, or
-//! killed, leaves none.
+//! from the format ([`drop_suspects`]). A host that is told to end, is
+//! killed, or has lost its reader (the app quit) leaves none.
 //!
 //! On Windows only the panic and normal-end lines exist (there are no
 //! POSIX signals to catch; console control events are not handled yet).
@@ -325,7 +325,12 @@ pub fn install() {
             if crate::pdftex::images::probing() {
                 return;
             }
-            if std::thread::current().name() == Some("engine") {
+            // (`println!` and `eprintln!` panic when nobody reads them: the app
+            // that did has quit, and the stored files are not at fault)
+            let unread = info
+                .payload_as_str()
+                .is_some_and(|m| m.starts_with("failed printing to std"));
+            if !unread && std::thread::current().name() == Some("engine") {
                 mark_suspect();
             }
             let mut copy = [0u8; CAP];
