@@ -13602,7 +13602,18 @@ impl Session {
             } else {
                 vec![]
             };
-            g.redo_to_remapped_with(old, &in_remap, adopt.take())?;
+            // The old run's bytes cannot be written after the new run's (a
+            // full disk): from the format, where pdfTeX reports it itself
+            // (`fwrite() failed`), from this pass's inputs as it read them.
+            if let Err(e) = g.redo_to_remapped_with(old, &in_remap, adopt.take()) {
+                drop(busy_jump);
+                if let Some(j) = system::reads_so_far() {
+                    self.fixed_inputs = own_outputs(&j);
+                    self.journal = Some(j);
+                }
+                *rep = self.cold(t0, None, Some(format!("cannot jump: {e}")))?;
+                return Ok(());
+            }
             // RECONVERGE (`reconverge_from`): after a barrier the run goes on
             // from the old run's checkpoint before it and tests again with
             // the old run's later checkpoints, which then stay its own: the

@@ -119,6 +119,26 @@ final class TextSafetyTests: XCTestCase {
         XCTAssertEqual(try disk(one), "Theirs.\n")
     }
 
+    /// The autosave waits for a pause in the typing: what was typed without one
+    /// was in memory alone, however long it took.
+    func testTypingWithoutAPauseSurvivesACrash() async throws {
+        let model = try await launch(chapter: true)
+        model.autosaveSuppressed = false
+        model.autosaveDelay = 3600 // no pause comes
+        model.typingCopyDelay = 0.2
+        var typed = "One."
+        for _ in 0..<200 where model.dirtySnapshots.running.isEmpty {
+            typed += "x"
+            model.updateActiveText(typed)
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        crash(model)
+        let next = try await launch(chapter: true)
+        XCTAssertEqual(offered(next), [typed])
+        XCTAssertEqual(try disk(one), "One.\n", "the file waits for the pause")
+        model.cancelPendingAutosave()
+    }
+
     /// A chapter's save is slow; its edit is undone meanwhile. The watcher then
     /// reports the save's own write, and the undone text came back.
     func testAChaptersOwnSaveIsNotReadBackOverWhatWasDoneMeanwhile() async throws {

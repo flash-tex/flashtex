@@ -136,7 +136,7 @@ impl Session {
         // All that changed since the old run, as a pass from its restart
         // point would find it now.
         let before = self.before_pass.as_ref().and_then(|b| b.journal.clone());
-        let mine = std::mem::replace(&mut self.journal, Some(before.ok_or("no old journal")?));
+        let mine = self.journal.replace(before.ok_or("no old journal")?);
         let carry = (obs.fixed_carry.clone(), obs.created_carry.clone());
         let found = self.changes_beside_paused(carry).and_then(|c| match c.2 {
             Some(_) => Err("a lookup finds something else".into()),

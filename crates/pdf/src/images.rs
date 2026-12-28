@@ -70,6 +70,9 @@ pub struct ImageXObject {
     pub geometry: Geometry,
     /// An `/SMask` is present: pdfTeX gives the page a transparency group.
     pub needs_page_group: bool,
+    /// The objects taken from the source PDF: (number there, index in
+    /// `objects`).
+    pub imported: Vec<(u32, usize)>,
     /// One line for reports: format, size, colour space, filters.
     pub summary: String,
 }
@@ -266,6 +269,7 @@ pub fn from_png(bytes: &[u8]) -> Result<ImageXObject, String> {
             if png.alpha.is_some() { " + SMask" } else { "" }
         ),
         needs_page_group: png.alpha_channel,
+        imported: vec![],
         geometry: Geometry::Raster {
             width: png.width,
             height: png.height,
@@ -304,6 +308,7 @@ pub fn from_jpeg(bytes: &[u8]) -> Result<ImageXObject, String> {
             height: j.height,
         },
         needs_page_group: false,
+        imported: vec![],
     })
 }
 
@@ -342,6 +347,8 @@ fn number(o: &Obj) -> Option<(f64, String)> {
 
 struct Importer<'a> {
     file: &'a PdfFile,
+    /// Objects of `file` the output has already, by their number there.
+    written: &'a BTreeMap<u32, u32>,
     map: BTreeMap<u32, usize>,
     objects: Vec<LocalObject>,
     queue: VecDeque<(u32, usize)>,
@@ -352,6 +359,9 @@ impl Importer<'_> {
     fn reference(&mut self, n: u32) -> Result<Piece, String> {
         if let Some(&i) = self.map.get(&n) {
             return Ok(Piece::Ref(i));
+        }
+        if let Some(o) = self.written.get(&n) {
+            return Ok(text(format!("{o} 0 R")));
         }
         let target = self.file.objects.get(&n);
         // Never follow a link back into the page tree: that would copy
@@ -474,24 +484,26 @@ impl Importer<'_> {
 
 /// Page `page` (1-based) of a PDF as a Form XObject.
 pub fn from_pdf_page(bytes: &[u8], page: u32) -> Result<ImageXObject, String> {
-    from_pdf_page_box(bytes, page, None, HighNameBytes::Keep, false)
+    let file = PdfFile::parse_with(bytes, HighNameBytes::Keep).map_err(|e| format!("PDF: {e}"))?;
+    import_page(&file, page, None, false, &BTreeMap::new())
 }
 
-/// [`from_pdf_page`] with the form's `/BBox` given (`[llx, lly, urx,
-/// ury]` as the caller chose it, e.g. xdvipdfmx's `set_bounding_box`) in
-/// place of the CropBox cut to the MediaBox. `/Matrix` follows `/Rotate`
-/// over that box as [`from_pdf_page`] writes it, or with `dvipdfmx` as
-/// pdfdoc.c's `set_transform_matrix` writes it, which also moves the box's
-/// corner (llx, lly) (the two agree for a box at the origin). Names' raw
-/// high bytes are read as `high` says (xdvipdfmx drops them).
-pub fn from_pdf_page_box(
-    bytes: &[u8],
+/// [`from_pdf_page`] of a parsed PDF, with the form's `/BBox` given (`[llx,
+/// lly, urx, ury]` as the caller chose it, e.g. xdvipdfmx's
+/// `set_bounding_box`) in place of the CropBox cut to the MediaBox.
+/// `/Matrix` follows `/Rotate` over that box as [`from_pdf_page`] writes it,
+/// or with `dvipdfmx` as pdfdoc.c's `set_transform_matrix` writes it, which
+/// also moves the box's corner (llx, lly) (the two agree for a box at the
+/// origin). `written` has the objects of `file` that the output holds
+/// already, under their numbers there: what pages share (fonts, pictures) is
+/// referred to, not imported again. The caller adds [`ImageXObject::imported`].
+pub fn import_page(
+    file: &PdfFile,
     page: u32,
     bbox_override: Option<[f64; 4]>,
-    high: HighNameBytes,
     dvipdfmx: bool,
+    written: &BTreeMap<u32, u32>,
 ) -> Result<ImageXObject, String> {
-    let file = PdfFile::parse_with(bytes, high).map_err(|e| format!("PDF: {e}"))?;
     if file.trailer.contains_key("Encrypt") {
         return Err("PDF: encrypted documents are not imported".into());
     }
@@ -563,7 +575,8 @@ pub fn from_pdf_page_box(
     };
 
     let mut imp = Importer {
-        file: &file,
+        file,
+        written,
         map: BTreeMap::new(),
         objects: vec![LocalObject {
             dict: vec![],
@@ -663,6 +676,7 @@ pub fn from_pdf_page_box(
             rotate,
         },
         needs_page_group: false,
+        imported: imp.map.into_iter().collect(),
     })
 }
 

@@ -78,7 +78,9 @@ Four things would send most keys far back, so they have rules of their own:
 - **A `.aux` the last run rewrote.** The key's run takes such files as the last run read them, so it
   can start beside the edit. A full pass that reads the new ones follows. Because S₀ depends on the
   `.aux`, that pass starts at the format point. The last run is set aside meanwhile and put back
-  if a key stops the pass.
+  if a key stops the pass. After a reopen there is no format point: the pass starts from nothing in
+  an engine of its own, and the last run's engine is the one set aside. In Low Memory, or when its
+  checkpoints hold more than 256 MB (`ASIDE_BYTES`), it is dropped instead.
 - **An earlier edit that no complete run has taken up**, 8 pages or more before this one
   (`FAR_PAGES`). The first run leaves it out and the next one takes it up.
 - **A stopped run with nothing to go back to.** What it wrote is kept with its checkpoints, so that
