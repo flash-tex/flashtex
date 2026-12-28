@@ -289,7 +289,7 @@ final class AutosaveTests: XCTestCase {
         other.project.switchDocument(to: "chapter.tex")
         other.updateActiveText("Chapter, ours.\n")
         guard case .conflict = other.project.saveDocumentNow("chapter.tex") else { return XCTFail("expected a conflict") }
-        XCTAssertNil(other.files.conflict, "a member conflict is recorded on the member, not the entry")
+        XCTAssertNil(other.files.conflict, "a member conflict is recorded on the member, not the main file")
         other.project.switchDocument(to: "main.tex")
         other.updateActiveText("\\input{chapter}\n% entry edit\n")
         other.flushPendingAutosave()

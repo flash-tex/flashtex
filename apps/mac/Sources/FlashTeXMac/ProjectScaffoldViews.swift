@@ -584,7 +584,7 @@ struct MoveSheet: View {
         let resolved = MoveTarget.resolve(path: path, intoFolder: state.moveTo)
         VStack(alignment: .leading, spacing: DS.Space.l) {
             FileSheetTitle(verb: "Move", path: path)
-            TextField("Folder (empty for the project root)", text: $state.moveTo)
+            TextField("Folder (empty for the project folder)", text: $state.moveTo)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityIdentifier("project.move.folder")
                 .onSubmit { if case .success = resolved { Task { await state.move(path) } } }

@@ -923,7 +923,7 @@ struct MissingIncludeFixButton: View {
     private func help(_ choice: MissingIncludeFix.Choice, _ fix: MissingIncludeFix.QuickFix) -> String {
         switch choice {
         case .use(let place): "Change the reference in \(fix.from) to \(place); no file is made or moved"
-        case .create(let path): "Create the empty file \(path) under the project root and open it as included from \(fix.from)"
+        case .create(let path): "Create the empty file \(path) under the project folder and open it as included from \(fix.from)"
         }
     }
 }
