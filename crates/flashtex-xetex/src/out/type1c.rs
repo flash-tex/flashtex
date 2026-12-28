@@ -720,22 +720,23 @@ impl Lexer<'_> {
     }
 
     /// `parse_charstrings`: the glyphs, `.notdef` first, then the others
-    /// in the program's order. `None` is its failure (-1).
+    /// in the program's order; its value is the place `.notdef` had there.
+    /// `None` is its failure (-1).
     fn charstrings(
         &mut self,
         len_iv: i32,
-        out: &mut Vec<(Vec<u8>, Vec<u8>)>,
+        out: &mut Vec<NamedGlyph>,
         warn: &mut Vec<String>,
-    ) -> Option<()> {
+    ) -> Option<usize> {
         let count = match self.token()? {
             Tok::Int(n) if (0..=64999).contains(&n) => n as usize,
             _ => {
                 warn.push("Ignores non dict \"/CharStrings ...\"".into());
-                return Some(());
+                return Some(0);
             }
         };
         out.clear();
-        let mut notdef: Option<(Vec<u8>, Vec<u8>)> = None;
+        let mut notdef: Option<(usize, NamedGlyph)> = None;
         self.seek_operator(b"begin");
         for i in 0..count {
             let name = match self.token()? {
@@ -757,21 +758,25 @@ impl Lexer<'_> {
                 _ => return None,
             }
             if name == b".notdef" {
-                notdef = Some((name, cs));
+                notdef = Some((i, (name, cs)));
             } else {
                 out.push((name, cs));
             }
         }
-        if let Some(n) = notdef {
+        if let Some((at, n)) = notdef {
             out.insert(0, n);
+            return Some(at);
         }
-        Some(())
+        Some(0)
     }
 }
 
 // ---------------------------------------------------------------------------
 // t1_load.c
 // ---------------------------------------------------------------------------
+
+/// A glyph's name and its charstring.
+pub type NamedGlyph = (Vec<u8>, Vec<u8>);
 
 /// What `t1_load_font` makes of a Type 1 program: its CFF DICTs, Subrs
 /// and charstrings (decrypted).
@@ -789,7 +794,9 @@ pub struct Loaded {
     /// The Subrs (an undefined one empty); `None` without `/Subrs`.
     pub subrs: Option<Vec<Vec<u8>>>,
     /// The glyphs by name, `.notdef` first (CFF glyph order).
-    pub glyphs: Vec<(Vec<u8>, Vec<u8>)>,
+    pub glyphs: Vec<NamedGlyph>,
+    /// Where the program has `.notdef` among its glyphs.
+    pub notdef_at: usize,
 }
 
 impl Loaded {
@@ -914,6 +921,7 @@ pub fn load(pfb: &[u8], warn: &mut Vec<String>) -> Result<Loaded, Fatal> {
         encoding: None,
         subrs: None,
         glyphs: Vec::new(),
+        notdef_at: 0,
     };
     let mut lx = Lexer { s: &clear, i: 0 };
     if !lx.seek_operator(b"begin") {
@@ -1004,7 +1012,9 @@ pub fn load(pfb: &[u8], warn: &mut Vec<String>) -> Result<Loaded, Fatal> {
         let key = String::from_utf8_lossy(&key).into_owned();
         match key.as_str() {
             "Subrs" => lx.subrs(len_iv, &mut l.subrs, warn).ok_or(FAILED2)?,
-            "CharStrings" => lx.charstrings(len_iv, &mut l.glyphs, warn).ok_or(FAILED2)?,
+            "CharStrings" => {
+                l.notdef_at = lx.charstrings(len_iv, &mut l.glyphs, warn).ok_or(FAILED2)?;
+            }
             "lenIV" => {
                 len_iv = lx.nvalue(1).filter(|v| v.len() == 1).ok_or(FAILED2)?[0] as i32;
             }
@@ -1255,6 +1265,66 @@ pub fn convert(
         dropped,
         widths,
     })
+}
+
+/// The program `l` as a bare CFF font of all its glyphs, glyph `i` being
+/// `l`'s glyph `order[i]` (`order[0]` is 0, `.notdef`), for a font used by
+/// glyph number ([`super::t1native`]).
+pub fn whole(mut l: Loaded, order: &[usize]) -> Result<Vec<u8>, Fatal> {
+    let warn = &mut Vec::new();
+    let default_width = l.metrics(l.lookup(b"space"), warn)?.sbw[2];
+    if default_width != 0.0 {
+        l.private.add("defaultWidthX", 1);
+        l.private.set("defaultWidthX", 0, default_width);
+    }
+    let subrs = l.subrs.as_deref().unwrap_or(&[]);
+    let subr = |i: usize| subrs.get(i).cloned();
+    let mut strings = Strings::default();
+    let mut charset = vec![0u8];
+    let mut cstrings = Vec::with_capacity(order.len());
+    for (gid, &g) in order.iter().enumerate() {
+        let (name, cs) = &l.glyphs[g];
+        cstrings.push(t1char::convert(cs, &subr, subrs.len(), default_width, 0.0, warn)?.0);
+        if gid > 0 {
+            charset.extend_from_slice(&strings.add(name, false).to_be_bytes());
+        }
+    }
+    let strs = std::mem::take(&mut l.strings);
+    for (k, v) in &strs {
+        l.top.set(k, 0, strings.add(v, true) as f64);
+    }
+    let mut private = Vec::new();
+    l.private.pack(&mut private);
+    l.top.add("CharStrings", 1);
+    l.top.add("charset", 1);
+    l.top.add("Private", 2);
+    let mut head = vec![1, 0, 4, 4];
+    pack_index(&[l.font_name.clone()], &mut head);
+    let mut tail = Vec::new();
+    pack_index(&strings.0, &mut tail);
+    pack_index(&[], &mut tail);
+    let charset_at = tail.len();
+    tail.extend_from_slice(&charset);
+    let glyphs_at = tail.len();
+    pack_index(&cstrings, &mut tail);
+    let private_at = tail.len();
+    tail.extend_from_slice(&private);
+    // the Top DICT's own size does not depend on the offsets (five bytes each)
+    let top_index = |top: &Dict| {
+        let (mut b, mut i) = (Vec::new(), Vec::new());
+        top.pack(&mut b);
+        pack_index(&[b], &mut i);
+        i
+    };
+    l.top.set("Private", 0, private.len() as f64);
+    let base = head.len() + top_index(&l.top).len();
+    l.top.set("charset", 0, (base + charset_at) as f64);
+    l.top.set("CharStrings", 0, (base + glyphs_at) as f64);
+    l.top.set("Private", 1, (base + private_at) as f64);
+    head.extend_from_slice(&top_index(&l.top));
+    debug_assert_eq!(head.len(), base);
+    head.extend_from_slice(&tail);
+    Ok(head)
 }
 
 /// t1_load.c's `ISOLatin1Encoding`.

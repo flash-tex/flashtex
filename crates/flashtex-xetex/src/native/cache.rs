@@ -114,7 +114,8 @@ impl LoadCache {
     }
 
     /// Face `index` of the font file at `path`, as [`Face::open`] opens it
-    /// (no AFM file is attached: see `create_font_from_file`).
+    /// (a Type 1 font, which has an AFM file, is not kept here: see
+    /// `create_font_from_file`).
     pub fn face(&mut self, lib: &Arc<FtLibrary>, path: &[u8], index: u32) -> Option<Arc<Face>> {
         let p = String::from_utf8_lossy(path).into_owned();
         get_or_make(

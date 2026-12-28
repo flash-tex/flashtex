@@ -269,7 +269,9 @@ struct Cf(CFTypeRef);
 impl Cf {
     /// Take ownership of a "Create"/"Copy" result; None for NULL.
     fn new(r: CFTypeRef) -> Option<Cf> {
-        (!r.is_null()).then_some(Cf(r))
+        // (not `then_some`: its `Cf` of a NULL would be dropped, and
+        // `CFRelease(NULL)` ends the process)
+        (!r.is_null()).then(|| Cf(r))
     }
 }
 

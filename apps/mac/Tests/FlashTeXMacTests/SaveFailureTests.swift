@@ -53,6 +53,7 @@ final class SaveFailureTests: XCTestCase {
 
         writable(root, true)
         model.retrySave("main.tex")
+        model.files.settleBackgroundSaves()
         model.flushChrome()
         XCTAssertTrue(model.unsavedAfterFailure.isEmpty, "saved: the banner goes")
         XCTAssertEqual(try disk("main.tex"), source + "% mine\n")
