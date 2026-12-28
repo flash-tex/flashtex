@@ -85,10 +85,7 @@ impl Session {
             && obs.dead_verify.is_none()
             && obs.test_only.is_none();
         let other = self.held_back
-            // (skipped fills leave `s1_open` set for the whole session: settled
-            // for that, a key's stopped run took every stored page after it
-            // along, and no run could end before the document did)
-            || self.s1_fills_pending()
+            || self.s1_open.is_some()
             || self.s1_filling
             || self.s1_fill_seg.is_some()
             || self.owed.is_some()
@@ -98,7 +95,7 @@ impl Session {
             || self.defpatch.contains_key(&to)
             || system::run().recorder
             || crate::pdftex::garbage_read_pending();
-        if !plain || other || !self.can_abandon() {
+        if !plain || other || self.is_dead() || !self.can_abandon() {
             return Err("not a plain run".into());
         }
         // (what is lost either way: settled, the old run's pages after this

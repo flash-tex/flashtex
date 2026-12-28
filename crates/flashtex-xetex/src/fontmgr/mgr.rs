@@ -731,6 +731,11 @@ impl FontMgr {
             // we've already loaded everything on an earlier search
             return;
         }
+        // Core Text refuses a request for a name with a leading dot; such a
+        // face (`.Aqua Kana`) is found once its family is in the maps.
+        if cfg!(target_os = "macos") && name.starts_with('.') {
+            return;
+        }
 
         let mut fam_name = "";
         let mut hyph = 0;

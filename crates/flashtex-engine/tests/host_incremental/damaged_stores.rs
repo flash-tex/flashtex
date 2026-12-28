@@ -203,3 +203,82 @@ fn a_crash_on_stored_files_ends_the_host_and_the_next_drops_them() {
     }
     let _ = std::fs::remove_dir_all(&k.base);
 }
+
+/// A host that ends while a document reopens, other than by a crash, keeps
+/// the stored files: the app quit (nobody reads the host's messages, and
+/// `eprintln!` panics), the project closed, the app or the system stopped it.
+#[cfg(unix)]
+#[test]
+fn a_quit_during_a_reopen_keeps_the_stored_files() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let k = Kept::new("flashtex-host-quit");
+    for (n, how) in ["app gone", "closed", "TERM", "KILL"]
+        .into_iter()
+        .enumerate()
+    {
+        k.put_back();
+        let sock = PathBuf::from(format!("/tmp/fth-{}-quit{n}.sock", std::process::id()));
+        let mut child = Command::new(env!("CARGO_BIN_EXE_flashtex-host"))
+            .args(["--once", "--socket", sock.to_str().unwrap()])
+            .env("FLASHTEX_POOL", pool())
+            .env("FLASHTEX_FORMATS", fmt_dir())
+            .env("SOURCE_DATE_EPOCH", "0")
+            .env("FORCE_SOURCE_DATE", "1")
+            .env("FLASHTEX_S0_CACHE", &k.cache)
+            .env(LADDER.0, LADDER.1)
+            // (the engine says something in every reopen)
+            .env("FLASHTEX_INCR_DEBUG", "1")
+            .stdout(Stdio::piped())
+            .stderr(if how == "app gone" {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .spawn()
+            .unwrap();
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        while !line.contains("listening") {
+            line.clear();
+            assert_ne!(out.read_line(&mut line).unwrap(), 0, "{how}: no host");
+        }
+        let err = child.stderr.take();
+        let mut host = Host(child, sock);
+        let mut c = Client::connect(&host.1).unwrap();
+        if how == "app gone" {
+            drop((out, err));
+        }
+        let mut r = req(1, &k.proj, &k.out, "main.tex");
+        r.viewport = Some(S1_VIEW);
+        c.compile(&r).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        match how {
+            "TERM" | "KILL" => {
+                let pid = host.0.id().to_string();
+                let sent = Command::new("kill")
+                    .args([&format!("-{how}"), &pid])
+                    .status();
+                assert!(sent.unwrap().success());
+            }
+            // (its socket goes last: the message comes while the engine works)
+            "app gone" => {
+                let t = Instant::now();
+                while host.0.try_wait().unwrap().is_none() && t.elapsed().as_secs() < 10 {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+            _ => {}
+        }
+        drop(c);
+        host.0.wait().unwrap();
+        // (with no mark, the next host opens them: `drop_suspects`)
+        assert!(k.files("bad").is_empty(), "{how}: marked as a crash");
+        for ext in ["s0", "s1r", "s1p", "s1q"] {
+            assert!(!k.files(ext).is_empty(), "{how}: the .{ext} is gone");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&k.base);
+}
