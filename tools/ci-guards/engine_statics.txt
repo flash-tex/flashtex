@@ -73,6 +73,8 @@ crates/flashtex-engine/src/fmtimage.rs ON 1 config
 crates/flashtex-engine/src/fmtimage.rs PENDING 1 unreviewed
 crates/flashtex-engine/src/fmtimage.rs SPARE 1 unreviewed
 crates/flashtex-engine/src/fmtimage.rs VERIFY 1 unreviewed
+crates/flashtex-engine/src/fontnumbers.rs GIVEN 1 cache
+crates/flashtex-engine/src/fontnumbers.rs ON 1 config
 crates/flashtex-engine/src/hashcache.rs CACHE 1 cache
 crates/flashtex-engine/src/hashcache.rs LOCAL 1 cache
 crates/flashtex-engine/src/hashcache.rs READS 1 session
