@@ -725,7 +725,7 @@ impl Lexer<'_> {
     fn charstrings(
         &mut self,
         len_iv: i32,
-        out: &mut Vec<(Vec<u8>, Vec<u8>)>,
+        out: &mut Vec<NamedGlyph>,
         warn: &mut Vec<String>,
     ) -> Option<usize> {
         let count = match self.token()? {
@@ -736,7 +736,7 @@ impl Lexer<'_> {
             }
         };
         out.clear();
-        let mut notdef: Option<(usize, (Vec<u8>, Vec<u8>))> = None;
+        let mut notdef: Option<(usize, NamedGlyph)> = None;
         self.seek_operator(b"begin");
         for i in 0..count {
             let name = match self.token()? {
@@ -775,6 +775,9 @@ impl Lexer<'_> {
 // t1_load.c
 // ---------------------------------------------------------------------------
 
+/// A glyph's name and its charstring.
+pub type NamedGlyph = (Vec<u8>, Vec<u8>);
+
 /// What `t1_load_font` makes of a Type 1 program: its CFF DICTs, Subrs
 /// and charstrings (decrypted).
 #[derive(Clone)]
@@ -791,7 +794,7 @@ pub struct Loaded {
     /// The Subrs (an undefined one empty); `None` without `/Subrs`.
     pub subrs: Option<Vec<Vec<u8>>>,
     /// The glyphs by name, `.notdef` first (CFF glyph order).
-    pub glyphs: Vec<(Vec<u8>, Vec<u8>)>,
+    pub glyphs: Vec<NamedGlyph>,
     /// Where the program has `.notdef` among its glyphs.
     pub notdef_at: usize,
 }
