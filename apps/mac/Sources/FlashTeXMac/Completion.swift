@@ -2728,7 +2728,7 @@ final class CompletionPopup: NSPanel, NSTableViewDataSource, NSTableViewDelegate
         docTitle.autoresizingMask = [.width, .minYMargin]
         doc.addSubview(docTitle)
         docBody.font = DS.NSFonts.secondary
-        docBody.textColor = .secondaryLabelColor
+        docBody.textColor = DS.NSColors.textSecondary
         docBody.maximumNumberOfLines = 2
         docBody.lineBreakMode = .byTruncatingTail
         docBody.cell?.truncatesLastVisibleLine = true
@@ -3074,7 +3074,7 @@ final class CompletionRowView: NSView {
         label.autoresizingMask = [.maxXMargin]
         addSubview(label)
         detail.font = DS.NSFonts.secondary
-        detail.textColor = .secondaryLabelColor
+        detail.textColor = DS.NSColors.textSecondary
         detail.alignment = .right
         detail.lineBreakMode = .byTruncatingMiddle
         detail.frame = NSRect(x: 254, y: 4, width: frame.width - 264, height: 16)
@@ -3112,8 +3112,8 @@ final class CompletionRowView: NSView {
         // editor's monospaced face. `stringValue` resets an attributed value.
         if let family = s.sampleFamily, let font = FontSamples.nsFont(family: family, size: 12) {
             label.attributedStringValue = NSAttributedString(string: s.label, attributes: [.font: font, .foregroundColor: NSColor.labelColor])
-            let sample = NSMutableAttributedString(string: ProjectFontsState.sampleText + "  ", attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor])
-            sample.append(NSAttributedString(string: "\(s.kind.badge) · \(s.detail)", attributes: [.font: DS.NSFonts.secondary, .foregroundColor: NSColor.secondaryLabelColor]))
+            let sample = NSMutableAttributedString(string: ProjectFontsState.sampleText + "  ", attributes: [.font: font, .foregroundColor: DS.NSColors.textSecondary])
+            sample.append(NSAttributedString(string: "\(s.kind.badge) · \(s.detail)", attributes: [.font: DS.NSFonts.secondary, .foregroundColor: DS.NSColors.textSecondary]))
             detail.attributedStringValue = sample
         } else {
             label.font = DS.NSFonts.monoCandidate
