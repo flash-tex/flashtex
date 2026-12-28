@@ -493,6 +493,25 @@ final class EngineV3HostProcess: @unchecked Sendable {
     var pid: Int32 { process.processIdentifier }
     var isRunning: Bool { process.isRunning }
 
+    /// The processor time used by the host and the processes under it (a
+    /// Unicode host's engine is one), in seconds; nil if the system does
+    /// not say.
+    var cpuSeconds: Double? { process.isRunning ? Self.cpuSeconds(pid: pid) : nil }
+
+    nonisolated static func cpuSeconds(pid: Int32) -> Double? {
+        var info = rusage_info_v2()
+        let read = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V2, $0) }
+        }
+        guard read == 0 else { return nil }
+        var tick = mach_timebase_info_data_t()
+        mach_timebase_info(&tick) // (the times are in the clock's ticks)
+        let own = Double(info.ri_user_time + info.ri_system_time) * Double(tick.numer) / Double(tick.denom) / 1e9
+        var children = [Int32](repeating: 0, count: 256)
+        let n = proc_listchildpids(pid, &children, Int32(MemoryLayout<Int32>.stride * children.count))
+        return children.prefix(max(0, Int(n))).reduce(own) { $0 + (cpuSeconds(pid: $1) ?? 0) }
+    }
+
     /// The host runs in Darwin's background state (`PRIO_DARWIN_BG`: the
     /// lowest CPU priority, efficiency cores, throttled disk I/O): its
     /// window is not the frontmost project window (ProjectWindows.swift),

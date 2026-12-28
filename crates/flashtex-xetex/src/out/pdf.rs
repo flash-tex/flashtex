@@ -283,8 +283,10 @@ struct Writer<'a> {
     out: Vec<u8>,
     /// The hash of `out` for the trailer's `/ID`, as it is written.
     id: IdHash,
-    /// Byte offset of object n at index n - 1 (`None`: not written yet).
-    offsets: Vec<Option<usize>>,
+    /// Where object n is, at index n - 1 (`None`: not written yet).
+    offsets: Vec<Option<At>>,
+    /// The object stream being filled, in a PDF that has them.
+    packed: Option<Packed>,
     pages: Vec<u32>,
     pages_root: u32,
     catalog: u32,
@@ -299,7 +301,6 @@ struct Writer<'a> {
     /// By `.enc` file: the `/Encoding` entry and ToUnicode object its Type 1
     /// fonts share ([`Writer::shared_encoding`]).
     encodings: BTreeMap<Vec<u8>, (String, Option<u32>)>,
-    page_group: Vec<bool>,
     /// For a native font with CID-keyed CFF outlines: each glyph id's CID
     /// (the font's charset), which the content stream writes as the code.
     cids: BTreeMap<u16, BTreeMap<u16, u16>>,
@@ -333,6 +334,11 @@ struct Writer<'a> {
     /// profile it has already defined (`compare_iccbased`) and uses it
     /// again.
     icc: HashMap<[u8; 16], u32>,
+    /// The PDF whose page was included last, by its path: the next one is
+    /// mostly of the same file.
+    pdf_open: Option<(String, flashtex_pdf::reader::PdfFile)>,
+    /// The objects taken from each included PDF: (number there, number here).
+    pdf_written: HashMap<String, BTreeMap<u32, u32>>,
 }
 
 /// A page's content stream as made ([`Writer::prepare_pages`]): its
@@ -395,8 +401,6 @@ pub struct Reads {
 /// What a page's content takes from an image ([`Writer::image_facts`]).
 #[derive(Clone, PartialEq)]
 struct ImageFacts {
-    /// A PNG with alpha: the page needs a transparency group.
-    alpha: bool,
     /// Its XObject name.
     name: String,
     /// A rotated PDF page's box corner, which its form's /Matrix moves.
@@ -473,6 +477,27 @@ impl Reads {
     }
 }
 
+/// Where an object of the PDF is.
+#[derive(Clone, Copy)]
+enum At {
+    /// At this offset.
+    Byte(usize),
+    /// In this object stream, at this place in it.
+    Packed(u32, u16),
+}
+
+/// Most objects of one object stream (dvipdfmx's OBJSTM_MAX_OBJS).
+const PACKED_OBJECTS: u16 = 200;
+
+/// An object stream being filled.
+struct Packed {
+    num: u32,
+    count: u16,
+    /// Each object's number and where its body starts.
+    index: Vec<u8>,
+    bodies: Vec<u8>,
+}
+
 /// The resources a content stream uses.
 #[derive(Default)]
 struct Res {
@@ -480,7 +505,6 @@ struct Res {
     images: BTreeSet<u32>,
     forms: BTreeSet<u32>,
     gs: BTreeMap<String, String>,
-    group: bool,
 }
 
 impl<'a> Writer<'a> {
@@ -491,6 +515,7 @@ impl<'a> Writer<'a> {
             out: header(doc.version),
             id: IdHash::new(),
             offsets: Vec::new(),
+            packed: None,
             pages: Vec::new(),
             pages_root: 0,
             catalog: 0,
@@ -502,7 +527,6 @@ impl<'a> Writer<'a> {
             names_obj: None,
             used: BTreeMap::new(),
             encodings: BTreeMap::new(),
-            page_group: Vec::new(),
             cids: BTreeMap::new(),
             cid_fonts: BTreeMap::new(),
             type1c: BTreeMap::new(),
@@ -512,6 +536,8 @@ impl<'a> Writer<'a> {
             bop_eop: HashMap::new(),
             prepared: HashMap::new(),
             icc: HashMap::new(),
+            pdf_open: None,
+            pdf_written: HashMap::new(),
         }
     }
 
@@ -575,14 +601,51 @@ impl<'a> Writer<'a> {
 
     fn begin(&mut self, num: u32) {
         self.id.feed(&self.out, IdHash::CHUNK);
-        self.offsets[num as usize - 1] = Some(self.out.len());
+        self.offsets[num as usize - 1] = Some(At::Byte(self.out.len()));
         let _ = writeln!(Bytes(&mut self.out), "{num} 0 obj");
     }
 
+    /// The PDF has object streams (PDF 1.5) and a cross-reference stream,
+    /// as xdvipdfmx's has: an export with many links, bookmarks or
+    /// destinations is much smaller. A preview's stays as it is, quick to
+    /// write.
+    fn packs(&self) -> bool {
+        self.opts.compress && self.doc.version >= (1, 5)
+    }
+
     fn object(&mut self, num: u32, body: &[u8]) {
+        if self.packs() {
+            return self.pack(num, body);
+        }
         self.begin(num);
         self.out.extend_from_slice(body);
         self.out.extend_from_slice(b"\nendobj\n");
+    }
+
+    /// Adds object `num` to the object stream being filled.
+    fn pack(&mut self, num: u32, body: &[u8]) {
+        let mut p = self.packed.take().unwrap_or_else(|| Packed {
+            num: self.alloc(),
+            count: 0,
+            index: Vec::new(),
+            bodies: Vec::new(),
+        });
+        self.offsets[num as usize - 1] = Some(At::Packed(p.num, p.count));
+        let _ = write!(Bytes(&mut p.index), "{num} {} ", p.bodies.len());
+        p.bodies.extend_from_slice(body);
+        p.bodies.push(b'\n');
+        p.count += 1;
+        let full = p.count == PACKED_OBJECTS;
+        self.packed = Some(p);
+        if full {
+            self.end_packed();
+        }
+    }
+
+    fn end_packed(&mut self) {
+        let Some(p) = self.packed.take() else { return };
+        let dict = format!(" /Type /ObjStm /N {} /First {}", p.count, p.index.len());
+        self.stream(p.num, dict.as_bytes(), &[p.index, p.bodies].concat(), true);
     }
 
     /// A stream object: `dict` is its entries without `/Length` (and
@@ -1072,11 +1135,6 @@ impl<'a> Writer<'a> {
             }
             d.push(b']');
         }
-        if res.group && b.sup.page_dict.get(b"Group").is_none() {
-            d.extend_from_slice(
-                b" /Group <</Type /Group /S /Transparency /CS /DeviceRGB /I true>>",
-            );
-        }
         let mut extra = b.sup.page_dict.clone();
         for k in [
             &b"Type"[..],
@@ -1095,7 +1153,6 @@ impl<'a> Writer<'a> {
         }
         d.extend_from_slice(b">>");
         self.object(num, &d);
-        self.page_group.push(res.group);
         Ok(())
     }
 
@@ -1315,12 +1372,10 @@ impl<'a> Writer<'a> {
     fn image_facts(&self, id: u32) -> ImageFacts {
         let doc = self.doc;
         let img = doc.images.get(id);
-        let alpha = img.is_some_and(|i| i.kind == Kind::Png) && png_has_alpha(doc, id);
         let origin = img
             .filter(|i| i.kind == Kind::Pdf && i.rotate != 0)
             .map(|i| (i.bbox[0], i.bbox[1]));
         ImageFacts {
-            alpha,
             name: self.image_name(id),
             origin,
         }
@@ -1569,7 +1624,7 @@ impl<'a> Writer<'a> {
                     // (an image or form the special put: its resource)
                     Item::Image { id, .. } => {
                         res.images.insert(*id);
-                        res.group |= reads.image(self, *id).alpha;
+                        reads.image(self, *id);
                     }
                     Item::Form { id, .. } => {
                         res.forms.insert(*id);
@@ -2089,9 +2144,7 @@ impl<'a> Writer<'a> {
                 }
                 Item::Image { id, matrix: mk } => {
                     res.images.insert(*id);
-                    // (a PNG with alpha needs the page's transparency group)
                     let facts = reads.image(self, *id).clone();
-                    res.group |= facts.alpha;
                     let name = facts.name;
                     // (an image mask paints with the fill colour)
                     if !dpx_page {
@@ -2241,6 +2294,9 @@ impl<'a> Writer<'a> {
             self.object(num, b"null");
             return Ok(());
         };
+        if img.kind == Kind::Pdf {
+            return self.pdf_page(&img.path, img.page.max(1) as u32, img.bbox, num);
+        }
         let data = std::fs::read(&img.path).map_err(|e| format!("{}: {e}", img.path))?;
         if img.kind == Kind::Png {
             if let Some(PngPass {
@@ -2351,17 +2407,7 @@ impl<'a> Writer<'a> {
         let x = match img.kind {
             Kind::Png => flashtex_pdf::images::from_png(&data),
             Kind::Jpeg => flashtex_pdf::images::from_jpeg(&data),
-            // xdvipdfmx's box (`set_bounding_box`) and /Matrix
-            // (`set_transform_matrix`); names' raw high bytes dropped, as
-            // dvipdfmx's parser drops them
-            Kind::Pdf => flashtex_pdf::images::from_pdf_page_box(
-                &data,
-                img.page.max(1) as u32,
-                Some(img.bbox),
-                flashtex_pdf::reader::HighNameBytes::Drop,
-                true,
-            ),
-            Kind::Bmp => unreachable!("BMP images are written above"),
+            Kind::Pdf | Kind::Bmp => unreachable!("written above"),
         };
         let x = match x {
             Ok(x) => x,
@@ -2452,6 +2498,60 @@ impl<'a> Writer<'a> {
                     }
                 }
                 None => self.object(nums[i], body.as_bytes()),
+            }
+        }
+        Ok(())
+    }
+
+    /// Page `page` of the PDF at `path`, as a form in `num`. The pages of one
+    /// file share its objects, as xdvipdfmx's do: a font several of them use
+    /// is written once.
+    fn pdf_page(&mut self, path: &str, page: u32, bbox: [f64; 4], num: u32) -> Result<(), String> {
+        use flashtex_pdf::images::{import_page, Piece};
+        use flashtex_pdf::reader::{HighNameBytes, PdfFile};
+        let file = match self.pdf_open.take().filter(|(p, _)| p == path) {
+            Some((_, f)) => Ok(f),
+            // names' raw high bytes dropped, as dvipdfmx's parser drops them
+            None => std::fs::read(path)
+                .map_err(|e| e.to_string())
+                .and_then(|data| {
+                    PdfFile::parse_with(&data, HighNameBytes::Drop).map_err(|e| format!("PDF: {e}"))
+                }),
+        };
+        let written = self.pdf_written.entry(path.to_string()).or_default();
+        // xdvipdfmx's box (`set_bounding_box`) and /Matrix
+        // (`set_transform_matrix`)
+        let x = match file.and_then(|f| {
+            let x = import_page(&f, page, Some(bbox), true, written);
+            self.pdf_open = Some((path.to_string(), f));
+            x
+        }) {
+            Ok(x) => x,
+            Err(e) => {
+                self.object(num, b"null");
+                return Err(format!("{path}: {e}"));
+            }
+        };
+        // objects[0] is `num`; the others follow it
+        let mut nums = vec![num];
+        for _ in 1..x.objects.len() {
+            nums.push(self.alloc());
+        }
+        let written = self.pdf_written.entry(path.to_string()).or_default();
+        written.extend(x.imported.iter().map(|&(n, i)| (n, nums[i])));
+        for (o, &num) in x.objects.iter().zip(&nums) {
+            let mut body = String::from(if o.stream.is_some() { " " } else { "" });
+            for piece in &o.dict {
+                match piece {
+                    Piece::Text(t) => body.push_str(t),
+                    Piece::Ref(r) => {
+                        let _ = write!(body, "{} 0 R", nums[*r]);
+                    }
+                }
+            }
+            match &o.stream {
+                Some(s) => self.stream(num, body.as_bytes(), s, false),
+                None => self.object(num, body.as_bytes()),
             }
         }
         Ok(())
@@ -3447,30 +3547,81 @@ impl<'a> Writer<'a> {
         }
         // unwritten objects (a reference nothing filled in) are null
         for i in 0..self.offsets.len() {
-            if self.offsets[i].is_none() {
-                self.object(i as u32 + 1, b"null");
+            let num = i as u32 + 1;
+            if self.offsets[i].is_none() && self.packed.as_ref().is_none_or(|p| p.num != num) {
+                self.object(num, b"null");
             }
         }
-        let shift = header(self.doc.version).len();
+        self.end_packed();
         let mut out = std::mem::take(&mut self.out);
         let xref = out.len();
-        let _ = write!(
-            Bytes(&mut out),
-            "xref\n0 {}\n0000000000 65535 f \n",
-            self.offsets.len() + 1
-        );
-        for o in &self.offsets {
-            let _ = writeln!(Bytes(&mut out), "{:010} 00000 n ", o.unwrap_or(shift));
+        if self.packs() {
+            self.offsets.push(Some(At::Byte(xref)));
+            let id = self.id.finish(&out);
+            self.xref_stream(&mut out, info, &id);
+        } else {
+            let shift = header(self.doc.version).len();
+            let _ = write!(
+                Bytes(&mut out),
+                "xref\n0 {}\n0000000000 65535 f \n",
+                self.offsets.len() + 1
+            );
+            for o in &self.offsets {
+                let at = match o {
+                    Some(At::Byte(at)) => *at,
+                    _ => shift,
+                };
+                let _ = writeln!(Bytes(&mut out), "{at:010} 00000 n ");
+            }
+            let id = self.id.finish(&out);
+            let _ = write!(Bytes(&mut out), "trailer\n<<");
+            self.trailer_entries(&mut out, info, &id);
+            let _ = writeln!(Bytes(&mut out), ">>");
         }
-        let id = self.id.finish(&out);
+        let _ = write!(Bytes(&mut out), "startxref\n{xref}\n%%EOF\n");
+        out
+    }
+
+    fn trailer_entries(&self, out: &mut Vec<u8>, info: u32, id: &[u8; 32]) {
         let idh: String = id[..16].iter().map(|b| format!("{b:02x}")).collect();
         let _ = write!(
-            Bytes(&mut out),
-            "trailer\n<</Size {} /Root {} 0 R /Info {info} 0 R /ID [<{idh}> <{idh}>]>>\nstartxref\n{xref}\n%%EOF\n",
+            Bytes(out),
+            "/Size {} /Root {} 0 R /Info {info} 0 R /ID [<{idh}> <{idh}>]",
             self.offsets.len() + 1,
             self.catalog
         );
-        out
+    }
+
+    /// The cross-reference stream (PDF 32000 §7.5.8), the last object: a
+    /// type byte, four bytes and two for each object, each row the change
+    /// from the one before (PNG's Up), which compresses well.
+    fn xref_stream(&self, out: &mut Vec<u8>, info: u32, id: &[u8; 32]) {
+        const ROW: usize = 7;
+        let mut rows = Vec::with_capacity((self.offsets.len() + 1) * (ROW + 1));
+        let mut last = [0u8; ROW];
+        let free = (0u8, 0u32, 65535u16);
+        for (kind, a, b) in std::iter::once(free).chain(self.offsets.iter().map(|o| match o {
+            Some(At::Byte(at)) => (1, *at as u32, 0),
+            Some(At::Packed(stream, i)) => (2, *stream, *i),
+            None => free,
+        })) {
+            let mut row = [kind; ROW];
+            row[1..5].copy_from_slice(&a.to_be_bytes());
+            row[5..].copy_from_slice(&b.to_be_bytes());
+            rows.push(2);
+            rows.extend(row.iter().zip(last).map(|(x, y)| x.wrapping_sub(y)));
+            last = row;
+        }
+        let data = compress(&rows);
+        let _ = write!(Bytes(out), "{} 0 obj\n<</Type /XRef ", self.offsets.len());
+        self.trailer_entries(out, info, id);
+        let _ = write!(
+            Bytes(out),
+            " /W [1 4 2] /Filter /FlateDecode /DecodeParms <</Predictor 12 /Columns {ROW}>> /Length {}>>\nstream\n",
+            data.len()
+        );
+        out.extend_from_slice(&data);
+        out.extend_from_slice(b"\nendstream\nendobj\n");
     }
 }
 
@@ -6184,20 +6335,6 @@ fn bmp_image(d: &[u8]) -> Result<(String, Vec<u8>), String> {
     Ok((dict, samples))
 }
 
-/// PNG image `id`'s colour type (its `IHDR`'s, byte 25 of the file) has
-/// alpha. (Read again at each PDF: [`Reads::hold`] asks it of each image
-/// a page draws.)
-fn png_has_alpha(doc: &Doc, id: u32) -> bool {
-    use std::io::Read as _;
-    let Some(img) = doc.images.get(id) else {
-        return false;
-    };
-    let mut head = [0u8; 26];
-    std::fs::File::open(&img.path)
-        .and_then(|mut f| f.read_exact(&mut head))
-        .is_ok_and(|()| head[25] == 4 || head[25] == 6)
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::doc::{Built, Doc, Supplement};
@@ -7677,23 +7814,8 @@ mod tests {
         );
     }
 
-    /// An included PDF page is a form: what it strokes has the stroke
-    /// alpha in effect (TL's CreationBoites manual: a tcolorbox watermark
-    /// under pgf's `/pgf@CA0.33 gs`, whose strokes xdvipdfmx draws at 0.33
-    /// and the port drew at 1).
-    #[test]
-    fn a_pdf_image_is_drawn_under_the_stroke_alpha_in_effect() {
-        use super::super::page::tests::{page_bytes, special, NoTfm};
-        use super::super::page::Builder;
-        let dir = std::env::temp_dir().join(format!("ftx-calpha-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("b.pdf");
-        let objs = [
-            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
-            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 4 0 R >>".to_string(),
-            "<< /Length 12 >>\nstream\n0 0 5 5 re S\nendstream".to_string(),
-        ];
+    /// A PDF file of these objects, numbered from 1 (its catalog).
+    fn pdf_of(objs: &[&str]) -> Vec<u8> {
         let mut pdf = b"%PDF-1.4\n".to_vec();
         let mut offs = Vec::new();
         for (i, o) in objs.iter().enumerate() {
@@ -7712,7 +7834,168 @@ mod tests {
             )
             .bytes(),
         );
-        std::fs::write(&file, pdf).unwrap();
+        pdf
+    }
+
+    /// A compressed PDF from version 1.5 on keeps its objects in object
+    /// streams, as xdvipdfmx's; an older one, or a preview's, does not.
+    /// Every object is still found, past a stream's 200.
+    #[test]
+    fn a_compressed_pdf_packs_its_objects() {
+        use super::super::page::tests::{page_bytes, special, NoTfm};
+        use super::super::page::Builder;
+        use flashtex_pdf::reader::{Obj, PdfFile};
+        const N: usize = 450;
+        let mut body = Vec::new();
+        for i in 0..N {
+            body.extend(special(&format!("pdf:obj @x{i} [{i}]")));
+            body.extend(special(&format!("pdf:put @catalog << /K{i} @x{i} >>")));
+        }
+        let pdf_of_version = |version, compress| {
+            let mut doc = Doc::new();
+            let built = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
+            doc.pages.push(std::sync::Arc::new(built));
+            doc.version = version;
+            let opts = Options {
+                producer: "test".into(),
+                date: None,
+                compress,
+            };
+            write(&doc, &opts).unwrap().0
+        };
+        for (version, compress, packed) in [
+            ((1, 7), true, true),
+            ((2, 0), true, true),
+            ((1, 4), true, false),
+            ((1, 7), false, false),
+        ] {
+            let bytes = pdf_of_version(version, compress);
+            let has = |s: &[u8]| bytes.windows(s.len()).any(|w| w == s);
+            assert_eq!(has(b"/ObjStm"), packed, "{version:?} {compress}");
+            assert_eq!(has(b"\ntrailer\n"), !packed, "{version:?} {compress}");
+            let pdf = PdfFile::parse(&bytes).unwrap();
+            assert_eq!(pdf.pages().unwrap().len(), 1);
+            let root = pdf.resolve(&pdf.trailer["Root"]).as_dict().unwrap();
+            for i in 0..N {
+                let x = pdf.resolve(&root[&format!("K{i}")]).as_array().unwrap();
+                assert_eq!(x[0].as_number(), Some(&*i.to_string()));
+            }
+            assert!(matches!(pdf.resolve(&pdf.trailer["Info"]), Obj::Dict(_)));
+        }
+    }
+
+    /// A page that draws a PNG with alpha gets no transparency group:
+    /// xdvipdfmx writes none (TeX Live 2026). The one written here, pdfTeX's,
+    /// made a viewer mix the whole page's colours in RGB.
+    #[test]
+    fn a_page_with_an_alpha_png_has_no_group_of_its_own() {
+        use super::super::page::tests::{page_bytes, special, NoTfm};
+        use super::super::page::Builder;
+        let dir = std::env::temp_dir().join(format!("ftx-group-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.png");
+        let pixel = compress(&[0, 200, 30, 30, 128]); // (a row: no filter, RGBA)
+        std::fs::write(&file, png((1, 1, 8, 6), &[(b"IDAT", &pixel)])).unwrap();
+        let mut doc = Doc::new();
+        let body = special(&format!(
+            "pdf:image width 10pt height 10pt ({})",
+            file.display()
+        ));
+        let built = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
+        doc.pages.push(std::sync::Arc::new(built));
+        let opts = Options {
+            producer: "test".into(),
+            date: None,
+            compress: false,
+        };
+        let bytes = write(&doc, &opts).unwrap().0;
+        let _ = std::fs::remove_dir_all(&dir);
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(
+            text.contains("/Im0 Do") && text.contains("/SMask "),
+            "{text}"
+        );
+        assert!(!text.contains("/Transparency"), "{text}");
+    }
+
+    /// Pages of one included PDF share its objects, as xdvipdfmx's do: a
+    /// font or picture they all use was written once for each page (40 pages
+    /// of a 133 kB file made 5 MB, TeX Live's 148 kB).
+    #[test]
+    fn what_the_pages_of_an_included_pdf_share_is_written_once() {
+        use super::super::page::tests::{page_bytes, special, NoTfm};
+        use super::super::page::Builder;
+        let dir = std::env::temp_dir().join(format!("ftx-incl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("b.pdf");
+        let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 5 0 R \
+                    /Resources << /XObject << /X 6 0 R >> >> >>";
+        std::fs::write(
+            &file,
+            pdf_of(&[
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+                page,
+                page,
+                "<< /Length 5 >>\nstream\n/X Do\nendstream",
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 9 9] /Shared 7 0 R /Length 10 >>\n\
+                 stream\n0 0 5 5 re\nendstream",
+                "[ (deeper) ]",
+            ]),
+        )
+        .unwrap();
+        let mut doc = Doc::new();
+        let image = |page: u32, file: &std::path::Path| {
+            special(&format!(
+                "pdf:image page {page} width 10pt height 10pt ({})",
+                file.display()
+            ))
+        };
+        let mut body = image(1, &file);
+        body.extend(image(2, &file));
+        let built = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
+        doc.pages.push(std::sync::Arc::new(built));
+        let opts = Options {
+            producer: "test".into(),
+            date: None,
+            compress: false,
+        };
+        let bytes = write(&doc, &opts).unwrap().0;
+        let _ = std::fs::remove_dir_all(&dir);
+        let text = String::from_utf8_lossy(&bytes);
+        assert_eq!(text.matches("/BBox [ 0 0 10 10 ]").count(), 2, "{text}");
+        assert_eq!(text.matches("/Shared").count(), 1, "{text}");
+        assert_eq!(text.matches("<646565706572>").count(), 1, "{text}");
+        // both pages name the one object
+        let refs: Vec<&str> = text
+            .split("<< /X ")
+            .skip(1)
+            .map(|t| &t[..t.find('R').unwrap()])
+            .collect();
+        assert_eq!(refs.len(), 2, "{text}");
+        assert_eq!(refs[0], refs[1], "{text}");
+        let pdf = flashtex_pdf::reader::PdfFile::parse(&bytes).unwrap();
+        assert_eq!(pdf.pages().unwrap().len(), 1);
+    }
+
+    /// An included PDF page is a form: what it strokes has the stroke
+    /// alpha in effect (TL's CreationBoites manual: a tcolorbox watermark
+    /// under pgf's `/pgf@CA0.33 gs`, whose strokes xdvipdfmx draws at 0.33
+    /// and the port drew at 1).
+    #[test]
+    fn a_pdf_image_is_drawn_under_the_stroke_alpha_in_effect() {
+        use super::super::page::tests::{page_bytes, special, NoTfm};
+        use super::super::page::Builder;
+        let dir = std::env::temp_dir().join(format!("ftx-calpha-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("b.pdf");
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 4 0 R >>",
+            "<< /Length 12 >>\nstream\n0 0 5 5 re S\nendstream",
+        ];
+        std::fs::write(&file, pdf_of(&objs)).unwrap();
         let mut doc = Doc::new();
         let mut body = special("pdf:obj @pgfextgs <<>>");
         body.extend(special("pdf:put @resources << /ExtGState @pgfextgs >>"));
