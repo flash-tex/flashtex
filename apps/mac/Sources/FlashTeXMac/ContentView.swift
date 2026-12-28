@@ -586,7 +586,7 @@ struct StatusBar: View {
             // #653): shown only with View > Show Preview Debug Status.
             if model.previewDebugStatus {
                 Label("r\(chrome.editorRevision)", systemImage: "pencil.line")
-                    .help("Editor revision (increments on every edit)")
+                    .help("Counts the edits made in this document")
             }
             // The Vim mode indicator is NOT here: it is `VimStatusLine`, at the
             // bottom of the editor pane where vim puts a window's status line.
@@ -648,7 +648,7 @@ private struct CaretPlaceStatusItem: View {
             Button { model.presentGoToLine() } label: { Text("Ln \(place.line), Col \(place.column)").foregroundStyle(DS.Colors.textSecondary) }
                 .buttonStyle(.plain)
                 .fixedSize()
-                .help("Line and column of the insertion point. Click to go to a line (⌘L)")
+                .help("Line and column of the caret. Click to go to a line (⌘L)")
                 .accessibilityLabel("Line \(place.line), column \(place.column)")
                 .accessibilityHint("Opens Go to Line")
                 .accessibilityIdentifier("status.caret")

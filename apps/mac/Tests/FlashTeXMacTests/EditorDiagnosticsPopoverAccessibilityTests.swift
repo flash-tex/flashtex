@@ -75,7 +75,7 @@ final class EditorDiagnosticsPopoverAccessibilityTests: XCTestCase {
     func testPopoverHintNamesTheKeyboardPath() {
         XCTAssertEqual(EditorDiagnostics.popoverHint,
                        "Move the insertion point onto the underlined text to hear this message. "
-                           + "Step through every diagnostic with ⌘⇧] and ⌘⇧[; the Problems list shows the same message.")
+                           + "Step through every problem with ⌘⇧] and ⌘⇧[; the Problems list shows the same message.")
         for mark in Self.marks() {
             XCTAssertEqual(mark.popoverAccessibilityHint, EditorDiagnostics.popoverHint,
                            "one shared hint, so every popover hints identically")

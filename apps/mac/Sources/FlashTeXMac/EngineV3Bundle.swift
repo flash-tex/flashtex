@@ -238,7 +238,7 @@ struct EngineV3BundleSheet: View {
                     .accessibilityIdentifier("engine-v3.bundle.not-now")
                 Button("Download") { model.engineV3.answerBundleConsent(true) }
                     .keyboardShortcut(.defaultAction)
-                    .accessibilityHint("Downloads the TeX files, then starts the engine.")
+                    .accessibilityHint("Downloads the TeX files, then compiles.")
                     .accessibilityIdentifier("engine-v3.bundle.download")
             }
         }

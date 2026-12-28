@@ -1441,7 +1441,7 @@ final class ProjectDocuments {
     /// `found`: what is on disk, read already (`reloadDocumentInBackground`).
     func reloadDocumentFromDisk(_ path: String, found: (text: String, sha256: String)? = nil) -> String? {
         prune()
-        guard path != entryPath else { return "\(path) is the main file; choose File › Reload From Disk…" }
+        guard path != entryPath else { return "\(path) is the main file; choose File › Reload from Disk…" }
         if let why = readOnlyNote(for: path) { return why }
         // Committed after the reload, it would bring the old text back with it.
         if model.isComposing(path) { return "a character is still being composed in it; finish it, then reload" }
@@ -1468,7 +1468,7 @@ final class ProjectDocuments {
         saveConflicts[path] = nil
         model.updateActiveText(disk)
         // A member has no session buffer to restore (the entry's Edit ›
-        // Restore Discarded Buffer): its discarded edits are offered right
+        // Restore Discarded Text): its discarded edits are offered right
         // away, so File › Restore Unsaved Snapshot… brings them back (#2786).
         if wasDirty { model.offerDirtySnapshot(for: url, currentText: disk) }
         status = "reloaded \(path) from disk (\(disk.utf8.count) bytes)"

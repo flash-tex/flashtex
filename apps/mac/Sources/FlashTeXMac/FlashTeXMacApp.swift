@@ -337,7 +337,7 @@ struct ProjectCommands: Commands {
                 .disabled(!model.exportAvailable || Presentation.shared.show != nil)
             Divider()
             Toggle("Show Preview Debug Status", isOn: Binding(get: { model.previewDebugStatus }, set: { model.previewDebugStatus = $0 }))
-                .help("Show the compile status word, provisional-rendering note, display-list identity line and display-list diagnostics in the preview pane (off by default).")
+                .help("Shows extra status lines in the preview and the status bar, for reporting a problem with FlashTeX.")
             // Classic or Unicode, kept in flashtex.toml (ProjectMode.swift).
             Menu("Mode for This Document") { ModeMenuItems(model: model) }
             // Chapter focus (EngineV3FocusChapter.swift): \includeonly the active chapter.
@@ -411,7 +411,7 @@ struct ProjectCommands: Commands {
                 .disabled(model.sheetIsOpen)
                 .keyboardShortcut("w", modifiers: [.command, .option]) // ⌘⇧W is Wrap Selection in Environment (Navigate)
             Divider()
-            Button("Restore Discarded Buffer") { model.changeText(.restoreDiscardedBuffer) { _ = model.restoreDiscardedBuffer() } }
+            Button("Restore Discarded Text") { model.changeText(.restoreDiscardedBuffer) { _ = model.restoreDiscardedBuffer() } }
                 .disabled(model.recoverableBuffer == nil || model.sheetIsOpen)
         }
         CommandGroup(replacing: .newItem) {
@@ -433,7 +433,7 @@ struct ProjectCommands: Commands {
                 .keyboardShortcut("s")
             Button("Save As…") { model.saveTexAsInBackground() }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
-            Button("Reload From Disk…") { model.reloadFromDiskInteractive() }
+            Button("Reload from Disk…") { model.reloadFromDiskInteractive() }
                 .disabled(model.documentURL == nil || model.sheetIsOpen)
             if model.canResolveDiskConflict { // the entry's conflict or the active member's
                 Button("Resolve On-Disk Conflict…") { model.resolveConflictPanel() }

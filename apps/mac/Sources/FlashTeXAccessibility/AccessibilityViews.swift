@@ -381,7 +381,7 @@ public struct DiagnosticRowAccessibility: Equatable {
             recovery: diagnostic.recovery, source: diagnostic.source, utf16Range: nil, textKnown: false, lines: [])
         let word = gap ? Self.gapWord : element.severityWord
         let place = group?.spoken ?? location
-        label = "Diagnostic \(index + 1) of \(total): \(word): \(diagnostic.message)" + (place.map { ", " + $0 } ?? "")
+        label = "Problem \(index + 1) of \(total): \(word): \(diagnostic.message)" + (place.map { ", " + $0 } ?? "")
         var parts: [String] = []
         if let line = Self.recoveryLine(recovery: diagnostic.recovery, status: status) { parts.append(line) }
         if let explanation, !explanation.isEmpty { parts.append(explanation) }
