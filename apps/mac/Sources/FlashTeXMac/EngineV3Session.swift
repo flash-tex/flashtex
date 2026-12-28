@@ -92,6 +92,9 @@ final class EngineV3Session {
     /// The external tools' state for the pane and the status bar ("Running
     /// bibtex paper…", a failure, or why one did not run); nil when settled.
     private(set) var toolNote: String?
+    /// `toolNote` when it says why a program did not run: it holds until the
+    /// host says that nothing is skipped any more.
+    @ObservationIgnored private var skipNote: String?
     /// DIAGNOSTICs from bibtex/biber/makeindex (`source`) of the latest tool
     /// cycle: kept apart from the TeX run's, which a follow-up compile's
     /// STARTED resets, and shown with them.
@@ -2523,7 +2526,8 @@ final class EngineV3Session {
             }
             problemsOwed = true // published once per drain (`flushEvents`)
         case "skip":
-            toolNote = "\(name)\(file) not run: \(j["reason"]?.string ?? "skipped")"
+            toolNote = EngineV3ToolNote.notRun("\(name)\(file)", because: j["reason"]?.string ?? "skipped")
+            skipNote = toolNote
             if EngineV3Biber.isConsentRequest(j["reason"]?.string ?? ""), let p = EngineV3Biber.currentPin(), !EngineV3Biber.consented(p) {
                 biberConsentShown = true
             }
@@ -2531,7 +2535,7 @@ final class EngineV3Session {
             if let cycle = toolsCycleID, id >= cycle { toolsCycleID = nil }
             lastSettledID = max(lastSettledID, id)
             if id >= newestClientStartedID { toolsShowChange = false }
-            if toolNote?.hasPrefix("Running ") == true { toolNote = nil }
+            toolNote = EngineV3ToolNote.settled(toolNote, skip: skipNote, skipped: j["skipped"]?.int)
             if j["limit"]?.bool == true { toolNote = "Bibliography and index: stopped after \(j["rounds"]?.int ?? 5) rounds." }
             problemsOwed = true // published once per drain (`flushEvents`)
             maybeSendExport()
@@ -3184,6 +3188,11 @@ final class EngineV3Session {
         let copyTexts = copyTexts ?? EngineV3CopyTexts(roots: roots)
         // A row in a file no tab has open maps through the copy's text (#2819).
         func text(_ file: String) -> String? { texts?[file] ?? documents[file] ?? copyTexts.text(file) }
+        var chapters: [String: String]?, characters: [String: RuntimeV1.SourceRange?] = [:]
+        func project() -> [String: String] {
+            if chapters == nil { chapters = EngineV3Mistake.withChapters(projectTexts, text: copyTexts.text) }
+            return chapters!
+        }
         var lines = EngineV3LineIndexes()
         // Made once for all the rows (EDITOR-FREEZE: a long book's thousands
         // of rows each searched every text at each DONE, seconds on main): a
@@ -3312,7 +3321,12 @@ final class EngineV3Session {
             if let outside { explained.notes = (explained.notes ?? []) + [outside] }
             // The mistake itself, where TeX noticed it later or elsewhere (EngineV3Mistake.swift).
             explained = EngineV3Mistake.apply(explained, code: d.code, message: d.message, detail: d.detail, text: text,
-                                            project: { EngineV3Mistake.withChapters(projectTexts, text: copyTexts.text) })
+                                            project: project)
+            // (TeX names no place for a character its font lacks: the first one in the project)
+            if d.code == "tex/missing-character", explained.source == nil, let c = EngineV3Mistake.missingCharacter(d.message) {
+                if characters[c] == nil { characters[c] = .some(EngineV3Mistake.first(c, in: project())) }
+                explained.source = characters[c]!
+            }
             if d.severity == "error", let file = d.file, let line = d.line, let r = d.range, r.1 > r.0 {
                 let here = Text(file: file, line: line, from: r.0, to: r.1)
                 if let first = firstAt[here] {
