@@ -2,7 +2,7 @@ import XCTest
 @testable import FlashTeXMac
 
 /// What was typed is never the only copy that goes: text kept after a crash or
-/// a failed save, and typing that no save writes.
+/// a failed save, typing that no save writes, and a member's save still out.
 /// Real files in a temp folder; a relaunch is a new model on the same store.
 @MainActor
 final class TextSafetyTests: XCTestCase {
@@ -114,5 +114,24 @@ final class TextSafetyTests: XCTestCase {
         let afterConflict = try await launch(chapter: true)
         XCTAssertEqual(offered(afterConflict), ["One, two, three.\n"])
         XCTAssertEqual(try disk(one), "Theirs.\n")
+    }
+
+    /// A chapter's save is slow; its edit is undone meanwhile. The watcher then
+    /// reports the save's own write, and the undone text came back.
+    func testAChaptersOwnSaveIsNotReadBackOverWhatWasDoneMeanwhile() async throws {
+        let gate = root.appendingPathComponent(".gate")
+        let model = try await launch(chapter: true)
+        model.files.policy = .executable(DocumentFilesTests.python, arguments: [DocumentFilesTests.fakeHelper.path, "--mode", "gate", "--gate", gate.path])
+        model.updateActiveText("One, more.\n")
+        XCTAssertTrue(model.project.saveDocumentInBackground("ch/one.tex"))
+        try await ShellModelBridgeTests.waitUntil { (try? self.disk(self.one)) == "One, more.\n" }
+        model.updateActiveText("One.\n") // undone
+        XCTAssertFalse(model.project.memberChangedOnDisk("ch/one.tex"), "the app's own write")
+        XCTAssertEqual(model.activeText, "One.\n")
+        try Data().write(to: gate)
+        try await ShellModelBridgeTests.waitUntil { !model.files.backgroundSavesInFlight }
+        XCTAssertEqual(model.activeText, "One.\n")
+        XCTAssertTrue(model.project.isDirty("ch/one.tex"), "to be saved")
+        model.files.detachHelper()
     }
 }

@@ -363,6 +363,9 @@ final class ProjectDocuments {
     /// SHA-256 of the disk file each non-entry document was opened from (nil:
     /// no file seen), the mandatory expectation of a rooted save.
     @ObservationIgnored private var diskBaselines: [String: String?] = [:]
+    /// The text of each member's last save, until its outcome is known: found on
+    /// disk, it is our own write and not an outside change (`memberChangedOnDisk`).
+    @ObservationIgnored private var saving: [String: String] = [:]
     /// Explicit conflict of each member's last save, by member path (nil once
     /// resolved by a later save of that member): conflicts on two members never
     /// overwrite each other (#789).
@@ -400,6 +403,7 @@ final class ProjectDocuments {
         for key in baselines.keys where !open.contains(key) { baselines.removeValue(forKey: key) }
         for key in carets.keys where !open.contains(key) { carets.removeValue(forKey: key) }
         for key in diskBaselines.keys where !open.contains(key) { diskBaselines.removeValue(forKey: key) }
+        for key in saving.keys where !open.contains(key) { saving.removeValue(forKey: key) }
         for key in saveConflicts.keys where !open.contains(key) { saveConflicts.removeValue(forKey: key) }
     }
 
@@ -440,6 +444,7 @@ final class ProjectDocuments {
         baselines[newPath] = baselines.removeValue(forKey: path)
         if let disk = diskBaselines.removeValue(forKey: path) { diskBaselines[newPath] = disk }
         carets[newPath] = carets.removeValue(forKey: path)
+        saving[newPath] = saving.removeValue(forKey: path)
         saveConflicts[newPath] = saveConflicts.removeValue(forKey: path)
         model.liveShareRenamed(path, to: newPath)
     }
@@ -1097,6 +1102,7 @@ final class ProjectDocuments {
         origins[path] = origin
         baselines[path] = text
         diskBaselines[path] = diskSHA256
+        saving[path] = nil
         saveConflicts[path] = nil // a fresh disk baseline supersedes it
         if origin == .disk, carets[path] == nil, let root = projectRoot, let place = model.windows?.places?[root.appendingPathComponent(path)] {
             carets[path] = NSRange(location: place.caret(in: text), length: 0) // where you left it (ReadingPlaces.swift)
@@ -1197,11 +1203,16 @@ final class ProjectDocuments {
               let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int,
               size <= ProjectIncludes.maxDocumentBytes,
               let data = try? Data(contentsOf: url), let disk = String(exactUTF8: data) else { return false }
+        let ours = saving.removeValue(forKey: path)?.sameBytes(as: disk) == true
         diskBaselines[path] = SourceDigest.sha256Hex(data)
         // By bytes: the same letters composed differently are another file.
         guard !disk.sameBytes(as: model.documents[i].text) else { return false } // our own save, or a touch
         baselines[path] = disk
         saveConflicts[path] = nil
+        if ours { // a save still out; its edit was undone since, which is the newer text
+            model.scheduleAutosave()
+            return false
+        }
         if model.activePath == path { model.updateActiveText(disk) } else { model.documents[i].text = disk }
         status = "reloaded \(path): it changed on disk and had no unsaved edits"
         model.captureNote = "Reloaded \(path): it changed on disk and had no unsaved edits."
@@ -1243,7 +1254,7 @@ final class ProjectDocuments {
         model.editorDocumentIDs.close(path)
         armMemberWatchers()
         roles.removeValue(forKey: path); origins.removeValue(forKey: path); baselines.removeValue(forKey: path)
-        carets.removeValue(forKey: path); diskBaselines.removeValue(forKey: path)
+        carets.removeValue(forKey: path); diskBaselines.removeValue(forKey: path); saving.removeValue(forKey: path)
         if model.anchor?.path == path { model.anchor = nil }
         model.log("project: detached \(path) — \(model.documents.count) documents")
         // The file is an unopened input now: watched like one, and the engine
@@ -1345,6 +1356,7 @@ final class ProjectDocuments {
         let text = doc.text
         let expectedDisk = diskBaselines[path] ?? nil
         let expected: ProjectFilesV1.Expected = expectedDisk.map { .hash($0) } ?? .newFile
+        saving[path] = text
         return applySave(model.files.save(url, text: text, expected: expected, force: false, recordsState: false), path: path, url: url, text: text)
     }
 
@@ -1364,6 +1376,7 @@ final class ProjectDocuments {
         let expectedDisk = diskBaselines[path] ?? nil
         let expected: ProjectFilesV1.Expected = expectedDisk.map { .hash($0) } ?? .newFile
         let generation = model.projectGeneration
+        saving[path] = text
         model.files.saveInBackground(url, text: text, expectation: { expected }, recordsState: false) { [weak self] result in
             guard let self, model.projectGeneration == generation, projectRoot == root, isOpen(path) else { return completion(nil) }
             completion(applySave(result, path: path, url: url, text: text))
@@ -1375,12 +1388,14 @@ final class ProjectDocuments {
     private func applySave(_ result: DocumentFilesState.SaveResult, path: String, url: URL, text: String) -> SaveOutcome {
         switch result {
         case .saved(let sha):
+            saving[path] = nil
             baselines[path] = text
             diskBaselines[path] = sha
             saveConflicts[path] = nil
             model.snapshotSaved(url: url, text: text)
             return noteSave(.saved(path: path, sha256: sha))
         case .conflict(let c):
+            saving[path] = nil
             saveConflicts[path] = c
             // The buffer now (a background save's `text` may be older: typed on while it was out).
             let current = model.documents.first(where: { $0.path == path })?.text ?? text
