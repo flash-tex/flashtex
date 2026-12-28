@@ -16,7 +16,7 @@
 //!   addressed straight from the element's address) and, the first time a
 //!   chunk is written after a checkpoint, a copy of its previous contents
 //!   into the open undo log (a cold call).
-//! * A **checkpoint** seals the open log and clears the bitmap. Sealing
+//! * A **checkpoint** seals the open log and clears the `saved` map. Sealing
 //!   keeps, of each whole pre-image, only the words that differ from the
 //!   chunk now (DESIGN.md §5.2's per-page deltas: a tenth of the words of a
 //!   written chunk, measured on the benchmark documents).
@@ -167,7 +167,7 @@ impl Plan {
 }
 
 // ---------------------------------------------------------------------------
-// The core: live words, bitmap, undo-log chain
+// The core: live words, `saved` map, undo-log chain
 // ---------------------------------------------------------------------------
 
 pub type CheckpointId = u64;
@@ -598,7 +598,7 @@ impl Log {
     /// of `c`) and may change them, keeping one value per bit. Only that
     /// delta's bytes are packed again (the others' stay where they are), so
     /// an edit costs the delta, not the log. For the rare edits of a sealed
-    /// log (`Arena::or_from`, `Arena::set_from`), not for restores.
+    /// log (`Arena::rewrite_span`), not for restores.
     fn edit_chunk(&mut self, c: u32, f: impl FnOnce(&mut [u64; MASK_WORDS], &mut Vec<u64>)) {
         let at = self.deltas.partition_point(|d| d.c < c);
         let found = self.deltas.get(at).is_some_and(|d| d.c == c);
@@ -935,7 +935,8 @@ pub(crate) struct Core {
     /// `FLASHTEX_NO_PREPARE=1` turns it off, for A/B).
     prepare_on_reattach: bool,
     /// Bumped by every change to the logs' contents that keeps the
-    /// checkpoint list (`or_from`): a `Prepared` from before it is stale.
+    /// checkpoint list (`Arena::rewrite_span`): a `Prepared` from before it
+    /// is stale.
     history_gen: u64,
     /// The buffer of the last `Prepared` a restore used, kept for the next
     /// `reattach`'s: a fresh one of megabytes faults its pages in at every
@@ -973,11 +974,14 @@ pub(crate) struct Core {
 /// nearly always to that same target (typing: the same paragraph again),
 /// which then takes `redo` back as its own (`restore_branch`): the copies
 /// in and out, a prepared restore's and its redo's (4 x the redo's chunks,
-/// 1.9 ms of a key on full-1000 typing on the M5 Pro), are not made. Any
-/// other use of the space first makes the reattach whole (`materialize`):
-/// every method of the arena that changes it, the barrier's first write to
-/// a chunk (`Core::save`: the barrier's flags are all clear meanwhile), and
-/// the methods that read it assert there is none (`Arena::live`).
+/// 1.9 ms of a key on full-1000 typing on the M5 Pro), are not made. A
+/// restore to a checkpoint before the target (`restore_before_lazy`), or to
+/// a prepared one after it (`restore_after_lazy`), takes the redo as it is
+/// too. Any other change of the space first makes the reattach whole
+/// (`materialize`): every method of the arena that changes it, and the
+/// barrier's first write to a chunk (`Core::save`: the barrier's flags are
+/// all clear meanwhile). The methods that read it assert there is none
+/// (`Arena::live`).
 struct Lazy {
     target: CheckpointId,
     redo: Vec<(u32, ChunkPtr)>,
@@ -1009,10 +1013,12 @@ struct Prepared {
 }
 
 /// A `prepare_restore` that newer work stopped (a keystroke): how far it
-/// got, kept so that the next `prepare_restore` to the same target, or the
-/// restore itself, goes on from there instead of starting again (lane
-/// P4-TYPING-200WPM (a): on *Infinite Descent* a preparation takes 300 to
-/// 600 ms and the next keystroke came first, every time). Valid while
+/// got, kept so that the next `prepare_restore` to the same target goes on
+/// from there instead of starting again (lane P4-TYPING-200WPM (a): on
+/// *Infinite Descent* a preparation takes 300 to 600 ms and the next
+/// keystroke came first, every time). The restore itself goes on from there
+/// only once the rewind is done, and else drops it: a plain restore costs
+/// less (`restore_branch`). Valid while
 /// `Prepared` would be: the same target, the checkpoint list `ids`, no log
 /// changed in place (`history_gen`); the open log may grow meanwhile, as
 /// it may after a whole preparation, and is rewound through last (its
@@ -1413,8 +1419,8 @@ impl Core {
     /// Work out `restore_branch(id)`'s rewind ahead of time
     /// (`Prepared`), asking `stop` as it goes: false if it stopped or `id`
     /// is not in the live chain. Stopped, what it did is kept (`PartPrep`):
-    /// the next call for the same target, or the restore, goes on from
-    /// there.
+    /// the next call for the same target goes on from there, and so does
+    /// the restore once the rewind is done.
     fn prepare_restore(&mut self, id: CheckpointId, stop: &mut dyn FnMut() -> bool) -> bool {
         self.prepare_restore_then(id, None, stop)
     }
@@ -2402,8 +2408,8 @@ impl Core {
 
     /// `reattach` but its last step, the old run's latest state copied in
     /// (`Lazy`): the restore target's state stays live until
-    /// `materialize`, or a `restore_branch` to the target takes the redo
-    /// back.
+    /// `materialize`, or until a `restore_branch` takes the redo back (to the
+    /// target, a checkpoint before it, or a prepared one after it).
     fn reattach_lazy(&mut self, branch: Branch) -> Result<(), String> {
         self.unnest();
         self.materialize();
@@ -2727,9 +2733,9 @@ impl Core {
 
     /// Drop every checkpoint `keep` rejects, except the newest, merging each
     /// dropped log into its predecessor (the older value of a word wins).
-    /// `retain`, which stops early, between two merges, where `stop` says
-    /// so (asked after each merge): every checkpoint not yet looked at
-    /// stays, as if `keep` had kept it. Whether it went through.
+    /// It stops early, between two merges, where `stop` says so (asked after
+    /// each merge): every checkpoint not yet looked at stays, as if `keep`
+    /// had kept it. Whether it went through.
     fn retain(
         &mut self,
         keep: &dyn Fn(CheckpointId) -> bool,
@@ -2798,7 +2804,8 @@ impl Drop for Core {
 /// #1300).
 const UNSTATED: &[&str] = &["dl_side"];
 
-/// Chunks below which a restore runs on one thread.
+/// A restore runs on one thread below this many chunks, unless its logs hold
+/// as many entries (`Core::rewind`).
 const PARALLEL_MIN: usize = if cfg!(miri) {
     // Miri runs the tests at a fiftieth of their size (tests::space): a lower
     // bar keeps the parallel paths, and their `Sync` sharing, under its checks.
@@ -2864,8 +2871,8 @@ pub struct Arena {
 /// state never changes: a restore only moves it between the live chain and a
 /// detached branch, the convergence jump adopts the old run's state at its
 /// checkpoint whole (`Globals::redo_to_remapped`), a merge drops the
-/// checkpoint itself, and the only change in place, `or_from`, bumps
-/// `history_gen`, which every entry carries. Ids are never reused. So a
+/// checkpoint itself, and the only changes in place
+/// (`Arena::rewrite_span`) bump `history_gen`, which every entry carries. Ids are never reused. So a
 /// value kept here is the one a rewind would give again, and typing in one
 /// place, which tests against the same old checkpoints keystroke after
 /// keystroke, rewinds the old future (O(pages after the edit)) only for
@@ -3010,8 +3017,8 @@ impl Arena {
         // in `touched` (Core::save).
         let saved = Box::into_raw(vec![0u8; nchunks].into_boxed_slice()) as *mut u8;
         // The space starts on a chunk boundary, so that an element's chunk is
-        // its address shifted (Arr::touch); a 4 KB-page kernel may need the
-        // extra chunk to get there.
+        // its address shifted (Arr::touch); the extra chunk leaves room to
+        // move the start up to one.
         let map_len = bytes + CHUNK_BYTES;
         let map = os::alloc_zeroed(map_len);
         // Derived from `map` (not cast from an integer), so the pointer keeps
@@ -3110,8 +3117,9 @@ impl Arena {
     }
 
     /// Reattach `b` lazily (`Lazy`): `reattach` but for the old run's latest
-    /// state, which a `restore_branch` to the branch's target never needs,
-    /// and anything else copies in first.
+    /// state, which a `restore_branch` to the branch's target, to a
+    /// checkpoint before it or to a prepared one after it does not need, and
+    /// anything else copies in first.
     pub fn reattach_lazy(&mut self, b: Branch) -> Result<(), String> {
         self.core_lazy().reattach_lazy(b)
     }
@@ -3453,7 +3461,7 @@ impl Arena {
         self.rewrite_span(from, Some(to), offs, f, "map_span")
     }
 
-    /// `or_from` and `set_from`: every copy of word `offs[i]` from `from`
+    /// `or_from`, `set_from` and `map_from`: every copy of word `offs[i]` from `from`
     /// on, and the live word, becomes `f(i, itself)`.
     fn rewrite_from(
         &mut self,
@@ -3719,7 +3727,7 @@ impl Arena {
     }
 
     pub fn restore_branch(&mut self, id: CheckpointId) -> Result<Branch, String> {
-        // (materializes a lazy reattach to another target itself)
+        // (materializes a lazy reattach itself where it has to)
         self.core_lazy().restore_branch(id)
     }
 
@@ -3809,7 +3817,6 @@ impl Arena {
         self.core_mut().drop_newest()
     }
 
-    /// Drop every checkpoint and log: the space becomes plain memory again.
     /// Drop the old checkpoints' kept chunks (`OldCache`): the host does
     /// when it has been idle a while (its memory goes back to the system).
     pub fn drop_old_cache(&self) {
@@ -3843,6 +3850,7 @@ impl Arena {
         self.old_cache.borrow().bytes()
     }
 
+    /// Drop every checkpoint and log: the space becomes plain memory again.
     pub fn forget_checkpoints(&mut self) {
         self.old_cache.borrow_mut().at.clear();
         let core = self.core_mut();
@@ -4257,8 +4265,10 @@ impl Arena {
         extra.retain(|c| redo_of.contains_key(c));
         let t = std::time::Instant::now();
         // The old run's values at `old`: those `OldCache` holds, the rest
-        // rewound from the old run's end (the kept ones too with
-        // FLASHTEX_VERIFY_OLDCACHE, which compares them and keeps no more).
+        // rewound from a later checkpoint's kept values
+        // (`rewound_from_next`) or from the old run's end (the kept ones too
+        // with FLASHTEX_VERIFY_OLDCACHE, which compares them and keeps no
+        // more).
         let gen = core.history_gen;
         let verify = self.verify_old_cache;
         let (cached, misses): (Vec<u32>, Vec<u32>) = {
@@ -4687,7 +4697,7 @@ impl OldWords<'_> {
 /// The space at a checkpoint (`Arena::view_at`).
 pub struct View<'a> {
     arena: &'a Arena,
-    /// The chunks that differ from the live space, sorted; chunk `cs[i]`'s
+    /// The chunks written since the checkpoint, sorted; chunk `cs[i]`'s
     /// words are `bufs[i * CHUNK_WORDS..]`. (Not a pointer per chunk of
     /// the space: that was a 4 MB vector, freed after each S₀ save and
     /// then kept by the macOS allocator; lane MEM-MODES.)
@@ -4727,7 +4737,8 @@ pub struct Arr<T> {
     /// starts on a chunk boundary). Never dereferenced except so offset.
     flags: *const u8,
     core: *mut Core,
-    /// Measurement only: the space's first chunk as an address >> 14.
+    /// Measurement only: the space's first chunk as an address >>
+    /// `CHUNK_SHIFT`.
     #[cfg(feature = "bench-count-writes")]
     base_chunk: usize,
     /// Measurement only: the chunk of this array's previous write.
@@ -5459,8 +5470,8 @@ mod tests {
     /// P4-TYPING-200WPM (a): a preparation stopped part way (at every kind
     /// of step: looking through the logs, copying, rewinding, the redo) is
     /// kept and goes on from there, in the next `prepare_restore` to the
-    /// same target or in the restore itself, also when the live state was
-    /// written in between; the restore equals a plain one and the jump back
+    /// same target or, once its rewind is done, in the restore itself, also
+    /// when the live state was written in between; the restore equals a plain one and the jump back
     /// gives the old state. One for another target, or from before a new
     /// checkpoint, is not used.
     #[test]
@@ -6033,9 +6044,9 @@ mod tests {
 
     /// A lazy reattach (`Lazy`) and a restore to its target leave what a
     /// reattach and that restore leave (the target's state, its
-    /// checkpoints, a branch that reattaches to the old run's end); a write,
-    /// a restore elsewhere or any other change of the space under it makes
-    /// it whole first, so each sees the old run's end.
+    /// checkpoints, a branch that reattaches to the old run's end); so does
+    /// a restore elsewhere, and a write or any other change of the space
+    /// under it makes it whole first, so each sees the old run's end.
     #[test]
     fn a_lazy_reattach_is_a_reattach() {
         let (mut a, mut arr) = space(200_000);
@@ -6090,7 +6101,9 @@ mod tests {
             scribble(&mut arr, 111, 3000);
             a.write_through(0, &[12; 64]);
             assert!(arr[..] == end[..]);
-            // a restore elsewhere makes it whole first
+            // a restore elsewhere: before the target it takes the redo as
+            // it is (`restore_before_lazy`), after it makes the reattach
+            // whole first
             let br = a.restore_branch(ids[i]).unwrap();
             new_run(&mut a, &mut arr, 60 + i as u64);
             a.reattach_lazy(br).unwrap();
@@ -6696,10 +6709,6 @@ mod tests {
         a.drop_branch(br);
     }
 
-    /// LIVE-30MS: an old checkpoint's chunks kept by one comparison
-    /// (`OldCache`) serve the next, across a jump back and a new restore
-    /// (typing in one place), and give exactly the old states; an `or_from`
-    /// since makes them stale.
     /// The verify mode (`FLASHTEX_VERIFY_OLDCACHE`) keeps exactly what a
     /// space without it keeps, test after test (the sweeps run on
     /// production's schedule), and its comparisons pass; and an idle trim
@@ -7092,6 +7101,10 @@ mod tests {
         );
     }
 
+    /// LIVE-30MS: an old checkpoint's chunks kept by one comparison
+    /// (`OldCache`) serve the next, across a jump back and a new restore
+    /// (typing in one place), and give exactly the old states; an `or_from`
+    /// since makes them stale.
     #[test]
     fn kept_old_chunks_equal_rewound_ones() {
         let (mut a, mut arr) = space(200_000);

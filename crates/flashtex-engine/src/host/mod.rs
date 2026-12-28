@@ -14,13 +14,15 @@
 //! restoring it and running on is the uninterrupted run, provided every
 //! input the run had consumed by then is unchanged. The key says what that
 //! input was: every file opened (content hash at open, so the `.aux` is the
-//! one `\document` read, before it rewrites it), every lookup (a file that
+//! one `\document` read, before it rewrites it; the incremental session's S₀
+//! is taken before the `.aux` is read, `Point::Aux`, and leaves it to the
+//! run's journal), every lookup (a file that
 //! appears later changes a run as surely as an edit), and, for each input
 //! file still open, the bytes consumed so far -- whole lines, since TeX
 //! holds the current line in its buffer. The pinned clock, the first line,
 //! the job name and the engine build complete it. Anything no key can
-//! describe (a shell command, a pipe, a font made by mktex) makes S₀
-//! unusable. The point is also the earliest after `\document` that needs no
+//! describe (a shell command, a pipe, a font made by mktex; not a question
+//! for a texmf.cnf variable, `system::barriers_before`) makes S₀ unusable. The point is also the earliest after `\document` that needs no
 //! LaTeX-specific knowledge: `\document` ends with `\ignorespaces`, which
 //! may already expand the first body material, so S₀ can sit a few tokens
 //! into the body; the key then covers those lines too.
@@ -28,7 +30,8 @@
 //! S₀ persists to a file ([`Session::save_s0`]) and opens in a fresh
 //! process ([`Session::open_s0`]): a header (the key, the host record, the
 //! output files' prefixes, the list of the word space's nonzero chunks) and
-//! those chunks, 16 KB-aligned, which are mapped and copied in.
+//! those chunks, 16 KB-aligned, which are mapped copy-on-write (copied in
+//! where they cannot be mapped).
 
 pub mod contain;
 pub mod crash;
@@ -63,11 +66,11 @@ use crate::system::{self, Lookup, RunOptions, StatSig, Stream};
 use std::collections::HashMap;
 use std::time::Instant;
 
-/// What S₀ depends on.
 /// A whole read at `\document`'s start (`Key::arm`): path, length, time,
 /// content hash.
 pub type ArmRead = (String, Option<u64>, Option<i64>, [u64; 2]);
 
+/// What S₀ depends on.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Key {
     /// The engine build: a hash of the running executable.
@@ -673,7 +676,8 @@ pub struct S0 {
 /// How one compile went.
 #[derive(Clone, Debug, Default)]
 pub struct Report {
-    /// `cold` (full run), `s0` (restored S₀) or `cold-after-invalid`.
+    /// `cold` (full run), `s0` (restored S₀), `cold-after-invalid`, or
+    /// `capacity::rerun_mode`'s.
     pub mode: String,
     pub status: i32,
     /// Why S₀ could not be used, if it could not.
@@ -954,9 +958,6 @@ pub fn written_before(rec: &ExtRecord, reads: &system::ReadLog) -> Result<Writte
     Ok(written)
 }
 
-/// S₀'s key: what the run read before S₀ (`reads`, whose files and lookups
-/// may run past S₀: only the first `rec.reads` count), with S₀'s host
-/// record `rec`.
 /// A whole read (`system::note_whole_read`) the run made after
 /// `\document`'s body was pushed (`Layer::arm_reads`), before S₀'s anchor:
 /// `\document`'s `\IfFileExists{\jobname.aux}` (l3's lookup takes the
@@ -990,6 +991,9 @@ pub fn arm_reads(
         .collect()
 }
 
+/// S₀'s key: what the run read before S₀ (`reads`, whose files and lookups
+/// may run past S₀: only the first `rec.reads` count), with S₀'s host
+/// record `rec`.
 pub fn make_key(
     g: &mut Globals,
     id: CheckpointId,
@@ -1724,7 +1728,7 @@ pub(crate) fn remove_dead_tmps(path: &str) {
 /// Open the S₀ file at `path` into a new engine. `prepare` runs once the
 /// header is read, with S₀'s key: it sets the process up for the job (the
 /// first time, kpathsea's start-up) and checks the key; its time is the
-/// report's `config_s` and `validate_s`.
+/// report's `config_s`.
 pub fn read_s0(
     path: &str,
     prepare: &mut dyn FnMut(&mut Key) -> Result<(), String>,
@@ -1902,7 +1906,8 @@ const S0_PAGE: usize = 16384;
 /// How opening a persisted S₀ went.
 #[derive(Clone, Debug, Default)]
 pub struct OpenReport {
-    /// `system::configure` (texmf.cnf, kpathsea): every process pays it.
+    /// `read_s0`'s `prepare`: the process set up (texmf.cnf, kpathsea; once
+    /// a process) and the key checked.
     pub config_s: f64,
     pub header_s: f64,
     pub validate_s: f64,
