@@ -5012,3 +5012,62 @@ fn a_calls_alignment_names_no_file_once_it_is_set() {
     );
     assert!(stat(&s, "hits") >= 2, "{s}");
 }
+
+#[test]
+fn a_margin_kerns_unset_halves_are_no_difference() {
+    // pdfTeX's `new_margin_kern` leaves half of the width's word and half
+    // of the character's as the memory had them. A picture with a paragraph
+    // whose lines end in protruding commas, drawn again after other nodes
+    // were freed, had other leftovers there than its recording, and
+    // verification stopped on them (the pages were equal).
+    let Some(tfm) = cmr10() else {
+        common::no_texlive();
+        return;
+    };
+    let d = scratch("margin-kern");
+    std::fs::write(d.join("cmr10.tfm"), tfm).unwrap();
+    let src = "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode \\let\\bgroup={ \\let\\egroup=} \\let\\stop\\end\n\
+        \\def\\begin#1{\\begingroup\\csname#1\\endcsname}\\def\\end#1{\\csname end#1\\endcsname\\endgroup}\n\
+        \\font\\rm=cmr10 \\rm \\baselineskip=12pt \\tolerance=10000 \\hsize=60pt \\parindent=0pt \\pdfoutput=1\n\
+        \\hbadness=10000 \\hfuzz=100pt \\pdfprotrudechars=2 \\rpcode\\rm`\\,=500 \\showboxdepth=9 \\showboxbreadth=99\n\
+        \\def\\pic{\\setbox0\\hbox\\bgroup\\vbox\\bgroup}\\def\\endpic{\\par\\egroup\\egroup\\box0 }\n\
+        \\def\\one{\\setbox8\\hbox{x \\input p y}\\showbox8 }\n\
+        \\def\\junk{\\setbox4\\vbox{a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a,\\par}\\setbox4\\hbox{\\penalty1 \\kern2pt \\penalty3 \\kern4pt}\\setbox4\\hbox{}}\n\
+        \\one\\junk\\one\\junk\\one\\stop\n";
+    let pic = "\\begin{pic}a, a, a, a, a, a,\na, a, a, a, a, a, a, a, a, a, a,\n\\end{pic}\n";
+    let (s, log) = check_in(&d, "margin-kern", &[("p.tex", pic), ("t.tex", src)], "pic");
+    assert!(log.contains("\\kern"), "{log}");
+    assert!(stat(&s, "span_hits") >= 2, "{s}");
+}
+
+#[test]
+fn a_replay_leaves_prev_tail_where_the_call_does() {
+    // pdfTeX's `prev_tail`, the tail before the last `tail_append`: a
+    // letter due an auto kern after an empty discretionary tests
+    // `link(prev_tail) = tail` to put the kern before the discretionary.
+    // A replay appended the call's nodes and left `prev_tail` where it
+    // was, so the kern came after the discretionary. (And a call whose
+    // first node is such a letter reads the list from before it.)
+    let Some(tfm) = cmr10() else {
+        common::no_texlive();
+        return;
+    };
+    let d = scratch("prev-tail");
+    std::fs::write(d.join("cmr10.tfm"), tfm).unwrap();
+    let src = "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+        \\showboxdepth=100 \\showboxbreadth=1000 \\hsize=200pt \\tolerance=10000 \\font\\rm=cmr10 \\rm\n\
+        \\pdfoutput=1 \\knbccode\\rm`b=300 \\pdfprependkern=1\n\
+        \\def\\measure#1{a\\discretionary{}{}{}#1}\\def\\first#1{b#1}\n\
+        \\setbox3\\hbox{\\measure{}b \\measure{}b \\measure{}b \\measure{\\kern1pt}b \\measure{\\kern1pt}b\n\
+        \\measure{\\kern1pt\\unkern}b \\measure{\\kern1pt\\unkern}b}\\showbox3\n\
+        \\let\\measure\\first \\setbox3\\hbox{a\\discretionary{}{}{}\\measure{}c a\\discretionary{}{}{}\\measure{}c\n\
+        a\\discretionary{}{}{}\\measure{}c}\\showbox3\n\
+        \\def\\measure#1{a\\discretionary{}{}{}}\\def\\late{\\pdfprependkern=0 \\measure{}\\pdfprependkern=1 b}\n\
+        \\setbox3\\hbox{\\late\\late\\late\\late}\\showbox3 \\end\n";
+    let (s, log) = check_in(&d, "prev-tail", &[("t.tex", src)], "");
+    assert!(
+        log.contains("\\kern 3.0 (for \\pdfprependkern/\\pdfappendkern)\n.\\discretionary"),
+        "{log}"
+    );
+    assert!(stat(&s, "hits") >= 4, "{s}");
+}

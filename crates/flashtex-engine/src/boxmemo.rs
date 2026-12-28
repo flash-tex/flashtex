@@ -1157,6 +1157,16 @@ struct Entry {
     /// character, in a box of its own or in its output): a replay does too
     /// ([`Context::save_tail_null`]).
     clear_save_tail: bool,
+    /// Where pdfTeX's `prev_tail` is after the call, when the call moved
+    /// it: `Some(k)`, the `k`-th node after the tail the list had at the
+    /// call (0: that tail); `Some(-1)`, anywhere else. `tail_append` sets
+    /// it to the tail before the node it appends, and a letter due an auto
+    /// kern (`\\pdfprependkern`, `\\pdfappendkern`) after an empty
+    /// discretionary tests `link(prev_tail) = tail` to put the kern before
+    /// the discretionary (pdftex.web, "If |tmp_k1| is not null then append
+    /// that kern"). A replay appends without `tail_append`, and left it
+    /// where it was: the kern then came after the discretionary.
+    prev_tail: Option<i32>,
     /// A last `\\ignorespaces` (its token), run after the replay.
     trailer: Option<i32>,
     /// The normal path ran a command ([`Rec::commanded`]). Fed inside
@@ -1265,6 +1275,8 @@ struct Frame {
     tail: i32,
     /// pdfTeX's `save_tail` ([`Context::save_tail_null`]).
     save_tail: i32,
+    /// pdfTeX's `prev_tail` ([`Entry::prev_tail`]).
+    prev_tail: i32,
     /// The call's list's `prev_graf` (`\\prevgraf` of a vertical list):
     /// `new_graf` sets it to 0 outside `eq_define` (tex.web §1091), even
     /// for an empty paragraph that appends nothing (`\\noindent\\par`).
@@ -4692,6 +4704,7 @@ impl Globals {
             mode: self.cur_list.mode_field,
             tail: self.cur_list.tail_field,
             save_tail: self.save_tail,
+            prev_tail: self.prev_tail,
             prev_graf: self.cur_list.pg_field,
             page,
             fonts: (self.font_ptr, self.fmem_ptr),
@@ -6243,6 +6256,7 @@ impl Globals {
                     frag: None,
                     aux: 0,
                     clear_save_tail: false,
+                    prev_tail: None,
                     trailer: None,
                     commanded: rec.commanded,
                     voids: rec.voids,
@@ -7997,6 +8011,17 @@ impl Globals {
                     .bm_eq(INT_BASE + k::pdf_adjust_interword_glue_code)
                     .int()
                     > 0)
+            // (a character due an auto kern, where the tail is a
+            // discretionary, looks at `prev_tail` and may link the kern in
+            // before that tail: `Entry::prev_tail`)
+            || ((c == k::letter || c == k::other_char || c == k::char_given || c == k::char_num)
+                && self.cur_list.mode_field.abs() == k::hmode
+                && {
+                    let t = self.cur_list.tail_field;
+                    t < self.hi_mem_min && self.mem[t as usize].hh().b0() == k::disc_node
+                }
+                && (self.bm_eq(INT_BASE + k::pdf_prepend_kern_code).int() > 0
+                    || self.bm_eq(INT_BASE + k::pdf_append_kern_code).int() > 0))
         {
             // `\\/` reads its list's tail (tex.web §1113): before the call's
             // first node there, that is a node from before the call, which
@@ -8043,6 +8068,21 @@ impl Globals {
         if !ok {
             self.bm_abort("Command");
         }
+    }
+
+    /// [`Entry::prev_tail`] at a recording's end: the list's tail at the
+    /// call's start was `tail0`, and `prev_tail` then `prev0`.
+    fn bm_prev_tail_at(&self, tail0: i32, prev0: i32) -> Option<i32> {
+        let q = self.prev_tail;
+        let (mut p, mut n) = (tail0, 0);
+        while p != 0 {
+            if p == q {
+                return Some(n);
+            }
+            p = self.bm_link(p);
+            n += 1;
+        }
+        (q != prev0).then_some(-1)
     }
 
     /// Whether node `q` is one the call appended to its list, whose tail
@@ -8648,6 +8688,17 @@ impl Globals {
             self.bm_verified(rec, i, last_badness, &frag, trailer, &span);
             return self.bm_verify_full(cs, i, scanner, by);
         }
+        // (`Entry::prev_tail`: a place among the call's nodes must be one of
+        // those a replay puts back, or the entry is not kept)
+        let vertical = span
+            .as_ref()
+            .is_some_and(|s| s.graf.is_some() || s.block.is_some());
+        if let Some(n) = self.bm_prev_tail_at(rec.start.tail, rec.start.prev_tail) {
+            let most = frag.as_ref().map_or(0, |f| f.nodes.len());
+            if !vertical && n > most as i32 {
+                return self.bm_abort_taken(rec, "PrevTail");
+            }
+        }
         self.bm_commit(rec, last_badness, frag, aux, trailer, span);
     }
 
@@ -9081,6 +9132,21 @@ impl Globals {
                 aux,
                 // (`bm_finish` let it through: null, or as it was)
                 clear_save_tail: self.save_tail == 0 && rec.start.save_tail != 0,
+                // (a block's nodes go to the page, and a picture that
+                // begins a paragraph ends in another list than it began in:
+                // no place is counted there, and in vertical mode none is
+                // read)
+                prev_tail: match self.bm_prev_tail_at(rec.start.tail, rec.start.prev_tail) {
+                    Some(n)
+                        if n > 0
+                            && span
+                                .as_ref()
+                                .is_some_and(|s| s.graf.is_some() || s.block.is_some()) =>
+                    {
+                        Some(-1)
+                    }
+                    p => p,
+                },
                 trailer,
                 commanded: rec.commanded,
                 voids: rec.voids,
@@ -11570,6 +11636,7 @@ impl Globals {
                 self.pdf_last_link = objs[*l];
             }
         }
+        let tail0 = self.cur_list.tail_field;
         if let Some((holes, Some(frag), aux, _, _)) = &draw {
             let mut nodes = vec![];
             for (n, _) in holes {
@@ -11692,13 +11759,15 @@ impl Globals {
             }
         }
         let n = ops.len() as u64;
-        let clear_save_tail = ST.with(|s| {
+        let (clear_save_tail, prev_tail) = ST.with(|s| {
             let mut s = s.borrow_mut();
             let mut clear = false;
             let mut span = false;
+            let mut prev = None;
             if let Some(e) = s.store.get_mut(&cs).and_then(|v| v.get_mut(i)) {
                 e.rs_locs = rs_locs;
                 clear = e.clear_save_tail;
+                prev = e.prev_tail;
                 span = e.span.is_some();
             }
             s.stats.hits += 1;
@@ -11706,10 +11775,28 @@ impl Globals {
             s.stats.moved += u64::from(moved.is_some());
             s.stats.span_hits += u64::from(span);
             s.stats.replayed_ops += n;
-            clear
+            (clear, prev)
         });
         if clear_save_tail {
             self.save_tail = 0;
+        }
+        match prev_tail {
+            None => {}
+            // (`omit_template`'s link is null for good, tex.web §790: no
+            // tail is ever the node after it)
+            Some(-1) => self.prev_tail = k::omit_template,
+            Some(n) => {
+                // (never past the list's end: the entry was kept only
+                // with its place among the nodes just put back)
+                let mut p = tail0;
+                for _ in 0..n {
+                    if p == 0 {
+                        break;
+                    }
+                    p = self.bm_link(p);
+                }
+                self.prev_tail = if p != 0 { p } else { k::omit_template };
+            }
         }
         if debug() {
             eprintln!(
