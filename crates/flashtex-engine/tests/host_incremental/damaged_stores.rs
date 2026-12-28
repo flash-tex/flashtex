@@ -207,6 +207,8 @@ fn a_crash_on_stored_files_ends_the_host_and_the_next_drops_them() {
 /// A host that ends while a document reopens, other than by a crash, keeps
 /// the stored files: the app quit (nobody reads the host's messages, and
 /// `eprintln!` panics), the project closed, the app or the system stopped it.
+/// The next open uses them, though the run had begun to rewrite the `.aux`
+/// it reads (`host::outs`).
 #[cfg(unix)]
 #[test]
 fn a_quit_during_a_reopen_keeps_the_stored_files() {
@@ -215,10 +217,18 @@ fn a_quit_during_a_reopen_keeps_the_stored_files() {
         return;
     }
     let k = Kept::new("flashtex-host-quit");
-    for (n, how) in ["app gone", "closed", "TERM", "KILL"]
-        .into_iter()
-        .enumerate()
-    {
+    let scratch = start_host("qus");
+    let ends = [
+        ("app gone", 20),
+        ("closed", 0),
+        ("closed", 20),
+        ("TERM", 60),
+        ("KILL", 20),
+        ("KILL", 60),
+        ("KILL", 120),
+        ("KILL", 200),
+    ];
+    for (n, (how, after)) in ends.into_iter().enumerate() {
         k.put_back();
         let sock = PathBuf::from(format!("/tmp/fth-{}-quit{n}.sock", std::process::id()));
         let mut child = Command::new(env!("CARGO_BIN_EXE_flashtex-host"))
@@ -254,7 +264,7 @@ fn a_quit_during_a_reopen_keeps_the_stored_files() {
         let mut r = req(1, &k.proj, &k.out, "main.tex");
         r.viewport = Some(S1_VIEW);
         c.compile(&r).unwrap();
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(after));
         match how {
             "TERM" | "KILL" => {
                 let pid = host.0.id().to_string();
@@ -279,6 +289,17 @@ fn a_quit_during_a_reopen_keeps_the_stored_files() {
         for ext in ["s0", "s1r", "s1p", "s1q"] {
             assert!(!k.files(ext).is_empty(), "{how}: the .{ext} is gone");
         }
+        let host = k.host(&format!("qu{n}"), &[]);
+        let mut c = Client::connect(&host.1).unwrap();
+        let (mut view, mut id) = (View::default(), 0);
+        let o = s1_compile_until_unchanged(&mut c, &mut view, &k.proj, &k.out, &mut id);
+        let what = format!("{how} after {after} ms");
+        assert_ne!(o.done.str_field("mode"), Some("cold"), "{what}: {}", o.done);
+        let (p2, o2) = snapshot(&k.base, &k.proj, &k.out, &format!("q{n}"));
+        compare_with_scratch(
+            &scratch.1, &view, &k.proj, &k.out, &p2, &o2, "main.tex", &what,
+        );
+        let _ = c.bye();
     }
     let _ = std::fs::remove_dir_all(&k.base);
 }
