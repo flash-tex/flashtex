@@ -209,7 +209,7 @@ struct SourceEditorView: NSViewRepresentable {
         tv.textContainerInset = NSSize(width: 8, height: 8)
         tv.identifier = Self.editorIdentifier
         context.coordinator.nameEditor(tv)
-        tv.setAccessibilityHelp("Moving the selection announces the line and column, and any diagnostic under the insertion point.")
+        tv.setAccessibilityHelp("Moving the selection announces the line and column, and any problem under the insertion point.")
         tv.string = text
         context.coordinator.show(documentID, text: $text)
         context.coordinator.documentIdentity = documentIdentity

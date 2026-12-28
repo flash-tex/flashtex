@@ -163,7 +163,7 @@ final class MissingFileChoicesTests: XCTestCase {
         XCTAssertTrue(CommandPaletteModel.rows(matching: "rename file").map(\.id).contains(.renameFile))
         model.scaffold.presentRename(model.activePath)
         XCTAssertNil(model.scaffold.sheet, "not the main file")
-        XCTAssertEqual(model.navigationNote, "Cannot rename main.tex: main.tex is the entry document")
+        XCTAssertEqual(model.navigationNote, "Cannot rename main.tex: main.tex is the main file")
         guard case .opened = await model.project.openDocument("chapters/one.tex") else { return XCTFail(model.project.status) }
         model.project.switchDocument(to: "chapters/one.tex")
         model.scaffold.presentRename(model.activePath)

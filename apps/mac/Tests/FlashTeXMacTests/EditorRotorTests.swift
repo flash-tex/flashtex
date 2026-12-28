@@ -250,7 +250,7 @@ final class EditorRotorTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(rotors.count, 3)
         guard rotors.count >= 3 else { return XCTFail("expected a Diagnostics rotor, got \(rotors.count) rotors") }
         let rotor = rotors[2]
-        XCTAssertEqual(rotor.label, "Diagnostics")
+        XCTAssertEqual(rotor.label, "Problems")
         XCTAssertEqual(tv.rotorSearch.category(of: rotor), .diagnostics)
         let search = tv.rotorSearch
         // A bare view has no marks: the rotor is empty, in both directions.

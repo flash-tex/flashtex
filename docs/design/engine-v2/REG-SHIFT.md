@@ -112,23 +112,23 @@ moved line number (`Obs::rerun_point`): the old run's pages are kept up to the l
 checkpoint before it, and the run goes on live from there.
 
 **Jump** (`regshift::apply`), after `redo_to_remapped_with` and before the restore of the
-checkpoint the run goes on from. In every kept state from *k* on:
+checkpoint the run goes on from. In every kept state from *k* on, up to the last page checkpoint
+before the barrier when there is one:
 
-- the register's value word gets δ added (`Arena::map_from`);
+- the register's value word gets δ added (`Arena::map_upto`);
 - every mark of a shifted register whose value σ changes gets its digit tokens rewritten, in
   the states where its list lives: from the first record that holds it to the last of the run of
-  records that do (`Arena::map_span`, new: the states before and after keep their words, since
+  records that do (`Arena::map_span`: the states before and after keep their words, since
   the nodes are something else there);
 - every kept record's marks and ranges are mapped by σ. The record at *k* is the new run's
   after the jump, but the kept state there is the old run's (`redo_to_remapped_with` takes it
   over whole), so its marked lists become the old run's, mapped. A jump with no shift puts the
   old run's lists in too.
 
-When the old run meets a barrier later, the jump puts the value, the digits and the records'
-marks into the states up to the last page checkpoint before it only, and the run tests
-convergence again after it (RECONVERGE.md). The old run's later states then hold a marked
-list whose first cell is the same in both runs and whose later digits differ, so the
-convergence test walks every body that holds a mark in full (`iso::marked_head`).
+After a barrier the run tests convergence again (RECONVERGE.md). The old run's later states
+then hold a marked list whose first cell is the same in both runs and whose later digits
+differ, so the convergence test walks every body that holds a mark in full
+(`iso::marked_head`).
 
 ## 6. Native writers
 
@@ -194,8 +194,8 @@ Both PDFs equal main's (`c7685729…`, `b346c972…`). "Pages typeset" counts th
 convergence (`rerun_pages`) and the pages the run then typesets live from `rerun_from` to the
 end. The jump keeps pages 390–421 only: OBJ-RENUMBER's first touch (§3 item 5) is at the 36th
 checkpoint after the convergence point, and the line-shift barrier (OBJ-RENUMBER.md §9) at the
-65th. REG-SHIFT's own first barrier comes much later (the 455th). Those two are the next
-blockers.
+65th. REG-SHIFT's own first barrier comes much later (the 455th). OBJ-RENUMBER.md §10 has since
+removed part of the first two, and the run converges again after the rest (RECONVERGE.md).
 
 ## 10. Gaps
 

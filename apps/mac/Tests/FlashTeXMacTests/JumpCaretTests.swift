@@ -208,7 +208,7 @@ final class JumpCaretTests: XCTestCase {
             try await pause()
             XCTAssertEqual(model.selection?.token, token, on)
             XCTAssertEqual(tv.selectedRange(), NSRange(location: beta.location, length: 0), on)
-            XCTAssertEqual(model.navigationNote, "Nothing here maps to the source.", on)
+            XCTAssertEqual(model.navigationNote, "Nothing here comes from a line of your source.", on)
         }
     }
 

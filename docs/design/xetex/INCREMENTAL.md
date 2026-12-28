@@ -1,449 +1,195 @@
-# Unicode mode: from cold runs to an incremental host
+# Unicode mode: how the XeTeX engine recompiles after a key
 
-Lane XETEX-FAST, 2026-10-10. A short design note: what makes a Unicode-mode
-keystroke slow today, what landed in this lane, and how the Unicode host
-becomes incremental after the runtime extraction (R2, PLAN.md §3.3). Nothing
-here is implemented beyond §2. `docs/design/engine-v2/DESIGN.md` (§5) governs.
+What `flashtex-host-unicode` does today, checked against the code on 2026-12-27. The code is in
+`crates/flashtex-xetex/src`: `resident.rs` (where a run starts and what a stopped run leaves),
+`ckpt.rs` (checkpoints), `conv.rs` and `iso.rs` (joining the last run), `regtrack.rs` and
+`lineshift.rs` (two of the join's rules), `s0file.rs` (the state on disk), `host/` (the socket, the
+passes and the tools). How the pdfTeX engine does it is [KEYSTROKE.md](../engine-v2/KEYSTROKE.md).
+The terms are the same; the code is separate and does less (see "What it lacks").
 
-## 1. Where a keystroke goes today
+## 1. In short
 
-`flashtex-host-unicode` (PLAN.md §4C) runs every compile as a new process
-of the engine, from the format, to the end of the document. Measured on
-mac-m1max-a (instructions retired, `/usr/bin/time -l`, warm `.aux`, best of
-three; the machine was loaded, so instruction counts, not times, are the
-measure here):
+1. The Mac app sends the edit to the host. One engine thread serves the whole process and does one
+   run at a time.
+2. The run starts from the newest state kept from an earlier run that had read nothing of the
+   change: a page of the document, the end of the preamble, or the loaded format.
+3. The edited page is typeset and sent first.
+4. The run goes on until its state equals the last run's at the same page. It then takes over the
+   last run's later pages. If that never happens, it typesets to the end.
+5. More passes follow while a file such as the `.aux` changed. Then `DONE` is sent.
 
-| document | whole run | process start to format loaded | the document |
-|---|---:|---:|---:|
-| article + amsmath + graphicx (Latin Modern OTF) | 1,918 M | 1,138 M (59 %) | 780 M |
-| fontspec, `\setmainfont{Georgia}` | 4,003 M | 1,138 M + fonts' catalog 750 M | 2,115 M |
-| unicode-math + amsmath | 8,072 M | 1,138 M (14 %) | 6,934 M |
-| fontspec, 11 pages | 4,483 M | 1,145 M (26 %) | 3,338 M |
+An export is always a new process that compiles from the format. It uses none of this.
 
-The first 1.1 G instructions are the same at every keystroke: the process
-start, kpathsea's start-up (`texmf.cnf`, `ls-R`), `initialize` and
-`init_prim` over XeTeX's Unicode-sized `eqtb`, and the undump of the 27 MB
-`xelatex.fmt`. A document that names a system font adds the fonts' catalog
-(a walk of the font directories, the name cache, about 750 M). The rest is
-TeX itself running the preamble and the pages: for unicode-math, 86 % of the
-run is `unicode-math`'s and `expl3`'s macros at `\usepackage` time, which only
-a post-preamble snapshot (S₀) removes. TeX Live's `xelatex -no-pdf` spends
-about the same (1,702 M, 3,387 M, 7,793 M and 3,732 M on these documents),
-and its PDF goes through xdvipdfmx after that: FlashTeX's engine is not slow,
-it is cold.
+## 2. What is kept
 
-## 2. What landed in this lane (cold path)
+**The format point.** The first run keeps the state right after the format is loaded. A later run
+of the same command line restores it, while the format file is unchanged.
 
-- **Hot spares** (`src/host/spare.rs`): while a document is being compiled,
-  the host keeps the next run started and stopped just after the format is
-  loaded, and lets it go when the next compile comes, if nothing it read has
-  changed (the command, the format file, the main file's `%&` line, and the
-  font directories for a prepared catalog). This is the child-per-run
-  counterpart of Classic's resident engine with `fmtimage` (#1750). Output is
-  byte-identical (PDF, log, display list) with and without spares.
-- **The font map is indexed, not parsed** (`src/out/fontmap.rs`): 46,000
-  lines of `pdftex.map` are indexed by TFM name, and a line is parsed when its
-  font is used.
-- **Children run without the resolver's lookup memo**, which only pays off
-  in a resident engine.
+**S₀, the state at `\begin{document}`.** It holds TeX's memory, the open files and how far they were
+read, the bytes of the files being written, the terminal's text, and the shaping state of each font.
+It is used again only while everything read before it is the same: the files, what was looked up, the
+clock, the command line, and the font directories when the preamble named a font by its name. S₀ is
+not taken when a page was shipped or a shell command ran in the preamble, or when a pipe is open.
 
-A spare holds about 200 MB while it waits, for at most
-`FLASHTEX_UNICODE_SPARE_TTL` seconds (default 120): at most one a document
-and two in all (`FLASHTEX_UNICODE_SPARE_CAP`), none in the Low Memory
-performance mode (a switch to it ends the spare; the host now has
-`profile-v1`). A spare is started exactly as the run it replaces: its key is
-the whole command (arguments, so shell escape and the other compile
-settings; directory; the host's environment, so read confinement, Live
-Share roots and `openout_any`) and the external-tools setting. It costs no CPU
-while it waits (DESIGN.md §5.1, decision 10, forbids spinning, not
-residency) and none before the first compile of a document (decision 8:
-nothing is kept warm in advance; the first compile is a cold one). Spares
-end when the incremental host below replaces runs in their own processes.
+**S₀ on disk.** With `--s0-cache DIR` or `FLASHTEX_S0_CACHE`, S₀ is written once the host has been
+idle for 50 ms, and the write stops when a request comes. The file holds only the 16 KB pieces that
+differ from the state after the format, which all documents of that format share in one `.xs0base`
+file. Fonts, encoding maps and maths assemblies are made again from what they were loaded from. A
+reopened document starts at S₀ when its key, its fonts and its shared base still hold.
 
-## 3. What Classic's incremental machinery gives, and what is pdfTeX's
+**A checkpoint after every page.** It holds the changes to TeX's memory since the one before, the
+lengths of the output files, the pages shipped so far (shared, not copied) and the positions in the
+logs of section 4. There is none inside a page.
 
-Reusable once R2 moves it into the shared runtime crate, because it works on
-web2rust's word space and on files, not on pdfTeX's data structures:
+**The budget.** The format point, S₀ and the newest page always stay, and so does the restart point
+during its run. Over the budget, every page within `dense` pages of the last edit stays. The others
+are thinned, at wider distances farther out, until they fit in half the budget.
 
-- `arena.rs`: the flat word space, the dirty bitmap, undo and redo logs,
-  compaction, `diff_branch`; `checkpoint.rs`'s sealing and restoring of the
-  word space and of file positions.
-- `incr.rs`'s session: changed-file detection (common prefix and suffix),
-  the restart search by consumed input, retention under the budget, viewport
-  first, the background finish, the `.aux` pass rules (§5.5) and external
-  tools; `readset.rs`, `revalidate.rs`, `lookupproof.rs`, `hashcache.rs`,
-  `texlines.rs` and `midline.rs` (input consumed by whole lines).
-- `fmtimage.rs` (the format image) and the resident host's protocol code
-  (`host/resident.rs`, `host/server.rs`).
+| Mode | Budget | `dense` |
+|---|---|---|
+| Low Memory | 32 MiB | 4 pages |
+| Balanced (default) | 1 GiB | 16 pages |
+| High Performance | a quarter of the memory, 1 to 4 GiB | 512 pages |
 
-pdfTeX's own, each needing a XeTeX counterpart written against `xetex.web`:
+**What the client holds.** Per connection, the host remembers every page and form it sent, and every
+font program. A frame the client already has is not written again.
 
-- **Change files.** `checkpoint.ch` (the hook at `big_switch`),
-  `fmtimage.ch`, `lineshift.ch`, `readset.ch`, `throughput.ch` and the
-  intrinsics (`intrinsics.rs`) are written against `pdftex.web`'s sections.
-  `xetex.web` shares TeX's core but not its numbering or its extensions.
-- **`iso.rs`** (structural comparison for convergence) walks pdfTeX's node
-  layouts. XeTeX adds `native_word_node`, `glyph_node`, `pic_node` and
-  `pdf_node` whatsits with handles in them, and a Unicode `eqtb`.
-- **The dead-word whitelist** (`positions_only` and the rules citing
-  `pdftex.web`) has to be redone from `xetex.web`, each rule with its
-  soundness case (DESIGN.md §5.3, adopted 2026-10-01).
-- **`CState`** (pdfTeX's C parts) becomes XeTeX's state outside the word
-  space, next section.
+## 3. Where a run starts
 
-## 4. What a XeTeX checkpoint must hold
+The newest page checkpoint is taken for which all of this holds:
 
-- **The handle table** (`state.rs`'s `Handles`): glyph-info arrays, picture
-  paths, and as `Other` the fonts' layout engines (FreeType face and size,
-  HarfBuzz face and font, the font's feature and script settings), TECkit
-  converters and OpenType math assemblies. Checkpoints already copy the
-  table and share the objects (PLAN.md §4.7). Shared objects must not carry
-  state that changes later answers: FreeType's glyph slot and HarfBuzz's
-  shape-plan and table caches are caches (belief, to be tested by a
-  soundness case that shapes the same word before and after a restore);
-  TECkit converters are reset per conversion (`applymapping`) (belief, same).
-- **The font manager** (`Host::font_mgr`): the catalog is immutable; the
-  manager's maps fill as names are looked up and change later answers, so it
-  is saved copy-on-write (already in `Saved`).
-- **OS font references.** A checkpoint is valid only while the files it
-  loaded are: every font file a run opened (path, size, times, inode) goes
-  into the read-set, and for fonts found by name the font directories'
-  identities too (the rule spares use, which is fontconfig's own). A changed
-  font restarts before its `\font`.
-- **The output** (`Host::out`, not saved yet): the display-list document
-  (defined fonts and their resource ids, images, forms, named objects and
-  the outline, pending map lines), the PDF writer's per-page records, and
-  the XDV bytes of a page not yet read. It plays the part of Classic's
-  external-effect log.
-- Not saved, as now: the normalizers, `mapping_out_length`, the FreeType
-  library, the start time (the run's).
+- every changed file was unread by then, or was read only up to its first changed byte and is
+  still open;
+- no earlier file lookup now finds another file;
+- no shell command ran after S₀;
+- the output files are as the engine left them, or can be put back.
 
-## 5. Order of work after R2
+If there is none, the run starts at S₀, then at the format point, then from nothing. A restore that
+fails falls back in the same order. A font directory changed since a font named only in the body was
+loaded drops the pages but not S₀.
 
-1. **R2** (owned elsewhere): the shared runtime crate and the engine trait,
-   with every process-wide `static` of the runtime made per-engine, and the
-   engine's exits (`final_end`, `exit_process`) returning to the host instead
-   of ending the process.
-2. **A resident Unicode engine, cold runs in-process** (L1 without S₀): the
-   engine runs on the host's thread from a fresh `Globals` per run, with the
-   format image (`fmtimage.ch` for `xetex.web`) and the kpathsea and font
-   catalogs kept in the process. Gate: P-T1 lockstep, XDV and the PDF parity
-   baseline unchanged; spares removed.
-   *Landed (lane XETEX-INCR, step 1), before R2:* `src/resident.rs`,
-   `src/host/inproc.rs`. The engine is kept between runs, and the state
-   right after the format load is a checkpoint (`changes/resident.ch`'s
-   `flashtex_format_ready`) that later runs of the same command line and
-   unchanged format file restore, then run the rest of the main program
-   (`run_after_format`): no `fmtimage.ch`, no `initialize`/`init_prim` at
-   all. The clock is the session's (as Classic's), the terminal and the
-   output's reports are captured, exits unwind, and a run stops at its host's
-   cancel (`flashtex_poll` between commands and at each macro call). The
-   runtime is still per process, so one engine thread serves the process.
-   Spares remain behind `FLASHTEX_UNICODE_INPROCESS=0`, as the comparison
-   path; `tools/incr-bench/unicode.py --verify` compares every in-process
-   compile with a from-scratch one in a process of its own.
-3. **S₀** at `\begin{document}`, keyed by the read-set (font files and
-   directories included). This is the step that matters for unicode-math.
-   *Landed (lane XETEX-INCR, step 2):* `changes/checkpoint.ch` (Classic's
-   arming at `\document` and the hook at `big_switch`, against `xetex.web`;
-   `resume_main_control`), `src/ckpt.rs` (the record: every file global's
-   stream, an output file's bytes so far being written back on a restore;
-   the captured terminal; the run's state outside the word space; each
-   layout engine's shaping state). The key is Classic's `host::Key`, checked
-   by Classic's code, built from the same read journal (this engine's own
-   opens now note their files: the output-directory shortcut, font files,
-   `\filemoddate` and the other whole reads), plus the font directories
-   when the preamble named a font. §4's two beliefs, tested
-   (`ckpt::tests`): HarfBuzz/FreeType answers and TECkit conversions do
-   not depend on what was asked before; but a layout engine keeps the last
-   shaping's shaper and script, which `usingOpenType`/`usingGraphite` read,
-   so the record keeps them and a restore puts them back. S₀ is refused
-   when a page shipped before it (the output's state is not kept yet: step
-   4), and when the preamble ran a shell command.
-   *Persisted (lane UNICODE-POLISH):* with `--s0-cache DIR` (or
-   `FLASHTEX_S0_CACHE`), a compile that took a new S₀ saves it to
-   `DIR/<hash of the command line and directories>.xs0` after its `DONE`
-   (`src/s0file.rs`; the engine thread copies the chunks out, a thread of
-   its own writes them through a temporary file and a rename; Low Memory
-   writes in place, with no copy). A host with no state for a document
-   opens it: the nonzero chunks are mapped copy-on-write (Classic's v5
-   layout), and the state outside the word space is made again: the handle
-   table's objects from their recipes (a layout engine from its font file,
-   face, size and options; a TECkit mapping from its file; glyph-info
-   arrays, pictures' paths and OpenType assemblies as data), the font
-   manager by making its lookups again over the catalog, the source map as
-   it was at S₀. It is refused unless the command line, directories and
-   format file are the same, S₀'s key holds (Classic's checks, the
-   arm-window reads included), the font directories are unchanged, and
-   every font and mapping file its objects are made from has the same
-   content. *A delta against a base (lane UNICODE-FINISH):* a page of S₀
-   equal, byte for byte, to the state after the format load is recorded as
-   a reference to a base (`DIR/<hash of the format file, engine build and
-   layout>.xs0base`, written once from the format point and shared by
-   every document of the format), not stored; the S₀ file holds the pages
-   that differ (3–16 MB where it held 90–102 MB), a reopen maps the rest
-   from the base, and a base that is missing or made again (its nonce)
-   refuses S₀. The writer thread compares, off the engine thread.
-   `tools/incr-bench/unicode_reopen.py` checks a reopen after an
-   edit in the body (from S₀), in the preamble and of a font file
-   (refused) against a from-scratch compile, and times a cold open against
-   a reopen.
-4. **L2 checkpoints** at `\shipout` with §4's state, `checkpoint.ch` for
-   `xetex.web`.
-   *Landed (lane XETEX-INCR, step 3), with L3's restart (not its
-   convergence):* after S₀, a checkpoint at the first `big_switch` after
-   each shipout (`ckpt::PageCk`). It keeps the output's document (pages
-   and forms shared, `Arc`), output files by length only (a restore cuts
-   them back while `system::outside_change` says the engine's last write
-   is what is there, and while no file open before the checkpoint was
-   opened again after it), and the terminal by length. A compile whose S₀
-   key holds restarts from the newest page checkpoint before what changed
-   (`resident::Engine::restart_page`): every file read by then unchanged,
-   but a file still open there may have changed after the bytes consumed
-   (the edit's place against the user's files as the last run read them),
-   and no lookup finds another file. The pages before it are sent again
-   from the checkpoint's document (each page's frame made once, kept in
-   its `Built`), then the run goes on to the end: no convergence yet, so
-   the pages after the edit are typeset again (`done` grows with the
-   document), but the edited page comes after a page or two.
-   *Retention (lane UNICODE-POLISH):* the checkpoints are kept within the
-   performance mode's budget (`ckpt::Retention`, `ckpt::thin`, Classic's
-   `incr::thin` without segment checkpoints): the format point, S₀, the
-   newest page's and the restart point stay; within `dense` pages of the
-   last edit every page checkpoint stays; further out they are thinned
-   log-spaced until what they hold (the word space's logs and the source
-   map's side-table copies, `Globals::kept_bytes`) fits half the budget.
-   Balanced and High Performance keep Classic's budgets (1 GiB and up);
-   Low Memory keeps 32 MB (`ckpt::LOW_BUDGET`) and, like Classic's, a
-   resident engine: it used to keep no engine between compiles (55 MB
-   idle, 725 ms a keystroke on a 109-page fontspec document; now 210 MB
-   and 15 ms). The source map's side table, once shared with checkpoints
-   in 64 KB chunks (1.7 MB a page), is shared in 512-byte leaves under
-   1 KB groups (0.15 MB a page), and a fresh run gives back the word
-   space's pages that hold only zeros (77 MB, as Classic's idle trim
-   does): Balanced holds 223 MB on that document where it held 540 MB.
-5. **L3 restart and converge**: `iso.rs` for XeTeX's nodes, the dead-word
-   rules from `xetex.web`, line shifting; a soundness case for every rule and
-   the soundness sweep (incremental equal to cold, frame by frame).
-   *Dead native characters (lane UNICODE):* `compute_ot_math_accent_pos`
-   and `make_scripts`'s OpenType math kerning make a native character
-   only to ask for its glyph and never free it (xetex.web leaks one node
-   per accent or script in an OpenType math font). The nodes lie wherever
-   the allocator put them, so after an edit every test failed on
-   `mem[..] differs outside what the walk compared`, and a unicode-math
-   document typeset all its later pages again (T7's `full-120` with
-   fontspec and unicode-math: DONE 1.4 s after a keystroke in the middle).
-   `changes/checkpoint.ch` fills such a node with `iso::DEAD_NODE_WORD`
-   after its last use, and the test reads that word as garbage; the node
-   stays allocated, so xetex's allocation and memory statistics are kept.
-   *State that differs and is never read again (lane xe-incr):* two kinds of
-   difference made an edit typeset to the end in real xelatex documents.
-   `history` changes with a document's first warning (an Overfull box
-   typed), or with its only warning taken out. It only rises during a run,
-   and nothing reads it before the end. `conv::Raise` gives the old run's
-   later states the larger of the new run's level and every level the old
-   run raised it to since; `changes/history.ch` counts those raises at each
-   page checkpoint. The second kind is `\count` and `\dimen` registers
-   0..255 that an edit sets at the outer level and later text only sets
-   inside groups, such as xeCJK's last punctuation kern and bound.
-   `changes/regtrack.ch` logs every read, word definition and group-end
-   restore of those registers. `regtrack::follow` takes the differing value
-   through the old run's log: a save moves it to the save stack, the
-   group's end puts it back, and a read stops it. The jump puts the new
-   values in. Skip and muskip registers 0..255 (lane xe-incr-2) hold
-   glue pointers: xeCJK's `\l__xeCJK_last_skip` (`\skip52`) holds
-   `zero_glue` in one run and a specification of its own in the other
-   after a CJK character typed at a paragraph's start. The log records
-   their reads, `eq_define`s (with e-TeX's same-pointer test) and restores
-   too. The test compares the old state as it would be with the new run's
-   value in the register (`iso::Overlay`: the old value's reference
-   dropped, the new one's taken; an own specification is put above
-   `lo_mem_max`, which no state reads) and follows the register as above.
-   The jump cannot put a pointer into every kept state (each would need its
-   own allocation), so each page checkpoint it takes over keeps the old
-   run's value with the new one as its fix (`PageCk::fix`, `regtrack::Fix`):
-   a restore of the checkpoint (the jump's own, a later restart) puts the
-   value in with `get_node` or `get_avail`, and a later test follows a fixed
-   value whatever the words say. Macros get the same treatment: after a CJK
-   keystroke xeCJK's and expl3's scratch token lists (`\l__exp_tmp_tl`,
-   saved on the save stack at level 1, `\l__xeCJK_tmp_tl` and others)
-   differ. The log records a macro's meaning where the program uses its
-   tokens (`macro_call`, `\meaning`, `\ifx`, `\let`, the `\protected`
-   tests), not where it only looks at its type, and the convergence test
-   keeps a macro only where both runs give it the same type and level. A
-   token list that other locations share is matched to the old state's list
-   with the same tokens. The log also records each group's end: e-TeX does
-   not save a definition to the value a location already has, so where the
-   old run made that no-op definition and the new run would save its own
-   value, the value comes back at the group's end (`regtrack::Loc::NewSlot`).
-   e-TeX's sparse `\count` and `\dimen` registers above 255 (xeCJK's last
-   penalty, an `\int`) are words in `mem`; the log knows each by its
-   element's address, and the test sets one aside like a register 0..255
-   where the element sits at the same address in both runs, up to a
-   definition that one run saves and the other not: a sparse register's
-   save is a node in `mem` (`sa_save`), made on the definition's line (lane
-   fuzz-xe, found by the edit fuzz). Measured with
-   8 CJK keystrokes at a quarter, half and three quarters of the ctex and
-   xecjk documents, each verified against a fresh compile: before, 3.1 to
-   17.2 pages typeset per key (54 to 162 ms); now 2.1 to 3.0 pages (60 to
-   76 ms). Still open: the log's column (`term_offset`, `file_offset`) after a
-   warning's lines.
-   *Line shifting (lane inf-starve):* a typed or removed new line moves
-   every later line of its file, and lines are in the state (`mode_line`,
-   the groups', conditionals' and saved lines), so no run joined the last
-   one after such a key. The pdfTeX engine's rule (c) (DESIGN.md §5.3)
-   holds here too: `changes/lineshift.ch` logs where a run reads or prints
-   a line and says which file each kept line is of; `src/lineshift.rs`
-   shares `flashtex_engine::lineshift`'s rules. The test takes a line as
-   equal where the edit's shift makes it so, and the jump goes no further
-   than the last page before the old run reads or prints a moved line. A
-   page kept from the old run owes the shift: a restore of its checkpoint
-   puts the lines right (`lineshift::At::owes`), and a checkpoint whose
-   lines cannot be put right is dropped. The source map's spans and files
-   keep their numbers for as long as the engine lives, and the spans of an
-   edited file move with its lines (`DlSource::move_lines`), so kept pages
-   name the right lines with no renumbering; span numbers therefore differ
-   from a fresh run's. Still open: an Overfull box prints its lines, so a
-   run joins only up to the next one after the edit.
-   A run stopped and undone puts the spans and definition sites back from
-   a copy (`Globals::unfollow_lines`): moving them back by the undo is not
-   the inverse.
-6. **L4 viewport first and L5 passes**, as Classic has them.
-   *Kept pages (lane UNICODE; protocol 3.1 `incremental`):* the host
-   (`host::compile::Held`, per connection) remembers a digest of every page
-   and form frame it sent the client, and the fonts whose programs it
-   sent. With `STARTED.keep` (an incremental client, the same document), a
-   frame the client holds is not sent again, a program it holds goes
-   without its program, and `PAGES` says which pages are current (after the
-   first page sent, at the `viewport`, complete before `DONE`). Before, every
-   keystroke sent every page (about 15 MB on T7's `full-120`), and the
-   edited page came after all those before it. The engine still makes and
-   streams every frame to the host (from its cache before the restart point
-   and after convergence); not making them, and typesetting the viewport
-   first, are still to do.
+Four things would send most keys far back, so they have rules of their own:
 
-## 6. State that differs but is never read again (in PRs #2864 and #2868)
+- **A chapter whose size LaTeX asked for.** LaTeX asks for a file's size before `\input`, so an edit
+  in a chapter changes something read before the chapter began. The first such key starts there,
+  shows that the size made no difference, and then goes to the page beside the edit. After that a
+  key goes there at once, while the size has the same number of digits, and a later pass
+  checks it. The check is not needed for files the runs write themselves.
+- **A `.aux` the last run rewrote.** The key's run takes such files as the last run read them, so it
+  can start beside the edit. A full pass that reads the new ones follows. Because S₀ depends on the
+  `.aux`, that pass starts at the format point. The last run is set aside meanwhile and put back
+  if a key stops the pass.
+- **An earlier edit that no complete run has taken up**, 8 pages or more before this one
+  (`FAR_PAGES`). The first run leaves it out and the next one takes it up.
+- **A stopped run with nothing to go back to.** What it wrote is kept with its checkpoints, so that
+  the next run can go on from one of its pages (#3419).
 
-Lanes xe-incr and xe-incr-2, 2026-12-12 and 2026-12-13; written up by lane docs-incr on
-2026-12-13 from the PRs' descriptions, reviews and diffs (#2864 at `665c05338f`, #2868 at
-`4d8cb23c13`, stacked on #2864; neither had merged). Item 5 of §5 above gets a short
-paragraph on each from the PRs themselves; this section records why the rules are sound,
-what makes them fall back and what is still open.
+## 4. Joining the last run
 
-### The problem
+At a page past the edit, after the typed page is out, the new run's state is compared with the last
+run's state at the same page. The comparison (`iso.rs`) walks both states from their roots and
+compares every field. It is prepared only where the last run went at least 3 pages past the restart,
+and made at most 8 times a run.
 
-The convergence test (Classic's DESIGN.md §5.3, item 5 above) asks whether the new run's
-state at a page checkpoint equals the old run's there. In real xelatex documents an edit
-often left a few values different for the rest of the run even though no later page reads
-them. The test failed at every checkpoint, and the run typeset every page to the end:
+Equal means the same open files at the same places (moved by the edit), the same number of shell
+commands, the same memory apart from values nothing reads again, and no file changed that the last
+run read later. Then the run takes the last run's state and pages, and typesets on from the last
+page the last run can lend. `\end{document}` always runs again.
 
-- **`history`**, the run's worst warning level. Typing a document's first warning (an
-  Overfull box), or removing its only one, changes it.
-- **`\count` and `\dimen` registers 0..255.** xeCJK keeps its last punctuation kern and
-  bound in `\dimen156`/`\dimen157`. A paragraph that starts with full-width punctuation
-  sets them at the outer level; later text sets them only inside groups.
-- **Skip and muskip registers 0..255** (glue pointers): xeCJK's last glue `\skip52` holds
-  `zero_glue` in one run and a specification of its own in the other after a CJK character
-  typed at a paragraph's start.
-- **Macros**: expl3's and xeCJK's scratch token lists (`\l__exp_tmp_tl`, saved on the save
-  stack, `\l__xeCJK_tmp_tl`, `\l__xeCJK_aligni_tl`).
-- **e-TeX's sparse registers above 255**: xeCJK's last penalty
-  (`\l__xeCJK_last_penalty_int`).
+Some values may differ. The run then takes over only the pages before the last run first uses them:
 
-No register or control sequence is named in the code; the rules are general.
+- **Line numbers.** A typed or removed new line moves every later line. A moved line counts as
+  equal, and each page taken over has its lines put right when it is restored. A checkpoint whose
+  lines cannot be put right is dropped. The first moved line that is read or printed ends the
+  reuse. An Overfull box prints its lines, so a run joins only up to the next one.
+- **`history`**, TeX's worst warning so far. It only rises and nothing reads it before the end. The
+  pages taken over get the larger of the new run's value and what the last run raised it to later.
+- **`\count`, `\dimen`, `\skip` and `\muskip` registers 0 to 255, sparse `\count` and `\dimen`
+  registers, and macros.** xeCJK and expl3 leave such values behind after a key, and later text sets
+  them before it reads them. `changes/regtrack.ch` logs every use, definition and restore of them,
+  and `regtrack::follow` takes the differing value through the last run's log: a local definition
+  saves it, the group's end brings it back, a use stops the reuse. A pointer cannot be written into
+  every kept state, so each page taken over carries a correction that any restore of it applies
+  (`PageCk::fix`). Box and token registers and sparse skip registers have no such rule.
+- **A line read but not used yet** (`dormant.rs`).
 
-### The invariant
+The registers, the macros and the unread line are set aside only where the join keeps at least as
+many pages as it typesets again.
 
-The old run's later pages are still the new run's as long as the old run never reads the
-value that differs. If the new run's value is put in place of the old one, every later
-state of the old run is what the new run would compute, up to the first event that reads
-the location.
+A page kept from the last run keeps its click positions: a source position keeps its number for as
+long as the engine lives and moves with its line. An undone run puts them back from a copy.
 
-### `history` (#2864)
+OpenType maths makes a character only to ask for its glyph and never frees it. Such a character is
+marked after its last use (`iso::DEAD_NODE_WORD`), and the comparison skips it.
 
-`history` only rises during a run, and nothing reads it before the run ends: only
-`confusion` and the fatal stops read it, and they end the run. So the jump may take the old
-run's later states with `history` set to the larger of the new run's level and every level
-the old run raised it to since the checkpoint (`conv::Raise`). A new change file,
-`changes/history.ch`, counts those raises at each page checkpoint, so the lower case (a
-warning taken out) also works: the old run's later raises are known. The run's final
-`history` is checked because the terminal's last line and the exit status read it.
+## 5. What a newer key stops
 
-### The register log (#2864, extended by #2868)
+The engine looks for newer work between commands, at macro calls, at input lines, at pages and
+inside the comparison.
 
-`changes/regtrack.ch` reports every read of a tracked location, every definition and every
-restore at a group's end (`src/regtrack.rs`). The run's log keeps them in order, and each
-page checkpoint records the log's length (`PageCk::regs`). `regtrack::follow` takes a
-differing value through the old run's events from the comparison point:
+- A **newer key** waits until the page typed on is out, or 3 pages have come out unchanged
+  (`PROTECT_PAGES`). A comparison never makes it wait.
+- A **cancel** or a closed connection stops the run at once.
+- A stopped run puts the output files back, and the last complete run's checkpoints return. If it
+  had already joined the last run, it counts as complete.
 
-- a local definition in a group saves it on the save stack, and the group's end puts it
-  back;
-- a definition at its own level, or a global one, ends it (the new value is gone, so the
-  difference is too);
-- a read stops it.
+## 6. Passes and tools
 
-The jump goes on from the old run's last page checkpoint before the first read, with the
-new values put in (`Arena::set_from`). What counts as a read:
+Another pass follows when an `.aux`, `.toc`, `.lof`, `.lot`, `.out`, `.nav`, `.snm`, `.vrb`, `.loa`
+or `.thm` file changed, or when a run left something out (section 3). At most 5 passes and 5 rounds
+of tools are made. bibtex, biber or makeindex, when due, runs before the next pass.
 
-- **Count and dimen registers 0..255** (#2864): every use of the value.
-- **Skip and muskip registers 0..255** (#2868): reads, `eq_define`/`geq_define` (with
-  e-TeX's same-pointer test) and restores. The comparison sees the old state as it would be
-  with the new value in the register (`iso::Overlay`: the old value's reference dropped,
-  the new one's taken, an own specification placed above `lo_mem_max`, which no state
-  reads).
-- **Macro meanings** (#2868, eqtb regions 1 and 2 and control sequences above
-  `eqtb_size`): a read is logged where the program uses the token list (`macro_call`,
-  `print_meaning`, `\ifx`, `\let`/`\futurelet`, the `\protected` checks, `show_eqtb`), not
-  where it only checks the type. A kept macro must have the same type and level in both
-  runs. A token list other locations share is matched to the old state's list with the same
-  tokens.
-- **Sparse count/dimen registers above 255** (#2868): elements in `mem`, known by address.
-  Reads cover the value, the `\countdef` token, `\advance` and its kin, `show_sa` and
-  `delete_sa_ref`'s zero test. A differing element at the same address in both runs is set
-  aside like a register 0..255.
+## 7. What it lacks
 
-Two details keep this sound:
+Compared with the pdfTeX engine, the Unicode engine has:
 
-- **Group ends after a no-op definition** (#2868, `regtrack::Loc::NewSlot`). e-TeX does
-  not save a definition to the value a location already has. Where the old run made such a
-  no-op definition and the new run (with its different value) would save, the new run's
-  value comes back at the group's end. Review found that `Log::read`'s de-duplication (a
-  read right after a read is not logged again) dropped the read after such a group end;
-  the fix (`b724c98a49`) clears the read bits, at each group end, of the locations that got
-  a definition to their old value since the checkpoint.
-- **Pointers cannot be written into every kept state.** A glue or token-list pointer would
-  need its own allocation in each one. So each page checkpoint the jump takes over carries
-  `regtrack::Fix` records (`PageCk::fix`), and any restore of that checkpoint (the jump's
-  own, a later restart) puts the values in with `get_node`/`get_avail` and adjusts
-  reference counts. A later test follows a fixed value whatever the words say.
+- no checkpoint inside a page, so a key typesets its page from the top;
+- no going back to a stopped run's own checkpoint while the last run's later pages stay;
+- no preparation of the place clicked on (`ATTEND`) or of the next key;
+- no stored pages for a reopen, only S₀, so a reopen typesets from `\begin{document}`;
+- no remembered boxes and pictures;
+- no rule for a counter shifted by a constant;
+- no `includeonly`; and `viewport` only decides when `PAGES` is sent, not what is typeset first.
 
-### What makes it fall back
+Known gap: the column the log has reached can differ after a warning, and such a key typesets to
+the end.
 
-- Any read of a differing value before the next page checkpoint: the test fails there, as
-  before.
-- The log is capped at 2²³ events per run (`regtrack::CAP`, about 8 million); past the cap
-  the rule refuses.
-- A differing word of any other kind still refuses. #2864's review names box and toks
-  registers among those (and skip and sparse registers, which #2868 then added).
-- `FLASHTEX_REGTRACK=off` turns the log and the rule off.
+## 8. Limits
 
-### Cost and evidence
+| Name | Value | At the limit |
+|---|---|---|
+| `MAX_PASSES`, `MAX_ROUNDS` (`host/compile.rs`) | 5, 5 | no more passes, no more tool rounds |
+| `PROTECT_PAGES` (`resident.rs`) | 3 pages | a newer key may stop the run |
+| `FAR_PAGES` (shared with the pdfTeX engine) | 8 pages | an earlier edit is left for the next run |
+| Comparisons in a run (`conv.rs`) | 8 | the run typesets to the end |
+| `regtrack::CAP` | 8,388,608 events a run | the register rule refuses |
+| `conv::MAX_TOKS` | 65,536 tokens in one macro | that macro's rule refuses |
+| Shared base file unused (`s0file::BASE_GRACE`) | 24 hours | it is deleted |
+| Tool timeout (`--tool-timeout`) | 120 s | the tool is stopped |
 
-The register log adds 0.2–1.6 % instructions per keystroke (most on beamer, which uses
-pgf's `\dimen` registers heavily) and about 17 MB of resident memory on a 101-page beamer
-deck (#2864). Pages typeset per key fell from 35 to 2–3 on a `\label` edit in 44- and
-45-page xeCJK and ctex documents (#2864, `tools/incr-bench/unicode.py --verify`), and from
-3.1–17.2 to 2.1–3.0 on 8 CJK keystrokes at a quarter, half and three quarters of the ctex
-and xecjk documents (#2868). Every compile in both measurements was compared with a fresh
-compile: 0 mismatches. The host tests for each rule fail with `FLASHTEX_REGTRACK=off`, and
-the read cases also fail on PDF differences when `follow` ignores reads (the PR's review).
+## 9. Switches
 
-### Still open
+None is a setting in the app.
 
-- **The log's column after a warning's lines** (`term_offset`, `file_offset`): real log
-  state that can differ for the rest of the run. Those keys still typeset to the end.
-- `\unless` before a macro reads its `\protected` flag through `print_cmd_chr` without the
-  hook. Error path only; the macro is expanded right after, which logs a read (#2868's review,
-  not fixed).
-- For a shared macro list at another old address, `v_new` is compared with old-run
-  pointers; as far as review traced, that only affects save-stack accounting.
+| Switch | Default | Effect |
+|---|---|---|
+| `FLASHTEX_S0_CACHE` | none | the folder for S₀ files (`--s0-cache`) |
+| `FLASHTEX_PROFILE` | `balanced` | `low-memory`, `balanced`, `high-performance` |
+| `FLASHTEX_BUDGET`, `FLASHTEX_DENSE` | the mode's | bytes, pages |
+| `FLASHTEX_UNICODE_INPROCESS` | on | `0`: every run is a new process, with nothing kept. The comparison path |
+| `FLASHTEX_UNICODE_SPARES`, `_SPARE_CAP`, `_SPARE_TTL` | on, 2, 120 s | only with `INPROCESS=0`: processes started ahead with the format loaded |
+| `FLASHTEX_UNICODE_FORMAT_POINT`, `_S0`, `_PAGES` | on | `0`: that kind of checkpoint is not used |
+| `FLASHTEX_UNICODE_CONV` | on | `0`: never join the last run; `measure`: compare without joining |
+| `FLASHTEX_REGTRACK`, `FLASHTEX_DORMANT` | on | `off`: that rule is not used |
+| `FLASHTEX_SOURCE_MAP` | on | `0`: no click positions |
+| `FLASHTEX_FSWATCH` | on | `off`: files are checked one by one |
+| `FLASHTEX_HOST_QOS` | user-interactive | `default`: macOS chooses the priority |
+| `FLASHTEX_UNICODE_DEBUG`, `_CONV_DEBUG`, `_CHECKMEM`, `_MEMSTAT`, `FLASHTEX_ISO_TRACE`, `FLASHTEX_ISO_WATCH` | off | debugging output |
+
+## 10. How it is checked
+
+- `crates/flashtex-xetex/tests/host.rs` compares pages, output files and logs after an edit with a
+  new compile of the same text. Each rule of section 4 has a case that fails without it.
+- `tools/incr-bench/unicode.py --verify` does so for every key of a bench document, and
+  `tools/incr-bench/unicode_reopen.py` for a reopen.
+- `.github/workflows/sweeps-unicode.yml` runs longer edit sequences.
