@@ -149,4 +149,76 @@ final class EngineV3SameTextTests: XCTestCase {
         try await waitUntil("a compile after the refusal") { s.doneCount > done }
         try await assertHostHas(SourceEditorView.nativeText(of: tv), s, "after a refused edit")
     }
+
+    /// The host's file made another text on purpose, of the same length:
+    /// left alone while a character is half typed, put right by itself once
+    /// nothing is typed or compiled, and said in the log without any text.
+    func testADriftIsMendedWhenNothingIsTyped() async throws {
+        let model = ShellModel()
+        let (window, tv, s) = try await editor(model)
+        defer { s.stop(); window.contentView = nil }
+        var said: [String] = []
+        let log = s.log
+        s.log = { said.append($0); log($0) }
+        s.sameTextCheckAfter = 0.3
+        let file = try XCTUnwrap(s.projectCopy).appendingPathComponent("main.tex")
+        let drifted = Self.doc.replacingOccurrences(of: "gamma", with: "gamme")
+        try Data(drifted.utf8).write(to: file)
+        let none = NSRange(location: NSNotFound, length: 0)
+        caret(tv, after: "last words")
+        key(s) { tv.setMarkedText("ㅎ", selectedRange: NSRange(location: 1, length: 0), replacementRange: none) }
+        try await Task.sleep(nanoseconds: 2_500_000_000) // past the check the first compile asked for
+        XCTAssertEqual(try Data(contentsOf: file), Data(drifted.utf8), "nothing is sent in the middle of a character")
+
+        key(s) { tv.insertText("한", replacementRange: none) }
+        try await waitUntil("the drift mended") { s.driftsMended == 1 }
+        try await assertHostHas(SourceEditorView.nativeText(of: tv), s, "after the drift")
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        XCTAssertEqual(s.driftsMended, 1, "the text sent whole is right: nothing more to mend")
+        let lines = said.filter { $0.contains("not the editor's text") }
+        let bytes = SourceEditorView.nativeText(of: tv).utf8.count
+        let at = try XCTUnwrap(Self.doc.range(of: "gamma")).upperBound.utf16Offset(in: Self.doc) - 1
+        XCTAssertEqual(lines, ["the engine's copy of a document was not the editor's text (\(bytes) bytes, not \(bytes); different from byte \(at)): sent again whole"])
+    }
+
+    /// Esc after typing over a word with an input method: the page loses the word too, with no key after it.
+    func testAWordLostToAGivenUpCompositionIsSentWhenNothingIsTyped() async throws {
+        let model = ShellModel()
+        let (window, tv, s) = try await editor(model)
+        defer { s.stop(); window.contentView = nil }
+        s.sameTextCheckAfter = 0.3
+        let none = NSRange(location: NSNotFound, length: 0)
+        tv.setSelectedRange((tv.string as NSString).range(of: "beta"))
+        key(s) { tv.setMarkedText("k", selectedRange: NSRange(location: 1, length: 0), replacementRange: none) }
+        key(s) { tv.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: none) }
+        try await waitUntil("the model told") { !model.activeText.contains("beta") }
+        XCTAssertEqual(model.activeText, SourceEditorView.nativeText(of: tv))
+        try await assertHostHas(SourceEditorView.nativeText(of: tv), s, "the word given up")
+        let sent = s.fastEditsSent
+        caret(tv, after: "last words")
+        key(s) { tv.insertText("x", replacementRange: tv.selectedRange()) }
+        XCTAssertEqual(s.fastEditsSent, sent + 1, "the next key goes out at once")
+        try await assertHostHas(SourceEditorView.nativeText(of: tv), s, "a key after it")
+        XCTAssertEqual(s.driftsMended, 0)
+    }
+
+    func testWhereAFileDiffersFromTheText() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("same-text-\(getpid()).tex")
+        defer { try? FileManager.default.removeItem(at: file) }
+        func drift(_ held: String, _ sent: String) throws -> EngineV3SameTextCheck.Drift? {
+            try Data(held.utf8).write(to: file)
+            return EngineV3SameTextCheck.drift(of: file, from: sent)
+        }
+        XCTAssertNil(try drift("", ""))
+        XCTAssertNil(try drift("caf\u{E9}\r\n", "caf\u{E9}\r\n"))
+        XCTAssertEqual(try drift("cafe\u{301}", "caf\u{E9}"), .init(held: 6, sent: 5, at: 3))
+        XCTAssertEqual(try drift("abc", "abcd"), .init(held: 3, sent: 4, at: 3))
+        var check = EngineV3SameTextCheck()
+        XCTAssertTrue(check.mends("a.tex"))
+        check.checked(["a.tex"])
+        XCTAssertFalse(check.mends("a.tex"), "not twice running: something else writes it")
+        XCTAssertTrue(check.mends("b.tex"))
+        check.checked([])
+        XCTAssertTrue(check.mends("a.tex"))
+    }
 }

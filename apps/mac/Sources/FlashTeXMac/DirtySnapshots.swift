@@ -31,8 +31,10 @@ import FlashTeXProtocol
 /// against the current disk text — never a silent overwrite) or discards it.
 /// A snapshot whose text is what the file now holds is moot and removed. A
 /// successful save of exactly the snapshot's text removes it too. No other save
-/// does, and when another text is kept over it, it stays as a version
-/// (File › Version History…).
+/// does, and when another text of the file is kept, it stays beside it and both
+/// are offered: only the user's Restore or Discard takes a text away, however
+/// many there are. (The one exception: a document still open, whose text is kept
+/// again as it changes, has one snapshot, not one for each time.)
 struct DirtySnapshot: Codable, Equatable, Identifiable {
     /// Absolute path of the file the text belongs to (the entry document's
     /// URL, or `<project root>/<rooted path>` for a member).
@@ -42,9 +44,16 @@ struct DirtySnapshot: Codable, Equatable, Identifiable {
     var diskSha256: String?
     var savedAt: Date
     var reason: String
+    /// A running copy: the hash of the text kept a moment before for the same
+    /// open document, which this one replaces.
+    var replaces: String?
 
     var url: URL { URL(fileURLWithPath: file) }
-    var id: String { DirtySnapshotStore.key(for: url) }
+    var id: String { DirtySnapshotStore.key(for: url) + "-" + SourceDigest.sha256Hex(text) }
+    /// The same text of the same file, whenever and why ever it was kept.
+    func isSameText(as other: DirtySnapshot) -> Bool {
+        url.standardizedFileURL == other.url.standardizedFileURL && text.sameBytes(as: other.text)
+    }
     var summary: String {
         "\(url.lastPathComponent): unsaved text (\(reason), \(Self.stamp.string(from: savedAt)))"
     }
@@ -56,8 +65,10 @@ struct DirtySnapshot: Codable, Equatable, Identifiable {
     }()
 }
 
-/// The on-disk store: `<directory>/<sha256(path)>.json`, one entry per file
-/// (its running copy: the same name in `running/`), atomic writes. Everything
+/// The on-disk store: `<directory>/<sha256(path)>.json`, a file's newest text
+/// (earlier ones not yet restored or discarded: `<sha256(path)>.<n>.json`, a
+/// higher n is newer; its running copy: the same name in `running/`), atomic
+/// writes. Everything
 /// is best-effort and logged: a store that cannot be written never blocks the
 /// file operation that triggered it (the text is still in memory), it just is
 /// not durable.
@@ -168,6 +179,74 @@ final class DirtySnapshotStore {
         try? FileManager.default.removeItem(at: fileURL(for: url, running: running))
     }
 
+    /// The text last written for a document that is still open with it: what is
+    /// kept for that document next replaces it.
+    var live: [URL: String] = [:]
+
+    /// The earlier snapshots of `url`, newest first.
+    private func earlierFiles(for url: URL) -> [(n: Int, file: URL)] {
+        let key = Self.key(for: url) + "."
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        return names.compactMap { name in
+            guard name.hasPrefix(key), name.hasSuffix(".json"), let n = Int(name.dropFirst(key.count).dropLast(5)) else { return nil }
+            return (n, directory.appendingPathComponent(name))
+        }.sorted { $0.n > $1.n }
+    }
+
+    private func snapshot(at file: URL, of url: URL) -> DirtySnapshot? {
+        guard let data = try? Data(contentsOf: file), let s = try? Self.decoder.decode(DirtySnapshot.self, from: data),
+              s.url.standardizedFileURL.path == url.standardizedFileURL.path else { return nil }
+        return s
+    }
+
+    /// Every text kept for `url`, the newest first.
+    func kept(for url: URL) -> [DirtySnapshot] {
+        [read(for: url)].compactMap { $0 } + earlierFiles(for: url).compactMap { snapshot(at: $0.file, of: url) }
+    }
+
+    /// Moves the snapshot of `url` (or its running copy) to its earlier ones,
+    /// so another can take its place. A rename: the text is not written again.
+    /// False, and nothing moved, when that failed.
+    func setAside(for url: URL, running: Bool = false) -> Bool {
+        later.sync {}
+        let from = fileURL(for: url, running: running)
+        var n = (earlierFiles(for: url).first?.n ?? 0) + 1
+        // (EEXIST: another window or FlashTeX took that number just now.)
+        while renamex_np(from.path, directory.appendingPathComponent("\(Self.key(for: url)).\(n).json").path, UInt32(RENAME_EXCL)) != 0 {
+            guard errno == EEXIST else {
+                lastError = "could not keep the earlier unsaved text of \(url.lastPathComponent): \(String(cString: strerror(errno)))"
+                FlashTeXLog.write("snapshots: " + lastError!)
+                return false
+            }
+            n += 1
+        }
+        if running { self.running.remove(url.standardizedFileURL) }
+        return true
+    }
+
+    /// Undoes a `setAside` whose snapshot was `previous`. False when the newest
+    /// earlier text is another one.
+    func putAsideBack(_ previous: DirtySnapshot) -> Bool {
+        guard let last = earlierFiles(for: previous.url).first, snapshot(at: last.file, of: previous.url)?.isSameText(as: previous) == true else { return false }
+        return rename(last.file.path, fileURL(for: previous.url).path) == 0
+    }
+
+    /// Makes the running copy of `url` its snapshot.
+    func promoteRunning(for url: URL) -> Bool {
+        later.sync {}
+        guard rename(fileURL(for: url, running: true).path, fileURL(for: url).path) == 0 else { return false }
+        running.remove(url.standardizedFileURL)
+        return true
+    }
+
+    /// Removes `snapshot`'s text, and no other text of its file.
+    func remove(_ snapshot: DirtySnapshot) {
+        if read(for: snapshot.url)?.isSameText(as: snapshot) == true { remove(for: snapshot.url) }
+        for earlier in earlierFiles(for: snapshot.url) where self.snapshot(at: earlier.file, of: snapshot.url)?.isSameText(as: snapshot) == true {
+            try? FileManager.default.removeItem(at: earlier.file)
+        }
+    }
+
     /// Every readable snapshot in the store, newest first.
     func all() -> [DirtySnapshot] {
         later.sync {}
@@ -207,37 +286,51 @@ extension ShellModel {
 
     /// Keeps `text` (the unsaved buffer of `url`) durably. `reason` is shown
     /// when the snapshot is offered. A text identical to the disk file is not
-    /// dirty and is not kept (a stale snapshot for that file is removed).
+    /// dirty and is not kept (a snapshot of the same text is removed).
+    /// `stillOpen`: the document goes on with this text, so the next one kept
+    /// for it replaces this one.
     @discardableResult
-    func preserveDirtyText(_ text: String, at url: URL, reason: String) -> DirtySnapshot? {
+    func preserveDirtyText(_ text: String, at url: URL, reason: String, stillOpen: Bool = false) -> DirtySnapshot? {
         let disk = Self.diskText(at: url)
         if let disk, disk.sameBytes(as: text) {
-            dirtySnapshots.remove(for: url)
+            if let old = dirtySnapshots.read(for: url), old.text.sameBytes(as: text) || isLive(old) { dirtySnapshots.remove(for: url) }
             return nil
         }
         let diskHash = disk.map { SourceDigest.sha256Hex($0) }
         let snapshot = DirtySnapshot(file: url.standardizedFileURL.path, text: text, diskSha256: diskHash, savedAt: Date(), reason: reason)
-        guard storeSnapshot(snapshot) != nil else { return nil }
+        guard storeSnapshot(snapshot, stillOpen: stillOpen) != nil else { return nil }
         return snapshot
     }
 
-    /// Writes `snapshot`; another text the file's snapshot held, which may
-    /// still be on offer, goes to its versions (File › Version History…).
-    func storeSnapshot(_ snapshot: DirtySnapshot) -> URL? {
+    /// Whether `snapshot` is this window's last one of a document still open with it.
+    private func isLive(_ snapshot: DirtySnapshot) -> Bool {
+        dirtySnapshots.live[snapshot.url.standardizedFileURL]?.sameBytes(as: snapshot.text) == true
+    }
+
+    /// Writes `snapshot`. Another text the file's snapshot held stays beside it,
+    /// to be restored or discarded by the user; only the same open document's
+    /// own text from a moment ago goes, to its versions (File › Version History…).
+    func storeSnapshot(_ snapshot: DirtySnapshot, stillOpen: Bool = false) -> URL? {
         if let old = dirtySnapshots.read(for: snapshot.url), !old.text.sameBytes(as: snapshot.text) {
-            noteVersion(url: snapshot.url, text: old.text, replacing: true)
+            if isLive(old) {
+                noteVersion(url: snapshot.url, text: old.text, replacing: true)
+            } else if !dirtySnapshots.setAside(for: snapshot.url) {
+                return nil
+            }
         }
-        return dirtySnapshots.write(snapshot)
+        let written = dirtySnapshots.write(snapshot)
+        dirtySnapshots.live[snapshot.url.standardizedFileURL] = stillOpen && written != nil ? snapshot.text : nil
+        return written
     }
 
     /// Keeps `text`, which `url` does not hold, for after a crash: the file's
     /// running copy, off the main thread (a file that cannot be changed comes
     /// here at every typing pause). A save removes it (`snapshotSaved`).
     func keepUnsavedText(_ text: String, at url: URL, reason: String = "it could not be saved") {
-        let now = Date()
+        let now = Date(), before = dirtySnapshots.live[url.standardizedFileURL]
         dirtySnapshots.writeRunning(for: url) {
             DirtySnapshot(file: url.standardizedFileURL.path, text: text, diskSha256: Self.diskText(at: url).map { SourceDigest.sha256Hex($0) },
-                          savedAt: now, reason: reason)
+                          savedAt: now, reason: reason, replaces: before.map { SourceDigest.sha256Hex($0) })
         }
     }
 
@@ -290,7 +383,8 @@ extension ShellModel {
     /// discarded. Each file gets back the snapshot it had before, or none.
     func rollBackSnapshots(_ touched: [SnapshotRollback]) {
         for t in touched.reversed() {
-            if let previous = t.previous { dirtySnapshots.write(previous) } else { dirtySnapshots.remove(for: t.url) }
+            guard let previous = t.previous else { dirtySnapshots.remove(for: t.url); continue }
+            if !dirtySnapshots.putAsideBack(previous) { dirtySnapshots.write(previous) }
         }
         if !touched.isEmpty {
             FlashTeXLog.write("snapshots: withdrew \(touched.count) snapshot(s) written by an aborted discard")
@@ -307,37 +401,41 @@ extension ShellModel {
         for doc in project.listing where doc.isDirty {
             guard let text = documents.first(where: { $0.path == doc.path })?.text else { continue }
             guard let url = fileURL(of: doc.path), let s = preserveDirtyText(text, at: url, reason: reason) else { continue }
+            dirtySnapshots.removeRunning(for: url) // an older state of the same text
             kept.append(s)
         }
         return kept
     }
 
-    /// Offers the stored snapshot of `url` if it still differs from what the
-    /// file holds (`currentText`); a moot snapshot is removed. Called after an
-    /// open (entry and members); never changes the buffer.
+    /// Offers the stored snapshots of `url` that still differ from what the
+    /// file holds (`currentText`); a moot one is removed. Called after an
+    /// open (entry and members); never changes the buffer. Returns the newest.
     @discardableResult
     func offerDirtySnapshot(for url: URL, currentText: String) -> DirtySnapshot? {
         // A running copy no save removed: the app went away with it. The newer
-        // of it and the snapshot is offered, the other one is a version.
+        // of it and the snapshot is offered first, the other one after it.
         if let running = dirtySnapshots.read(for: url, running: true) {
-            var done = true
-            if let kept = dirtySnapshots.read(for: url), kept.savedAt > running.savedAt {
-                if !kept.text.sameBytes(as: running.text) { noteVersion(url: url, text: running.text, replacing: true) }
-            } else if !running.text.sameBytes(as: currentText) {
-                done = storeSnapshot(running) != nil
+            let kept = dirtySnapshots.read(for: url)
+            if running.text.sameBytes(as: currentText) || kept?.isSameText(as: running) == true {
+                dirtySnapshots.remove(for: url, running: true)
+            } else if let kept, kept.savedAt > running.savedAt {
+                _ = dirtySnapshots.setAside(for: url, running: true)
+            } else if let kept, running.replaces == SourceDigest.sha256Hex(kept.text) {
+                noteVersion(url: url, text: kept.text, replacing: true)
+                _ = dirtySnapshots.promoteRunning(for: url)
+            } else if kept == nil || dirtySnapshots.setAside(for: url) {
+                _ = dirtySnapshots.promoteRunning(for: url)
             }
-            if done { dirtySnapshots.remove(for: url, running: true) }
         }
-        guard let s = dirtySnapshots.read(for: url) else { return nil }
-        if s.text.sameBytes(as: currentText) {
-            dirtySnapshots.remove(for: url)
-            files.offeredSnapshots.removeAll { $0.id == s.id }
-            return nil
+        dirtySnapshots.live[url.standardizedFileURL] = nil // on offer: another text never replaces it
+        files.offeredSnapshots.removeAll { $0.url.standardizedFileURL == url.standardizedFileURL }
+        var offered: [DirtySnapshot] = []
+        for s in dirtySnapshots.kept(for: url) where !offered.contains(where: s.isSameText) {
+            if s.text.sameBytes(as: currentText) { dirtySnapshots.remove(s) } else { offered.append(s) }
         }
-        files.offeredSnapshots.removeAll { $0.id == s.id }
-        files.offeredSnapshots.append(s)
-        FlashTeXLog.write("snapshots: offering unsaved text for \(url.lastPathComponent) (\(s.reason))")
-        return s
+        files.offeredSnapshots += offered
+        if let s = offered.first { FlashTeXLog.write("snapshots: offering \(offered.count) unsaved text(s) for \(url.lastPathComponent) (\(s.reason))") }
+        return offered.first
     }
 
     /// Restores an offered snapshot into its document: the entry (buffer must
@@ -377,7 +475,7 @@ extension ShellModel {
             captureNote = "\(target.lastPathComponent) is not part of the open project; open it first to restore its unsaved snapshot."
             return false
         }
-        files.offeredSnapshots.removeAll { $0.id == snapshot.id }
+        files.offeredSnapshots.removeAll { $0.isSameText(as: snapshot) }
         captureNote = "Restored the unsaved text of \(target.lastPathComponent) (\(snapshot.reason)). It is not saved yet."
         return true
     }
@@ -386,19 +484,14 @@ extension ShellModel {
     /// running copy until it is saved.
     private func putBack(_ snapshot: DirtySnapshot, in target: URL) {
         keepUnsavedText(snapshot.text, at: target, reason: snapshot.reason)
-        if dirtySnapshots.read(for: target, running: true)?.text.sameBytes(as: snapshot.text) == true { removeSnapshot(snapshot) }
+        if dirtySnapshots.read(for: target, running: true)?.text.sameBytes(as: snapshot.text) == true { dirtySnapshots.remove(snapshot) }
         updateActiveText(snapshot.text)
-    }
-
-    /// Removes `snapshot` from the store, unless its file has another by now.
-    private func removeSnapshot(_ snapshot: DirtySnapshot) {
-        if dirtySnapshots.read(for: snapshot.url)?.text.sameBytes(as: snapshot.text) == true { dirtySnapshots.remove(for: snapshot.url) }
     }
 
     /// Drops an offered snapshot for good (explicit decision).
     func discardDirtySnapshot(_ snapshot: DirtySnapshot) {
-        removeSnapshot(snapshot)
-        files.offeredSnapshots.removeAll { $0.id == snapshot.id }
+        dirtySnapshots.remove(snapshot)
+        files.offeredSnapshots.removeAll { $0.isSameText(as: snapshot) }
         captureNote = "Discarded the unsaved snapshot of \(snapshot.url.lastPathComponent)."
     }
 
@@ -409,19 +502,21 @@ extension ShellModel {
     func snapshotSaved(url: URL, text: String) {
         noteVersion(url: url, text: text)
         if !documents.contains(where: { fileURL(of: $0.path) == url && project.isDirty($0.path) }) { dirtySnapshots.removeRunning(for: url) }
-        guard let s = dirtySnapshots.read(for: url) else { return }
-        if s.text.sameBytes(as: text) {
-            dirtySnapshots.remove(for: url)
-            files.offeredSnapshots.removeAll { $0.id == s.id }
+        let offered = files.offeredSnapshots.first { $0.url.standardizedFileURL == url.standardizedFileURL && $0.text.sameBytes(as: text) }
+        if let s = offered ?? dirtySnapshots.read(for: url), s.text.sameBytes(as: text) {
+            dirtySnapshots.remove(s)
+            files.offeredSnapshots.removeAll { $0.isSameText(as: s) }
         }
     }
 
     /// Modal offer of the stored snapshots for the open project: one alert per
-    /// snapshot, Restore / Discard / Later. Never automatic.
+    /// snapshot, Restore / Discard / Later. Never automatic. Once one text of a
+    /// file is restored, its others stay for a later time.
     func restoreDirtySnapshotsInteractive() {
         let offered = files.offeredSnapshots
         guard !offered.isEmpty else { captureNote = "No unsaved snapshots for this project."; return }
-        for s in offered {
+        var restored: Set<String> = []
+        for s in offered where !restored.contains(s.file) {
             let alert = NSAlert()
             alert.messageText = "Restore unsaved text for \(s.url.lastPathComponent)?"
             alert.informativeText = s.summary + "\nRestoring puts the text back in the editor, unsaved. The file on disk changes only when you save."
@@ -429,7 +524,7 @@ extension ShellModel {
             alert.addButton(withTitle: "Discard Snapshot")
             alert.addButton(withTitle: "Later")
             switch alert.runModal() {
-            case .alertFirstButtonReturn: restoreDirtySnapshot(s)
+            case .alertFirstButtonReturn: if restoreDirtySnapshot(s) { restored.insert(s.file) }
             case .alertSecondButtonReturn: discardDirtySnapshot(s)
             default: break
             }
