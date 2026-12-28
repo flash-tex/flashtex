@@ -180,7 +180,7 @@ fn a_page_that_is_not_there() {
 /// page that has it.
 #[test]
 fn landscape_and_the_first_pages_width() {
-    let input = r"\def\p{\vrule width1ptheight1pt}
+    let input = r"\pdfpagewidth=0pt \pdfpageheight=0pt \def\p{\vrule width1ptheight1pt}
 \shipout\hbox{\special{papersize=200bp,300bp}\special{pdf:pagesize width 100bp}\p}
 \shipout\hbox{\p}\shipout\hbox{\special{landscape}\p}\shipout\hbox{\special{landscape}\p}";
     let (dir, _) = run("paper", input, &[]);
