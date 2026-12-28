@@ -289,7 +289,7 @@ final class AutosaveTests: XCTestCase {
         other.project.switchDocument(to: "chapter.tex")
         other.updateActiveText("Chapter, ours.\n")
         guard case .conflict = other.project.saveDocumentNow("chapter.tex") else { return XCTFail("expected a conflict") }
-        XCTAssertNil(other.files.conflict, "a member conflict is recorded on the member, not the entry")
+        XCTAssertNil(other.files.conflict, "a member conflict is recorded on the member, not the main file")
         other.project.switchDocument(to: "main.tex")
         other.updateActiveText("\\input{chapter}\n% entry edit\n")
         other.flushPendingAutosave()
@@ -559,15 +559,15 @@ final class AutosaveTests: XCTestCase {
         XCTAssertNotNil(model.files.conflict)
         let review = try XCTUnwrap(model.prepareReload())
         XCTAssertTrue(review.bufferDirty)
-        XCTAssertTrue(review.summary.contains("Unsaved edits to chapter.tex are discarded too (recoverable via File › Restore Unsaved Snapshot… once they are open again)"), review.summary)
-        XCTAssertTrue(review.summary.contains("Edit › Restore Discarded Buffer"), review.summary)
+        XCTAssertTrue(review.summary.contains("Unsaved edits to chapter.tex are discarded too; File › Restore Unsaved Snapshot… brings them back once those files are open again"), review.summary)
+        XCTAssertTrue(review.summary.contains("Edit › Restore Discarded Text"), review.summary)
         let outcome = await model.confirmReload(review, dirty: .discard)
         XCTAssertEqual(outcome, .opened)
         XCTAssertEqual(try disk(main), "\\input{chapter}\n% external\n")
         XCTAssertEqual(model.recoverableBuffer?.text, "\\input{chapter}\n% entry edit\n")
         XCTAssertEqual(model.dirtySnapshots.read(for: chapter)?.text, "Chapter, edited.\n")
         let note = model.captureNote ?? ""
-        XCTAssertTrue(note.contains("main.tex via Edit › Restore Discarded Buffer"), note)
+        XCTAssertTrue(note.contains("main.tex via Edit › Restore Discarded Text"), note)
         XCTAssertTrue(note.contains("chapter.tex via File › Restore Unsaved Snapshot…"), note)
     }
 
@@ -576,7 +576,7 @@ final class AutosaveTests: XCTestCase {
         XCTAssertEqual(model.openTex(at: next, dirty: .discard), .opened)
         let note = model.captureNote ?? ""
         XCTAssertTrue(note.contains("chapter.tex via File › Restore Unsaved Snapshot…"), note)
-        XCTAssertFalse(note.contains("Restore Discarded Buffer"), "the entry was clean: nothing went to the recoverable slot; \(note)")
+        XCTAssertFalse(note.contains("Restore Discarded Text"), "the entry was clean: nothing went to the recoverable slot; \(note)")
     }
 
     func testMemberConflictIsCarriedAcrossARename() async throws {
@@ -698,7 +698,7 @@ final class AutosaveTests: XCTestCase {
 
         let routes = model.discardRecoveryRoutes
         XCTAssertFalse(routes.contains("Restore Unsaved Snapshot"), routes)
-        XCTAssertTrue(routes.contains("Restore Discarded Buffer"), routes)
+        XCTAssertTrue(routes.contains("Restore Discarded Text"), routes)
         XCTAssertTrue(routes.contains("no snapshot is kept"), routes)
 
         XCTAssertEqual(model.openTex(at: next, dirty: .discard), .opened)

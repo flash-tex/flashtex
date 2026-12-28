@@ -67,7 +67,7 @@ public enum EditorDiagnosticNavigation {
     /// "3 errors, 1 warning" summary for the rotor/status line; "no diagnostics" when empty.
     public static func summary(_ items: [Item]) -> String {
         let e = items.filter { $0.severity == .error }.count, w = items.count - e
-        guard !items.isEmpty else { return "no diagnostics" }
+        guard !items.isEmpty else { return "no problems" }
         var parts: [String] = []
         if e > 0 { parts.append("\(e) error\(e == 1 ? "" : "s")") }
         if w > 0 { parts.append("\(w) warning\(w == 1 ? "" : "s")") }

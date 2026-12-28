@@ -395,6 +395,7 @@ extension ShellModel {
             activePath = edit.path
             var again = edit
             again.token = nextEditToken()
+            again.revision = editorRevision
             pendingEdit = again
         } else {
             bridge.abandonExpectedApplication(reason)
@@ -714,14 +715,21 @@ extension ShellModel {
                 captureNote = "Nothing was inserted: \(edit.path) was renamed or closed meanwhile. Choose File › Captures › Turn On Conversion to get the capture back."
                 return .refused("the document changed")
             }
+            guard editorText(of: document).sameBytes(as: text) else { // typed in while the helper committed: neither range nor text is this one's
+                bridge.abandonExpectedApplication("\(edit.path) was edited meanwhile")
+                noteCapture("The capture was not inserted, because the document changed at the same moment. Choose File › Captures › Turn On Conversion to insert it.", detail: edit.editId)
+                return .refused("the document changed")
+            }
             // Adopt the durable document: the prepared range when it matches, else the whole text.
             activePath = edit.path
             if applied.document.text == afterText,
                let ns = text.nsRange(utf8Bytes: .init(path: edit.path, startByte: edit.startByte, endByte: edit.endByte)) {
-                pendingEdit = .init(path: edit.path, nsRange: ns, text: edit.replacement, token: nextEditToken(), actionName: PendingEdit.insertCapture)
+                pendingEdit = .init(path: edit.path, nsRange: ns, text: edit.replacement, token: nextEditToken(), revision: editorRevision,
+                                    actionName: PendingEdit.insertCapture)
             } else {
                 let whole = NSRange(location: 0, length: (text as NSString).length)
-                pendingEdit = .init(path: edit.path, nsRange: whole, text: applied.document.text, token: nextEditToken(), actionName: PendingEdit.insertCapture)
+                pendingEdit = .init(path: edit.path, nsRange: whole, text: applied.document.text, token: nextEditToken(), revision: editorRevision,
+                                    actionName: PendingEdit.insertCapture)
             }
             proposals.removeAll { $0.captureId == proposal.captureId }
             reviewing = proposals.first
