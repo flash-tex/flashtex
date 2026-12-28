@@ -10368,82 +10368,50 @@ fn a_destination_shipped_under_a_matrix_after_a_box_memo_replay() {
     assert!(!field(&r, "cold_reason").contains("unset words"), "{r}");
 }
 
-/// `\setbox n=\copy n` keeps its list in an edit's pages
-/// (changes/boxself.ch): the freed copy pdfTeX makes there is not made, so a
-/// destination made after it has other unset words. A document whose
-/// `\pdfsetmatrix` never holds a destination is not redone; one that gets
-/// its first with an edit is, once; one opened with them never keeps a
-/// list, and is not redone. Every compile equals scratch runs.
+/// pdfTeX's `hpack` leaves a line's glue setting unset when font expansion
+/// is on and the line is too wide or too narrow by so little that the ratio
+/// rounds to 0: the line shows whatever its node held before. So every node
+/// an edit's run makes must lie where a scratch run puts it. `\setbox
+/// n=\copy n`, which LaTeX does to every page it ships, once kept its list
+/// there, which moved the nodes after it, and spaces came out too wide.
 #[test]
-fn a_destination_shipped_under_a_matrix_after_a_box_kept_by_its_copy() {
+fn lines_whose_glue_pdftex_leaves_unset_are_a_scratch_runs() {
     let Some(e) = env() else {
         common::no_texlive();
         return;
     };
-    let doc = |word: &str, dests: bool| {
+    let dir = e.dir.join("unset-glue");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |word: &str| {
         let mut s = String::from(
-            "\\documentclass{article}\n\\usepackage{hyperref}\n\\newcount\\k\n\\begin{document}\n",
+            "\\documentclass{article}\n\\begin{document}\n\
+             \\pdffontexpand\\font 20 20 5 autoexpand \\pdfadjustspacing=2\n",
         );
-        for i in 0..30 {
-            s.push_str(&para(i, if i == 10 { word } else { "alpha" }));
-            if i >= 10 {
-                s.push_str(
-                    "\\setbox1\\vbox{\\hbox{\\vrule width 7pt height 3pt}\\kern1pt\\hbox{abc}}%\n\
-                     \\setbox1=\\copy1 \\ht1=5pt {\\setbox1=\\copy1 \\setbox1=\\copy1 \\dp1=1pt \\copy1 }\\setbox1=\\copy1 \\wd1=9pt \\box1\n\
-                     \\global\\advance\\k by 1 \\noindent\\pdfsave\\pdfsetmatrix{-1 0 0 -1}\\hbox to0pt{",
-                );
-                if dests {
-                    s.push_str("\\pdfdest name{d\\the\\k} ");
-                }
-                s.push_str("xyz\\hss}\\pdfrestore\\par\n");
-            }
+        for i in 0..40 {
+            s.push_str(&para(i, if i == 6 { word } else { "alpha" }));
+            // (a box whose glue is set, copied over itself; then a line one
+            // scaled point too wide for its paragraph)
+            s.push_str(
+                "\\setbox1\\hbox to30pt{a\\hskip1pt plus3pt\\hbox to9pt{b\\hskip0pt plus2pt}c}%\n\
+                 \\setbox1=\\copy1 \\setbox1=\\copy1 \\box1\n\
+                 \\setbox0\\hbox{Some words on one line}%\n\
+                 {\\hsize=\\wd0 \\advance\\hsize by -1sp \\noindent\\unhbox0\\par}\n",
+            );
         }
         s + "\\end{document}\n"
     };
-    for opened_with in [false, true] {
-        let dir = e.dir.join(format!("boxself-dest-matrix-{opened_with}"));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        // (no macro named: only the kept lists change the memory)
-        let mut h = Host::start_env(
-            &e,
-            &dir,
-            &[
-                ("FLASHTEX_BOXMEMO_NAMES", "none"),
-                ("FLASHTEX_BOXMEMO_SPANS", ""),
-            ],
-        );
-        for k in 0..4 {
-            let r = compile_and_check(
-                &e,
-                &mut h,
-                &dir,
-                &[("doc.tex", &doc("alpha", opened_with))],
-                "settle",
-            );
-            if r.contains("\"mode\":\"unchanged\"") || k == 3 {
-                break;
-            }
-        }
-        for (word, dests, redone) in [
-            ("gamma", opened_with, false),
-            ("alpha", opened_with, false),
-            ("gamma", true, !opened_with),
-            ("alpha", true, false),
-        ] {
-            let r = compile_and_check(
-                &e,
-                &mut h,
-                &dir,
-                &[("doc.tex", &doc(word, dests))],
-                "an edit",
-            );
-            assert_eq!(
-                field(&r, "cold_reason").contains("unset words"),
-                redone,
-                "{opened_with} {word} {dests}: {r}"
-            );
-        }
+    // (no macro named: nothing is put back, which moves nodes too)
+    let mut h = Host::start_env(
+        &e,
+        &dir,
+        &[
+            ("FLASHTEX_BOXMEMO_NAMES", "none"),
+            ("FLASHTEX_BOXMEMO_SPANS", ""),
+        ],
+    );
+    for word in ["alpha", "gamma", "alpha", "gammas"] {
+        compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(word))], word);
     }
 }
 
