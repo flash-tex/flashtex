@@ -10,14 +10,11 @@ linked below explain single mechanisms. It covers the pdfTeX engine and its host
 those of a compile from scratch of the same text. Everything below only decides how much work is
 skipped on the way there.
 
-**Known fault (2026-12-28).** With font expansion on (microtype), a line can keep the wrong word
-spacing after the document has settled, in the preview and in the PDF the engine wrote. When such a
-line misses its width by next to nothing, pdfTeX leaves its stretch unwritten, and the line shows
-what that memory held before. A compile from scratch and a run that put a remembered box back, or
-joined the last run, can hold different values there. #3449 removed the one trigger that a
-document with ordinary text had shown. Two generated documents made of such lines still settle with a
-wrong page. The fix is in work. `FLASHTEX_BOXMEMO=off` avoids only the part that comes from
-remembered boxes.
+**One difference from the PDF.** With font expansion on (microtype), pdfTeX never sets the word
+spacing of a line that misses its width by next to nothing. It prints whatever its memory held. The
+preview sets such a line without stretch, so on that line it can differ from an exported PDF
+([REVALIDATE.md §8.4](REVALIDATE.md#84-a-lines-unset-glue)). Counted in eight documents, it showed
+only in one made to provoke it, on 1 line of 126.
 
 ## The short version
 
