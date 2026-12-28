@@ -1603,6 +1603,7 @@ impl Engine {
             // and used now, `super::s0cache`)
             if let Some(p) = &s0_path {
                 super::leave::opened(p);
+                super::crash::drop_suspects(p);
                 super::s0cache::hold(&[p, &p.with_extension("s1")]);
             }
             if let Err(e) = self.open(job.clone()) {
@@ -1654,6 +1655,7 @@ impl Engine {
             }
         }
         let reopen = doc.compiles == 0 && s0_path.as_ref().is_some_and(|p| p.is_file());
+        super::crash::opening(s0_path.as_deref().filter(|_| reopen));
         // A stored S₁ (lane COLD-OPEN): the pages a reopen from it ships
         // first are from S₁'s on, and the document had its run's count.
         // (read once: the open checks and loads this one)
@@ -1897,6 +1899,7 @@ impl Engine {
                 doc.session.set_defer(None);
             }
         }
+        super::crash::panic_test();
         let t_run = Instant::now();
         let busy_run = crate::busy::enter(crate::busy::Part::Typeset);
         let mut open_error = None;
@@ -2020,6 +2023,7 @@ impl Engine {
             }
             other => other,
         };
+        super::crash::opening(None);
         let run_ms = t_run.elapsed().as_secs_f64() * 1e3;
         drop(busy_run);
         let _busy = crate::busy::enter(crate::busy::Part::Done);

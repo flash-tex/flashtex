@@ -51,7 +51,7 @@ final class EditorModelTests: XCTestCase {
         XCTAssertEqual(m.lineDescription(atUTF16: 0), "Line 1 of 4, column 1: \\section{Intro}")
         XCTAssertEqual(m.lineDescription(atUTF16: 15), "Line 1 of 4, column 16: \\section{Intro}", "caret before the newline is still line 1")
         XCTAssertEqual(m.lineDescription(atUTF16: 27), "Line 2 of 4, column 10: A nai\u{308}ve 🎉 test", "column counts ï and the emoji as one character each")
-        XCTAssertEqual(m.lineDescription(atUTF16: 34), "Line 3 of 4, column 2: x^2 — 1 diagnostic on this line")
+        XCTAssertEqual(m.lineDescription(atUTF16: 34), "Line 3 of 4, column 2: x^2 — 1 problem on this line")
         XCTAssertEqual(m.lineDescription(atUTF16: 37), "Line 4 of 4, column 1: empty")
         XCTAssertEqual(m.lineDescription(atUTF16: 99), "Caret position 99 is not valid in main.tex.")
         XCTAssertEqual(m.lineDescription(atUTF16: 26), "Caret position 26 is not valid in main.tex.", "mid-surrogate")

@@ -112,7 +112,8 @@ final class ProjectManifestTests: XCTestCase {
         let rows = WorkspaceSidebarRows.rows(model: model)
         XCTAssertEqual(rows.map(\.id), ["main.tex", "package:mystyle.sty", "package:texinputs/0/shared.cls"])
         XCTAssertEqual(rows[1].icon, FileTypeStyle.classOrStyle.systemImage)
-        XCTAssertTrue(rows[1].dimmed && rows[2].dimmed)
+        XCTAssertFalse(rows[1].dimmed, "the document loads it")
+        XCTAssertTrue(rows[2].dimmed, "nothing loads it")
         XCTAssertTrue(rows[2].tooltip?.contains("/elsewhere/shared.cls") == true, rows[2].tooltip ?? "")
 
         // Opening the package makes the buffer authoritative: it leaves the

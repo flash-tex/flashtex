@@ -1172,7 +1172,7 @@ final class ProjectReplaceUndoTests: XCTestCase {
         model.presentRenameSymbol()
         XCTAssertEqual(model.editorNavigation.renameSymbol, .label("sec:a"))
         model.editorNavigation.renameNewName = "sec:b"
-        model.planRenameSymbol()
+        await model.planRenameSymbol()
         await model.applyRenameSymbol()
         try await turn()
         XCTAssertEqual(text(one, model), "\\section{A}\\label{sec:b}\n")

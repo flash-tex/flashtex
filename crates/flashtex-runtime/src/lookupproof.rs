@@ -369,14 +369,18 @@ impl Verifier {
         // `lookup_again` tries the output directory first.
         if let Some(od) = &p.output_directory {
             if !name.starts_with('/') {
-                let cand = format!("{od}/{name}");
-                let c = Path::new(&cand);
-                let base = fold(&c.file_name()?.to_string_lossy());
-                let parent = c.parent()?.to_string_lossy().into_owned();
-                let (_, listing) = self.dir(&parent);
-                let named = listing.is_none_or(|e| count(&e, &base) > 0);
-                if named && c.is_file() {
-                    return None;
+                // (and `name.tex` there, for TeX input in a host's own
+                // output directory)
+                let suffixed = (format == Format::Tex).then(|| format!("{od}/{name}.tex"));
+                for cand in suffixed.into_iter().chain([format!("{od}/{name}")]) {
+                    let c = Path::new(&cand);
+                    let base = fold(&c.file_name()?.to_string_lossy());
+                    let parent = c.parent()?.to_string_lossy().into_owned();
+                    let (_, listing) = self.dir(&parent);
+                    let named = listing.is_none_or(|e| count(&e, &base) > 0);
+                    if named && c.is_file() {
+                        return None;
+                    }
                 }
             }
         }
