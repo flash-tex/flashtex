@@ -1,20 +1,23 @@
 //! BOX-MEMO (docs/design/engine-v2/BOX-MEMO.md, lane P6-INFDESC-PAGE):
-//! guarded replay of macro calls that typeset only what they throw away.
+//! guarded replay of macro calls and of whole environments (*spans*, §19).
 //!
 //! framed.sty's `\fb@sizeofframe` measures a frame by drawing it (on
 //! *Infinite Descent*, a whole TikZ picture) around a rule in a box it then
-//! discards; it keeps two `\global` dimensions. It is 14-44 % of an edited
+//! discards; it keeps two `\global` dimensions. It was 14-44 % of an edited
 //! page's work there (docs/evidence/p6-infdesc-page-2026-10-06/). A call of
 //! a registered macro like it is *recorded* once: the normal expansion,
 //! observed through `changes/boxmemo.ch`'s hooks, which note what it reads
 //! and every assignment and group it makes, and abandon it at anything
 //! outside the model (BOX-MEMO.md §4.1). A later call whose **key** holds
 //! (§3: the macro and its arguments; every `eqtb` entry outside the control
-//! sequences and box registers; the meaning of every control sequence the
-//! recording looked at; e-TeX's sparse registers; the font and hyphenation
+//! sequences and the registers; the meaning of every control sequence and
+//! the value of every register the recording read; the font and hyphenation
 //! versions; the context) is *replayed*: the body is popped as `get_next`
-//! pops a used-up level, the recorded assignments and groups are made again
-//! through TeX's own `eq_define` & co., in order, and `last_badness` is set.
+//! pops a used-up level, what the recorded assignments and groups leave is
+//! made again through TeX's own `eq_define` & co., in order, the nodes the
+//! call appended to its list are rebuilt (`crate::boxfrag`), and
+//! `last_badness` is set. A span's key also holds the lines it read, and
+//! its replay moves the file past them.
 //!
 //! The recordings live here, outside the word space: an edit's restore
 //! rolls the word space back to before the edited window, and the keys are
@@ -22,14 +25,17 @@
 //! holds an address into `mem`; token lists, glue and shapes are kept by
 //! value.
 //!
-//! `FLASHTEX_BOXMEMO=on|verify|off` (default off while the design is under
-//! review); `FLASHTEX_BOXMEMO_NAMES=a,b` (default `fb@sizeofframe`);
+//! `FLASHTEX_BOXMEMO=on|verify|off` (unset: on in the engine host,
+//! [`set_default_on`], off on the command line);
+//! `FLASHTEX_BOXMEMO_NAMES=a,b` (unset: [`DEFAULT_NAMES`]);
+//! `FLASHTEX_BOXMEMO_SPANS=a,b` (unset: [`DEFAULT_SPANS`]);
 //! `FLASHTEX_BOXMEMO_STATS=FILE`; `FLASHTEX_BOXMEMO_DEBUG=1`;
-//! `FLASHTEX_BOXMEMO_DUMP=1` (each recording's replayed operations, on stderr).
+//! `FLASHTEX_BOXMEMO_DUMP=1` (each recording's compressed operations, on
+//! stderr).
 //! In `verify` a call the guard admits is expanded normally under a fresh
 //! recording, and its assignments, groups and `last_badness` are compared
 //! with the replay's (`verify_differences`); `FLASHTEX_BOXMEMO_VERIFY_FAIL=1`
-//! makes a difference fatal (exit status 3 at the end of the run).
+//! makes a difference fatal (exit status 3, at once).
 
 use crate::boxpool::{Pieces, Pool, Size};
 use crate::generated::consts as k;
@@ -92,8 +98,9 @@ const LARGE_CALL: usize = 20_000;
 /// entries it would keep without verification.
 const MAX_VERIFY_BYTES: usize = 512 << 20;
 /// The most a recording's log may hold while it is made: the room of its
-/// operations and the lists they made; past it the recording is given up
-/// (`Log`, §19.18). On the DSP lecture the largest log that compresses to
+/// operations and the lists they made. A log that reaches it is shortened
+/// (`Rec::shorten`, §31); one still over half of it then is given up
+/// (`Log`, §19.19). On the DSP lecture the largest log that compresses to
 /// an entry holds 40 MB (5·10^5 assignments, 2 MB once compressed); two
 /// pictures whose global box ends up refused (`GlobalBoxHole`) had grown
 /// to 0.8·10^6 and 1.8·10^6 operations, some 170 MB, before the refusal at
@@ -1001,7 +1008,7 @@ fn low_halves_eq(words: &[crate::generated::types::memory_word], want: &[i32]) -
     wt.iter().zip(vt).all(|(x, &y)| x.0 as u32 == y as u32)
 }
 
-/// [`Globals::bm_k2_hash`] of a K2 kept as values.
+/// A hash of K2, kept as values.
 fn k2_hash_of(k2: &[i32]) -> u64 {
     let mut h: u64 = 0x243f_6a88_85a3_08d3;
     for &x in k2 {
@@ -1082,7 +1089,7 @@ struct Entry {
     /// buffer, the pool or the string table (`crate::capacity`, #2308).
     cap: crate::capacity::Need,
     hash: u64,
-    /// `bm_k2_hash` of K2.
+    /// `k2_hash_of` K2.
     k2hash: u64,
     /// K1: the macro's body and its arguments.
     k1: Vec<i32>,
@@ -1137,7 +1144,7 @@ struct Entry {
     /// after it do not look at them (§29).
     stretched: Option<(i32, i32)>,
     /// Foreign box registers read for their dimensions or kind, and those
-    /// moved into the output (the holes, in order): by `box_key`.
+    /// moved into the output (the holes, in order): by `bm_box_key`.
     kb: Vec<(i32, Vec<i32>)>,
     /// Foreign box registers a span copied, by contents (§19.6).
     kc: Vec<(i32, BoxContents)>,
@@ -1379,7 +1386,7 @@ struct Graf {
 }
 
 /// The source positions of a span's output nodes (§19.4), in the order
-/// [`Globals::bm_node_walk`] visits them: the outer fragment's (or the draw
+/// [`Globals::bm_nodes`] visits them: the outer fragment's (or the draw
 /// fragment's), then the paragraph's list head and its fragment's.
 type Positions = Vec<crate::displaylist::SidePos>;
 
@@ -1710,9 +1717,9 @@ struct Rec {
     /// group's `unsave` puts back every register it saved, and with it
     /// whether the register is the call's (`flashtex_bm_unsave`).
     box_stack: Vec<HashSet<(i32, i32)>>,
-    /// Box registers assigned globally: each must be void when the call
-    /// ends, and the replay makes it so (`\global\setbox` to void, at the
-    /// end of the log).
+    /// Box registers assigned globally: the replay assigns each what it
+    /// holds when the call ends, at the end of the log: void, or a box a
+    /// span left there, by value (§19.18). Any other box is refused.
     gboxes: Vec<i32>,
     /// A foreign box register just fetched, waiting for what is done with
     /// it (`flashtex_bm_box_use`): (register, box).
@@ -2156,12 +2163,6 @@ pub fn mode() -> Mode {
     with_config(|c| c.mode)
 }
 
-/// BOX-MEMO is on on this thread, and an edit's window is open (or the run
-/// has no windows: the command line).
-pub(crate) fn may_replay() -> bool {
-    mode() != Mode::Off && WINDOW.with(|w| w.get()) != Some(false)
-}
-
 /// BOX-MEMO off on this thread from now on, whatever the environment says
 /// (`crate::incr`: a compile that read a destination's unset words after a
 /// replay is redone from scratch without it, and the session keeps it off,
@@ -2181,9 +2182,9 @@ pub fn disable() {
 /// cold pass's included, and its entries survive the restores that take
 /// the intrinsics' recordings away. And pgf's `\pgf@parsefunc` (§14): a
 /// shading declaration around it is refused (its `\pdfxform`), and a call
-/// is never offered inside another's recording, so in the window it was
-/// first recorded at the second key on a frame; recorded where the open's
-/// cold run first parses each function, it hits from the first.
+/// inside another's recording is never recorded itself, so in the window it
+/// was first recorded at the second key on a frame; recorded where the
+/// open's cold run first parses each function, it hits from the first.
 pub const RECORD_ANYWHERE: &[&str] = &["pdfstringdefPreHook", "pgf@parsefunc"];
 
 fn record_anywhere() -> &'static [Vec<u8>] {
@@ -2420,9 +2421,9 @@ thread_local! {
     /// (the command line) anywhere; in the host, only in an edit's window,
     /// from the engine's resumption to the edited page's shipout -- the
     /// calls the next keystroke runs again -- and for spans in the pages
-    /// after it (`TAIL`). A cold pass's calls never hit
-    /// (pgf's picture serial is in their key, BOX-MEMO.md §9), so
-    /// recording them would only cost.
+    /// after it (`TAIL`); [`RECORD_ANYWHERE`]'s macros always. A cold pass
+    /// records no others: few of its calls come again in it (BOX-MEMO.md
+    /// §10.2), and each recording costs more than its call.
     static WINDOW: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     /// The window was closed at the edited page of the run going on: the
     /// pages after it are typeset again until the run converges, and the
@@ -2479,8 +2480,6 @@ pub(crate) fn note_walk(restricted: bool) {
     });
 }
 
-/// The engine restored a checkpoint (`Globals::fill_scalars`): a recording
-/// in progress, in this timeline or in the one left, cannot continue.
 /// A full verification in progress (command line only, BOX-MEMO.md §7):
 /// the checkpoint taken where the call was admitted, and the warning index
 /// `macro_call` restores at its exit.
@@ -3320,8 +3319,8 @@ fn compress_call_level(ops: Vec<Op>) -> Vec<Op> {
                 end_runs(&mut open, *p);
                 globals.remove(p);
             }
-            // (a span's: no `eqtb` location; `compress_call_level` runs on
-            // macro calls only)
+            // (no `eqtb` location; the last two are a span's, and
+            // `compress_call_level` runs on macro calls only)
             Op::AfterGroup(_) | Op::BoxDim { .. } | Op::OpenIn { .. } => {}
         }
         out.push(Some(o));
@@ -3386,6 +3385,8 @@ pub enum Now {
     Other,
 }
 
+/// The engine restored a checkpoint (`Globals::fill_scalars`): a recording
+/// in progress, in this timeline or in the one left, cannot continue.
 pub fn after_restore(g: &mut Globals, now: Now) {
     // (the word space is another state: §12.4's entries say nothing of it
     // but what a checkpoint restored again keeps)
@@ -3411,16 +3412,7 @@ type IntHash = std::hash::BuildHasherDefault<crate::iso::FastHasher>;
 type IntSet = HashSet<i32, IntHash>;
 type IntMap<V> = HashMap<i32, V, IntHash>;
 
-/// The macro bodies K3 found equal since the last restore (BOX-MEMO.md
-/// §12.4): location `p` held type `t` and the list at reference count `e`,
-/// whose tokens were the kept body. A macro's list does not change while it
-/// is referenced (TeX makes a new one for every definition), and a list
-/// freed (`delete_token_ref` reaching zero, `flashtex_bm_freed`) takes the
-/// entries naming it with it, so while `eqtb[p]` still holds `t` and `e` its
-/// tokens are still that body and the walk is not made again. Emptied at
-/// every restore of the word space (`after_restore`), at a format load, and
-/// when another engine on this thread notes one (`owner`).
-/// One location's entry: its type, its list, the kept body.
+/// One location's entry in [`Seen`]: its type, its list, the kept body.
 #[derive(Default, Clone)]
 struct Slot {
     t: i32,
@@ -3464,6 +3456,17 @@ impl Absent {
     }
 }
 
+/// The macro bodies K3 found equal (BOX-MEMO.md §12.4): location `p` held
+/// type `t` and the list at reference count `e`, whose tokens were the kept
+/// body. A macro's list does not change while it is referenced (TeX makes a
+/// new one for every definition), and a list freed (`delete_token_ref`
+/// reaching zero, `flashtex_bm_freed`) takes the entries naming it with it,
+/// so while `eqtb[p]` still holds `t` and `e` its tokens are still that body
+/// and the walk is not made again. A restore to the checkpoint the entries
+/// were made from keeps those that hold there (`keep_for_base`); after any
+/// other they wait, unused, for the next restore to it. An image read in, a
+/// format load, another engine on this thread (`owner`) and [`WAIT_MAX`]
+/// comparisons made meanwhile empty them.
 #[derive(Default)]
 struct Seen {
     owner: usize,
@@ -3856,8 +3859,9 @@ impl Globals {
             })
     }
 
-    /// K2: every `eqtb` entry from `glue_base` to `eqtb_size` but the box
-    /// registers, pointers by what they point to.
+    /// K2: every `eqtb` entry from `glue_base` to `eqtb_size` but the
+    /// registers (boxes: §3; the others are KR), pointers by what they
+    /// point to.
     fn bm_k2(&self) -> Vec<i32> {
         let mut v = Vec::with_capacity(8192);
         self.bm_k2_each(|x| {
@@ -4033,9 +4037,9 @@ impl Globals {
         }
     }
 
-    /// Debugging misses: K2 and K4 by location (`eqtb` location, or
-    /// `-(type*65536+number)` for a sparse register), each value as K2/K4
-    /// keep it.
+    /// Debugging misses: K2 and the registers by location (`eqtb` location,
+    /// or `-(type*65536+number)` for a sparse register), each value as the
+    /// key keeps it.
     fn bm_key_by_loc(&self) -> Vec<(i32, Vec<i32>)> {
         let mut out = vec![];
         for p in GLUE_BASE..=EQTB_SIZE {
@@ -4421,7 +4425,7 @@ impl Globals {
     }
 
     /// K3: the meaning of control sequence `p`, or `None` if it cannot be
-    /// kept by value (a sparse register's `\countdef`).
+    /// kept by value (a macro longer than `MAX_LIST`).
     fn bm_meaning(&self, p: i32) -> Option<Meaning> {
         let w = self.bm_eq(p).hh();
         let (t, e) = (w.b0(), w.rh());
@@ -5535,7 +5539,7 @@ impl Globals {
         // the state: an offer that hits builds no key.
         let hash = key_hash(&k1, &ctx, &[], &[]);
         let k4_now = self.bm_k4();
-        // contributions wait in the main vertical list (`Entry::built_page`)
+        // contributions wait in the main vertical list (`Entry::contrib`)
         let contrib_waits = self.bm_contrib_waits();
         let own_tag = self.bm_level_tag((self.input_ptr - 1).max(0));
         let here = if span_key.is_some() {
@@ -6340,8 +6344,8 @@ impl Globals {
         ST.with(|s| s.borrow_mut().rec.as_mut().map(f))
     }
 
-    /// Log `o` in the recording, or give the recording up where its log
-    /// would grow past [`MAX_LOG_BYTES`].
+    /// Log `o` in the recording, or give the recording up where its log,
+    /// even shortened, would grow past [`MAX_LOG_BYTES`].
     fn bm_log(&mut self, o: Op) {
         if self.bm_with_rec(|r| r.log(o)) == Some(false) {
             self.bm_abort("Log");
@@ -7113,8 +7117,9 @@ impl Globals {
         }
         if (BOX_BASE..BOX_BASE + 256).contains(&p) {
             // A box made inside the call stays inside it (its local
-            // assignments are undone by its groups); a global one may only
-            // make the register void (TikZ's `\tikz@figbox`), replayed.
+            // assignments are undone by its groups). What a global one
+            // leaves is seen at the end (`Rec::gboxes`): void (TikZ's
+            // `\tikz@figbox`), or a span's box, kept by value.
             if global {
                 // (a copy made before it is made again from the box after
                 // the void: refused, as a BoxDim after a copy is)
@@ -7237,8 +7242,9 @@ impl Globals {
     }
 
     /// `fetch_box`: box register `n` is read. One the call wrote is its
-    /// own; one it did not is part of the key while it is void (LaTeX's
-    /// `\voidb@x`), else the recording is abandoned.
+    /// own; one it did not is part of the key: that it is void (LaTeX's
+    /// `\voidb@x`), else what its use reads (`flashtex_bm_box_use`, which
+    /// abandons the recording where the key cannot hold that).
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_box(&mut self, n: i32) {
@@ -7948,8 +7954,7 @@ impl Globals {
             // frees its head, which the next paragraph's `push_nest` takes
             // back from `get_avail`, so the end check would find the same
             // list where its lines and `\\parskip` went to the enclosing
-            // one (#2268). (In a paragraph the call may append nothing, so
-            // this costs no replay.)
+            // one (#2268)
             false
         } else if c == k::leader_ship {
             chr != k::a_leaders - 1
@@ -8823,7 +8828,6 @@ impl Globals {
             && self.nest_ptr + r.nest < k::nest_size
     }
 
-    /// Abandon a recording already taken out of the state (its end check).
     /// What a recording used of the buffer, the pool and the string table
     /// (`crate::capacity`), a span's buffer measured by its high mark
     /// instead (`Globals::cap_need_span`).
@@ -8836,6 +8840,7 @@ impl Globals {
         n.map(|n| n.max(&rec.nest_cap))
     }
 
+    /// Abandon a recording already taken out of the state (its end check).
     fn bm_abort_taken(&mut self, rec: Rec, why: &'static str) {
         ST.with(|s| s.borrow_mut().rec = Some(rec));
         self.bm_rec_on = true;
@@ -10726,7 +10731,7 @@ impl Globals {
         }
         self.read_file[0] = f;
         if self.bm_rec_on {
-            // (every stream is closed: `bm_files_hold`, or this recording's
+            // (every stream is closed: `bm_files_now`, or this recording's
             // own replays inside it)
             if self.bm_streams() {
                 self.flashtex_bm_open_in(0);
@@ -11377,7 +11382,7 @@ impl Globals {
         let nesting = self.host.bm.nesting;
         let cur_cs = self.cur_cs;
         // Take the entry's operations (an entry is never replayed inside
-        // itself: a replay runs no recorded hook).
+        // itself: a replay reads no token, so it offers no call).
         let marked_same = ST.with(|s| {
             let s = s.borrow();
             let e = s.store.get(&cs).and_then(|v| v.get(i));
@@ -11804,7 +11809,7 @@ mod tests {
         }
     }
 
-    /// Random logs of nested groups, for [`compress_groups_old`].
+    /// Random logs of nested groups.
     fn random_log(seed: u64) -> Vec<Op> {
         let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
         let mut next = move |m: u64| {

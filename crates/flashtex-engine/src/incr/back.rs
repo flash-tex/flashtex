@@ -85,7 +85,10 @@ impl Session {
             && obs.dead_verify.is_none()
             && obs.test_only.is_none();
         let other = self.held_back
-            || self.s1_open.is_some()
+            // (skipped fills leave `s1_open` set for the whole session: settled
+            // for that, a key's stopped run took every stored page after it
+            // along, and no run could end before the document did)
+            || self.s1_fills_pending()
             || self.s1_filling
             || self.s1_fill_seg.is_some()
             || self.owed.is_some()
