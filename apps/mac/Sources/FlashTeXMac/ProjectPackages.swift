@@ -480,9 +480,13 @@ final class ProjectPackagesState {
         }
     }
 
+    /// The manifest's `fetch`. Its `always` stands for the user's answer, so
+    /// one that came with a project they do not trust yet (one compiled
+    /// confined, `EngineV3Session.confineRoots(for:)`) still asks.
     private var manifestFetch: String {
         guard let s = model.manifest.snapshot, model.manifest.snapshotRoot == model.project.projectRoot else { return "ask" }
-        return s.manifest.packages.fetch
+        let fetch = s.manifest.packages.fetch
+        return fetch == "always" && model.engineV3.confineRoots(for: model) != nil ? "ask" : fetch
     }
 
     private var manifestSource: String {
