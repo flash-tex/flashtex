@@ -1247,7 +1247,10 @@ final class ProjectDocuments {
         if isDirty(path) {
             detachedBuffers[path] = doc.text
             // Session memory plus a durable snapshot.
-            if let root = projectRoot { model.preserveDirtyText(doc.text, at: root.appendingPathComponent(path), reason: "detached from the project with unsaved edits") }
+            if let url = projectRoot?.appendingPathComponent(path),
+               model.preserveDirtyText(doc.text, at: url, reason: "detached from the project with unsaved edits") != nil {
+                model.dirtySnapshots.removeRunning(for: url) // an older state of the same text
+            }
         }
         model.windows?.places?.noteClosing(path, text: doc.text, in: model)
         model.documents.removeAll { $0.path == path }
@@ -1399,7 +1402,7 @@ final class ProjectDocuments {
             saveConflicts[path] = c
             // The buffer now (a background save's `text` may be older: typed on while it was out).
             let current = model.documents.first(where: { $0.path == path })?.text ?? text
-            model.preserveDirtyText(current, at: url, reason: "save refused: file changed on disk")
+            model.preserveDirtyText(current, at: url, reason: "save refused: file changed on disk", stillOpen: true)
             return noteSave(.conflict(c))
         case .failed(let why):
             model.keepUnsavedText(model.documents.first(where: { $0.path == path })?.text ?? text, at: url)
@@ -1461,6 +1464,7 @@ final class ProjectDocuments {
         if wasDirty, case .failed(let why) = model.preserveDiscardedText(doc.text, at: url, reason: "discarded by a reload of \(path) from disk") {
             return "not reloaded: the unsaved edits to \(path) could not be kept (\(why))"
         }
+        if wasDirty { model.dirtySnapshots.removeRunning(for: url) } // an older state of the text just kept
         if model.activePath != path, case .refused(let why) = switchDocument(to: path, passive: true) { return "cannot reload \(path): \(why)" }
         // The baseline first: the buffer that arrives is then clean.
         baselines[path] = disk
