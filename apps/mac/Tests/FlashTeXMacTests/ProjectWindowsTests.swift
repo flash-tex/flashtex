@@ -1,4 +1,5 @@
 import AppKit
+import HostedWindows
 import XCTest
 @testable import FlashTeXMac
 
@@ -104,7 +105,7 @@ final class ProjectWindowsTests: XCTestCase {
         defer { prefs.autosave = autosave }
         let model = ShellModel(startup: .untitledDocument, launchHooks: false)
         XCTAssertEqual(model.openTex(at: file), .opened)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.titled, .closable], backing: .buffered, defer: true)
+        let window = HostedWindowSupport.window(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.titled, .closable], defer: true)
         window.isReleasedWhenClosed = false
         prefs.autosave = false
         model.describe(window)

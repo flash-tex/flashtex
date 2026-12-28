@@ -394,7 +394,7 @@ fn asleep_s() -> i64 {
             };
             // SAFETY: a local struct.
             unsafe { libc::clock_gettime(c, &mut t) };
-            t.tv_sec as i64 * 1_000_000_000 + t.tv_nsec as i64
+            t.tv_sec * 1_000_000_000 + t.tv_nsec
         };
         (ns(CLOCKS.0) - ns(CLOCKS.1) + 500_000_000) / 1_000_000_000
     }

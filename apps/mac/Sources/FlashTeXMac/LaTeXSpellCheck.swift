@@ -565,7 +565,8 @@ extension SourceEditorView.Coordinator {
         let text = view.string as NSString
         var items: [NSMenuItem] = []
         if charIndex >= 0, charIndex <= text.length {
-            if EditorIntelligence.definitionTarget(in: text, at: charIndex) != nil {
+            let lexed = syntax.inSync(with: text) ? syntax.highlighter : nil
+            if EditorIntelligence.definitionTarget(in: text, at: charIndex, highlighter: lexed) != nil {
                 items.append(NSMenuItem(title: "Go to Definition", action: #selector(goToDefinitionFromMenu(_:)), keyEquivalent: ""))
             }
             if parent.showInPreview != nil {
