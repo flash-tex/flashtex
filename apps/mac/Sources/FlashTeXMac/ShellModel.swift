@@ -996,7 +996,9 @@ final class ShellModel {
         // has them: a mechanical fix applies only then (`fixCompiledRevision`).
         let current = documents.allSatisfy { doc in docs[doc.path].map { $0.sameBytes(as: doc.text) } ?? true }
         engineV3CompiledEditorRevision = current ? editorRevision : nil
-        guard compiledDocuments != docs || problemsHeld != keepingProblems else { return }
+        // By bytes: a letter composed differently has other columns after it.
+        let same = compiledDocuments.count == docs.count && docs.allSatisfy { compiledDocuments[$0.key]?.sameBytes(as: $0.value) == true }
+        guard !same || problemsHeld != keepingProblems else { return }
         problemsHeld = keepingProblems
         compiledDocuments = docs
         engineV3MarksRevision &+= 1
