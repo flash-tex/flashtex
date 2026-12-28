@@ -2005,6 +2005,13 @@ impl Globals {
             unbalance = 1i32;
             while true {
                 {
+                    if (self.cur_input.state_field == token_list) {
+                        {
+                            c = self.align_state;
+                            p = self.flashtex_text_run(p, unbalance, xpand);
+                            unbalance = ((unbalance).wrapping_add(self.align_state)).wrapping_sub(c);
+                        }
+                    }
                     if xpand {
                         // §505
                         {
@@ -2531,14 +2538,9 @@ impl Globals {
     pub fn pass_text(&mut self) {
         let mut l: i32 = 0; // §521
         let mut save_scanner_status: small_number = 0; // §521
-        let mut t: halfword = 0; // §521
-        let mut q: halfword = 0; // §521
-        let mut c: i32 = 0; // §521
         let mut wn: bool = false; // §521
         #[allow(unused_mut)]
         let mut __av_eqtb = self.eqtb.view::<630192>();
-        #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view::<5000000>();
         'l_done_f: {
             save_scanner_status = self.scanner_status;
             self.scanner_status = skipping;
@@ -2547,72 +2549,25 @@ impl Globals {
             wn = self.write_noexpanding;
             while true {
                 {
-                    'l_continue_b: loop {
-                        if (self.cur_input.state_field == token_list) {
-                            if (self.cur_input.loc_field != null) {
-                                if (!(self.intr_rec_on || self.bm_rec_on)) {
-                                    if (!wn) {
-                                        {
-                                            t = __av_mem[crate::ix::U((self.cur_input.loc_field) as usize)].hh_lh();
-                                            if (t >= cs_token_flag) {
-                                                {
-                                                    q = (t).wrapping_sub(4095i32);
-                                                    c = __av_eqtb[crate::ix::U(((q) - 1) as usize)].hh_b0();
-                                                    if ((c < outer_call) && (((c > car_ret) || (c < tab_mark)) || (self.align_state != 0i32))) {
-                                                        {
-                                                            if ((c != fi_or_else) && (c != if_test)) {
-                                                                {
-                                                                    self.cur_input.loc_field = __av_mem[crate::ix::U((self.cur_input.loc_field) as usize)].hh_rh();
-                                                                    if self.rs_on {
-                                                                        if (!(*self.rs_seen.at::<630193>(crate::ix::U((q) as usize)))) {
-                                                                            self.flashtex_cs_read(q);
-                                                                        }
-                                                                    }
-                                                                    continue 'l_continue_b;
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            } else {
-                                                {
-                                                    c = (t / 256i32);
-                                                    if ((c != out_param) && ((c != tab_mark) || (self.align_state != 0i32))) {
-                                                        {
-                                                            self.cur_input.loc_field = __av_mem[crate::ix::U((self.cur_input.loc_field) as usize)].hh_rh();
-                                                            if (c == left_brace) {
-                                                                self.align_state = (self.align_state).wrapping_add(1i32);
-                                                            } else {
-                                                                if (c == right_brace) {
-                                                                    self.align_state = (self.align_state).wrapping_sub(1i32);
-                                                                }
-                                                            }
-                                                            continue 'l_continue_b;
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                    if (self.cur_input.state_field == token_list) {
+                        if (!wn) {
+                            l = self.flashtex_skip_run(l);
+                        }
+                    }
+                    self.get_next();
+                    if (self.cur_cmd == fi_or_else) {
+                        {
+                            if (l == 0i32) {
+                                break 'l_done_f;
+                            }
+                            if (self.cur_chr == fi_code) {
+                                l = (l).wrapping_sub(1i32);
                             }
                         }
-                        self.get_next();
-                        if (self.cur_cmd == fi_or_else) {
-                            {
-                                if (l == 0i32) {
-                                    break 'l_done_f;
-                                }
-                                if (self.cur_chr == fi_code) {
-                                    l = (l).wrapping_sub(1i32);
-                                }
-                            }
-                        } else {
-                            if (self.cur_cmd == if_test) {
-                                l = (l).wrapping_add(1i32);
-                            }
+                    } else {
+                        if (self.cur_cmd == if_test) {
+                            l = (l).wrapping_add(1i32);
                         }
-                        break 'l_continue_b;
                     }
                 }
             }
@@ -2974,6 +2929,9 @@ impl Globals {
                             e = self.is_in_csname;
                             self.is_in_csname = true;
                             loop {
+                                if (self.cur_input.state_field == token_list) {
+                                    p = self.flashtex_name_run(p);
+                                }
                                 self.get_x_token();
                                 if (self.cur_cs == 0i32) {
                                     {
@@ -3012,8 +2970,15 @@ impl Globals {
                                 }
                             }
                             // §1769
-                            m = self.first;
-                            p = __av_mem[crate::ix::U((n) as usize)].hh_rh();
+                            m = self.flashtex_name_chars(n);
+                            if (m >= 0i32) {
+                                p = null;
+                            } else {
+                                {
+                                    m = self.first;
+                                    p = __av_mem[crate::ix::U((n) as usize)].hh_rh();
+                                }
+                            }
                             while (p != null) {
                                 {
                                     if (m >= self.pk_buf_stack) {
