@@ -513,6 +513,7 @@ extension ShellModel {
         switch EditorNavigation.resolveLineTarget(activeText, input: typed, caret: caretUTF16) {
         case .failure(let h):
             editorNavigation.goToLineHint = h.message
+            VoiceOver.say(h.message, .high)
             return false
         case .success(let target):
             editorNavigation.goToLineRestore = nil
@@ -611,14 +612,14 @@ struct RenameSymbolSheet: View {
                         HStack {
                             Text(doc.path).font(.body.monospaced())
                             Spacer()
-                            Text("\(doc.ranges.count) occurrence\(doc.ranges.count == 1 ? "" : "s")").foregroundStyle(.secondary)
+                            Text("\(doc.ranges.count) occurrence\(doc.ranges.count == 1 ? "" : "s")").foregroundStyle(DS.Colors.textSecondary)
                         }
                     }
                 }
                 .frame(minHeight: DS.Layout.diagnosticsListMinHeight, maxHeight: DS.Layout.sheetListMaxHeight)
                 .accessibilityLabel("Rename plan: \(plan.summary)")
             }
-            Text(state.renameStatus).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(state.renameStatus).font(.caption).foregroundStyle(DS.Colors.textSecondary).fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier(Self.identifier + ".status")
             HStack {
                 Spacer()
@@ -751,7 +752,7 @@ struct SymbolPickerSheet: View {
         let rows = entries
         VStack(spacing: 0) {
             HStack(spacing: DS.Space.m) {
-                Image(systemName: "number").foregroundStyle(.secondary)
+                Image(systemName: "number").foregroundStyle(DS.Colors.textSecondary)
                 TextField("Go to heading, environment or label…", text: $query)
                     .textFieldStyle(.plain).font(.title3)
                     .focused($focused)
@@ -760,7 +761,7 @@ struct SymbolPickerSheet: View {
                     .onKeyPress(.upArrow) { move(-1, in: rows); return .handled }
                     .onKeyPress(.return) { if let e = rows.first(where: { $0.id == selected }) ?? rows.first { model.goToSymbol(e) }; return .handled }
                     .onKeyPress(.escape) { model.editorNavigation.symbolPickerShown = false; return .handled }
-                Text("\(rows.count)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                Text("\(rows.count)").font(.caption).foregroundStyle(DS.Colors.textSecondary).monospacedDigit()
             }
             .padding(.horizontal, DS.Space.l).padding(.vertical, DS.Space.m)
             Divider()

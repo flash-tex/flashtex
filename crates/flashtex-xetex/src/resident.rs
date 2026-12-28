@@ -1573,12 +1573,11 @@ impl Engine {
     /// (`flashtex_engine::system::serve_texts`): not those a run wrote.
     fn served(&self, now: Option<&HashMap<String, Arc<Vec<u8>>>>) -> HashMap<String, Arc<Vec<u8>>> {
         let norm = |p: &str| p.strip_prefix("./").unwrap_or(p).to_string();
-        let written: HashSet<String> = self
-            .journal
-            .iter()
-            .flat_map(|j| j.outputs.iter())
-            .map(|p| norm(p))
-            .collect();
+        // (the journal of a document opened from its persisted S₀ lacks those
+        // opened before it, the `.aux`: taken for the file typed in, it kept
+        // the run from being stopped)
+        let logged = self.journal.iter().flat_map(|j| j.outputs.iter());
+        let written: HashSet<String> = logged.chain(&self.opens).map(|p| norm(p)).collect();
         now.into_iter()
             .flatten()
             .filter(|(p, _)| !written.contains(&norm(p)))
@@ -3125,5 +3124,25 @@ impl Engine {
             }
         }
         rep
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The files opened before a persisted S₀ are in no journal: the `.aux` a
+    /// run rewrote was taken for the file typed in.
+    #[test]
+    fn the_runs_own_files_are_not_the_users() {
+        let mut e = Engine::new(None, None);
+        e.opens = vec!["out/main.aux".into()];
+        let text = |t: &str| Arc::new(t.as_bytes().to_vec());
+        let now = HashMap::from([
+            ("main.tex".to_string(), text("a")),
+            ("out/main.aux".to_string(), text("b")),
+        ]);
+        let served = e.served(Some(&now));
+        assert_eq!(served.keys().collect::<Vec<_>>(), ["main.tex"]);
     }
 }

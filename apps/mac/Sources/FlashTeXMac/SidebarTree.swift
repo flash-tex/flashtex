@@ -58,6 +58,8 @@ struct SidebarTree: NSViewRepresentable {
     /// The selection moved onto a row (arrows, type-select, VoiceOver): shows
     /// it, and the keyboard stays in the tree. nil: as `onSelect`.
     var onBrowse: ((String) -> Void)? = nil
+    /// Escape in the tree.
+    var onEscape: (() -> Void)? = nil
     /// Context menu items for a row id; empty = no menu.
     var menuItems: (String) -> [MenuItem] = { _ in [] }
     /// Context menu for a right-click on the tree's empty space (no row under
@@ -720,6 +722,7 @@ final class TreeOutlineView: NSOutlineView {
         let isReturn = event.keyCode == 36 || event.keyCode == 76 // Return, keypad Enter
         if isReturn, !event.isARepeat, event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]),
            coordinator?.activateSelection() == true { HeldKey.ignoreRepeats(of: event); return }
+        if event.keyCode == 53, let onEscape = coordinator?.parent.onEscape { onEscape(); return }
         super.keyDown(with: event)
     }
 

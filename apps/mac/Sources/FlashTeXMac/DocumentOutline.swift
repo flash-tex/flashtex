@@ -355,5 +355,6 @@ extension ShellModel {
         caretLengthUTF16 = 0
         selection = .init(path: activePath, nsRange: item.utf16, token: (selection?.token ?? 0) + 1, keepsKeyboard: keepsKeyboard)
         navigationNote = "\(item.kind == .section ? "\\\(item.command)" : item.kind == .environment ? "\\begin{\(item.title)}" : "\\label{\(item.title)}") at line \(item.line)."
+        if keepsKeyboard { statusSpeech.skip(note: navigationNote) } // VoiceOver reads the row the arrows are on
     }
 }

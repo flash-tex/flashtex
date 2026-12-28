@@ -100,6 +100,7 @@ final class ErrorLensPainter {
         let new = caretFix.map { "⇥ " + $0.replacement }
         guard new != caretFixText else { return }
         caretFixText = new
+        if let caretFix { VoiceOver.say("Tab changes this to \(caretFix.replacement)", .low) }
         textView?.needsDisplay = true
     }
 

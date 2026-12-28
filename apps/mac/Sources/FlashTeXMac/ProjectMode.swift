@@ -113,6 +113,7 @@ extension ShellModel {
             ? "Unicode mode: this project is typeset like XeLaTeX (flashtex.toml)."
             : "Classic mode: this project is typeset like pdfLaTeX (flashtex.toml)."
         navigationNote = message
+        statusSpeech.skip(note: message)
         FlashTeXLog.write("mode: \(mode.rawValue), written to \(reply.path)")
         NSAccessibility.post(element: NSApplication.shared, notification: .announcementRequested,
                              userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
@@ -171,7 +172,7 @@ struct ModeStatusItem: View {
             } label: {
                 Label(mode.mode.title, systemImage: suggestion == nil ? mode.mode.symbol : "exclamationmark.triangle.fill")
                     .font(DS.Fonts.secondary)
-                    .foregroundStyle(suggestion == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(DS.Colors.severityWarning))
+                    .foregroundStyle(suggestion == nil ? AnyShapeStyle(DS.Colors.textSecondary) : AnyShapeStyle(DS.Colors.severityWarning))
             }
             .font(DS.Fonts.secondary)
             .controlSize(.small)

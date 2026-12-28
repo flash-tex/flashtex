@@ -373,7 +373,7 @@ final class TeXpandEditor {
             var rect = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
             rect.origin.x += textView.textContainerOrigin.x
             rect.origin.y += textView.textContainerOrigin.y
-            drawBox(lines: [notice], color: .secondaryLabelColor, below: NSRect(x: rect.minX, y: rect.minY, width: 1, height: rect.height))
+            drawBox(lines: [notice], color: DS.NSColors.textSecondary, below: NSRect(x: rect.minX, y: rect.minY, width: 1, height: rect.height))
             _ = tc
         }
         guard let region, let lm = textView.layoutManager, let tc = textView.textContainer,
@@ -392,7 +392,7 @@ final class TeXpandEditor {
         guard let body = diagnostic ?? preview, !body.isEmpty else { return }
         var lines = body.components(separatedBy: "\n")
         if lines.count > Self.previewLines { lines = Array(lines.prefix(Self.previewLines - 1)) + ["…"] }
-        drawBox(lines: lines, color: diagnostic != nil ? .systemRed : .secondaryLabelColor, below: rect)
+        drawBox(lines: lines, color: diagnostic != nil ? DS.Palette.severityError : DS.NSColors.textSecondary, below: rect)
     }
 
     /// A box of monospaced lines under `rect` (the region, or the caret line).
