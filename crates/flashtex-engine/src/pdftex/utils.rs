@@ -496,6 +496,7 @@ impl Globals {
             return;
         };
         crate::system::recorder_record_input(&path);
+        crate::system::cut_read_back(&path);
         let Ok(meta) = std::fs::metadata(crate::os::name_path(&path)) else {
             return;
         };
@@ -536,6 +537,7 @@ impl Globals {
         let Some(path) = self.find_input_file(s) else {
             return;
         };
+        crate::system::cut_read_back(&path);
         let Ok(data) = std::fs::read(crate::os::name_path(&path)) else {
             return;
         };
@@ -560,6 +562,7 @@ impl Globals {
             let Some(path) = self.find_input_file(s) else {
                 return;
             };
+            crate::system::cut_read_back(&path);
             let Ok(data) = std::fs::read(crate::os::name_path(&path)) else {
                 return;
             };

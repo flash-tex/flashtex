@@ -1023,8 +1023,10 @@ Rules:
   - *Status 2026-11-01 (lane MULTI-WINDOW; #1926, #1928 and this PR):* every window is one
     project with its own model, engine session and `flashtex-host` (one host per project).
     A document already open comes forward instead of opening twice. The app reopens its
-    windows at launch. While the front window compiles, the hosts behind it run at Darwin
-    background priority. A restore starts the front window's host first and the others
+    windows at launch. While the front window compiles, the hosts behind it do idle work
+    (saves, preparation) at Darwin background priority; an opening or an edit's compile
+    behind it keeps normal priority (since 2026-12-28: in the background state, at a load
+    average of 45, a 41-page deck opened in 36 to 50 s instead of 3). A restore starts the front window's host first and the others
     after its first DONE. Measured on an M5 Pro: about 0.6 GB per host and 0.23 GB of app
     per 1,000-page project; no main-thread turn over 16 ms while typing with three windows open.
     Restoring 4 × 1,000-page projects at a load average of about 130, the front window's
@@ -1086,6 +1088,7 @@ history and in [`reviews/`](reviews/).
 | P4 | **Not met.** The last reference run is 2026-10-21 (#1876, 120 of 120 rows), before most of today's incremental code. `t7-reference.yml` ends green every night and measures nothing: no reference Mac is registered. In the real app, typing after a first open is at or near the target and typing after a reopen is not (figures below) | t7-reference 52100308887; the app runs below | The reopen fixed and measured again, then one `scripts/t7-reference.sh` run |
 | P5 board | **All green** on `91537dfe8e` (12-26, before the merges of 12-27). P-T1 and P-T2: fixtures 91 of 91, arXiv 127 of 127, templates 17 of 17, packages 89 of 89. The 5,000-paper corpus: P-T2 3,821 of 3,821, P-T1 195 of 195, 0 crashes. LaTeX's own tests 1,732 of 1,732, package smoke 928 of 928, fonts 447 of 447 | p5-scoreboard 51923914384 | A board on today's main |
 | Wider arXiv sample (not a §12 gate) | 556 of 556 papers equal pdflatex's in P-T1 and P-T2, on `bdd06b085f` (12-26). 575 were started; pdflatex itself fails on the other 19 | Lane `arxiv-wide-2`, one Mac, TeX Live 2026; its list of papers is not in the repository | Committing the list, so that others can repeat it |
+| Incremental equals from scratch (§5, §8) | **Not met.** With font expansion on, a line that misses its width by next to nothing can keep the wrong word spacing, in the engine's PDF too. #3449 removed one trigger. Two generated documents made of such lines still settle with a wrong page | #3449; lanes `wrong-pages` and `inf-page`, one Mac; [KEYSTROKE.md](KEYSTROKE.md) | The fix, and a test that fails without it |
 | P5 main green | **Not met.** `main-red` #3020 is open since 12-25. On `2b4b76ce02` these fail: `attending_a_place_prepares_its_first_key_and_changes_nothing` (fixed since, #3390), `a_jump_in_a_file_whose_size_was_read_starts_beside_the_letter_typed`, `a_pdf_write_failure_leaves_the_host_serving`, `remembered_maths_fonts_are_the_ones_in_force`, and clippy on both engines. The job "gate checks and engine T0 (ubuntu)" fails too. The Mac jobs were cancelled by newer merges | ci 52167644024 | The three other tests, clippy and the gate-checks job, then one complete run |
 | P5 no-TeX-Live | **Not met since 2026-12-14.** The lock names `texbundle-tl2026-6`, which was never published, so an app built from main cannot download its TeX files on a Mac without TeX Live. The bundle passed the gate on 12-14; its publish job ended without publishing on 12-25. v0.2.0 is not affected: it uses `-5`, which is published | notex-gate 50806821980; bundle-publish 49198573678 | A new publish run with its approval, then a green notex-gate |
 | P5 rest | App checklist and retirement S0 to S8: met in the review of 2026-11-08, not checked again | reviews/2026-11-08.md | Nothing |

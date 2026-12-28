@@ -14741,6 +14741,54 @@ fn a_document_that_reads_a_file_it_writes_shows_every_page() {
     }
 }
 
+/// The size, the MD5 sum and the bytes of a file the run is writing, after a
+/// restart below its opening: of what this run has written so far, as for
+/// an `\input` of it, not of what the last run had left in it.
+#[test]
+fn the_size_and_sum_of_a_file_being_written_are_this_runs() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-sizeopen");
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let main = "main.tex";
+    let mut text = String::from(
+        "\\documentclass{article}\n\\newwrite\\nw\n\\begin{document}\n\\immediate\\openout\\nw=notes.txt\nStart.\n\\newpage\n",
+    );
+    for i in 1..=8 {
+        text.push_str(&format!(
+            "Page {i}. [\\pdffilesize{{notes.txt}}] [\\pdfmdfivesum file{{notes.txt}}] \
+             [\\pdffiledump length 30{{notes.txt}}]\n\\immediate\\write\\nw{{line {i}}}\\newpage\n"
+        ));
+    }
+    text.push_str("\\end{document}\n");
+    std::fs::write(proj.join(main), &text).unwrap();
+    let host = start_host("sizeopen");
+    let scratch = start_host("sizeopens");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    compile(&mut c, &mut view, &req(1, &proj, &out, main));
+    for (key, at) in ["Page 5", "Page 7", "Start"].into_iter().enumerate() {
+        let mut r = req(key as i64 + 2, &proj, &out, main);
+        r.edits = vec![Edit {
+            path: main.into(),
+            offset: text.find(at).unwrap() as u64,
+            delete: 0,
+            insert: "q".into(),
+        }];
+        text.insert(text.find(at).unwrap(), 'q');
+        compile(&mut c, &mut view, &r);
+        let what = format!("key {key}");
+        let (p2, o2) = snapshot(&base, &proj, &out, &what);
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, main, &what);
+    }
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// How many calls BOX-MEMO has replayed (`DONE.stages.boxmemo`).
 fn boxmemo_hits(done: &Json) -> i64 {
     done.get("stages")
