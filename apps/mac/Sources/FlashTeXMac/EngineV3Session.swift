@@ -415,6 +415,10 @@ final class EngineV3Session {
     /// what it inserted.
     @ObservationIgnored private var fastAnchors: [String: EngineV3Edits.Anchors] = [:]
     @ObservationIgnored private var fastCheck: [String: (offset: Int, bytes: [UInt8])] = [:]
+    /// Whether the host has every change of the shown document but the one at hand.
+    @ObservationIgnored private var hostStep = EngineV3HostStep()
+    /// The compile that last sent every document whole after a refusal (`resendRefused`).
+    @ObservationIgnored private var resentID = 0
     @ObservationIgnored private var project: EngineV3Mirror?
     /// The project copy the host compiles in (tests).
     var projectCopyRoot: URL? { project?.root }
@@ -1214,8 +1218,15 @@ final class EngineV3Session {
         problemHold.lastEditNs = MonotonicClock.nowNs()
         // A change of this editor's text the fast path does not send leaves
         // its anchors stale.
+        let r = storage.editedRange, delta = storage.changeInLength
         var sent = false
-        defer { if !sent { fastAnchors = [:] } }
+        defer {
+            if !sent {
+                fastAnchors = [:]
+                hostStep.missed(r, delta: delta, marked: tv.hasMarkedText(), whole: r.location == 0 && r.length == storage.length)
+            }
+        }
+        guard hostStep.allows(r, delta: delta) else { return }
         guard phase == .ready, connection != nil, let model, model.engineV3Enabled, model.autoCompile, !exportRunning,
               !tv.hasMarkedText() else { return }
         // Live Share: the fast path never sends to a host whose confinement
@@ -1224,9 +1235,10 @@ final class EngineV3Session {
         guard fastPathAllowed(model: model) else { return }
         let typing = nextKeystrokeNs != nil || NSApp.currentEvent?.type == .keyDown
         let path = model.activePath
+        // A key can arrive between a tab switch and the editor showing the new tab.
+        if let shown = (tv.delegate as? SourceEditorView.Coordinator)?.lastDocumentID, shown != model.editorDocumentIdentity { return }
         guard typing, let base = hostBytes[path], sentTexts[path] != nil || fastPending.contains(path) else { return }
         guard let project, project.exists, recreatingCopy !== project else { return } // the slow path re-creates it
-        let r = storage.editedRange, delta = storage.changeInLength
         let oldLength = r.length - delta
         guard r.location != NSNotFound, r.length <= 4096, oldLength >= 0, oldLength <= 4096 else { return }
         let now = MonotonicClock.nowNs()
@@ -1234,8 +1246,10 @@ final class EngineV3Session {
         let insert = text.substring(with: r)
         let (prefix, delete, total, anchors) = EngineV3Edits.fastSplice(text: text, edited: r, delta: delta, base: base,
                                                                         anchors: fastAnchors[path])
-        guard delete >= 0, prefix + delete <= base else { return }
+        guard delete >= 0, prefix + delete <= base,
+              hostStep.agrees(held: fastPending.contains(path) ? nil : sentTexts[path], prefix: prefix, units: oldLength, delete: delete) else { return }
         sent = true
+        hostStep.sent(shown: true)
         fastAnchors = [path: anchors]
         // What the slow path checks the model's text against (bytes, not a
         // count: a wrong offset with the right total would go unseen).
@@ -1435,6 +1449,7 @@ final class EngineV3Session {
     func textChanged(model: ShellModel, activeText: String? = nil, keystrokeNs: UInt64? = nil) {
         if let activeText {
             caretModelTextChanged(model: model, text: activeText)
+            hostStep.modelChanged(outside: caretEditorOutOfStep)
             problemHold.lastEditNs = MonotonicClock.nowNs()
         }
         guard phase == .ready, connection != nil else { return }
@@ -1453,8 +1468,9 @@ final class EngineV3Session {
         }
         if let activeText, fastPending.contains(path) {
             fastPending.remove(path)
-            if activeText.utf8.count == hostBytes[path], Self.fastCheckHolds(fastCheck[path], activeText) {
+            if !hostStep.behind, activeText.utf8.count == hostBytes[path], Self.fastCheckHolds(fastCheck[path], activeText) {
                 sentTexts[path] = activeText
+                hostStep.sent(shown: true)
                 // The fast path's compiles (and any sent since) read this text.
                 if let id = fastSentID[path] {
                     for k in compiledTexts.keys where k >= id { compiledTexts[k]?[path] = activeText }
@@ -2007,10 +2023,11 @@ final class EngineV3Session {
             Self.sendQueue.async { for path in closed { project.relink(path) } }
         }
         var req = request(model: model)
+        hostStep.sent(shown: activeText != nil && !caretEditorOutOfStep)
         for doc in docs {
             if fastPending.contains(doc.path) { continue } // the fast path holds it; the model's copy is behind
             if let old = sentTexts[doc.path] {
-                if old == doc.text { continue }
+                if old.sameBytes(as: doc.text) { continue } // (`==` takes a letter composed differently for the same)
                 var a = old, b = doc.text
                 a.makeContiguousUTF8(); b.makeContiguousUTF8()
                 let edit: DL3CompileRequest.Edit? = a.utf8.withContiguousStorageIfAvailable { ab in
@@ -2790,8 +2807,18 @@ final class EngineV3Session {
             }
             statusNote = "error: \(j["code"]?.string ?? "?") \(j["message"]?.string ?? "")"
             log(statusNote)
-            if let project, !project.exists, let model { compile(model: model, reason: "recover") }
+            if let project, !project.exists, let model { compile(model: model, reason: "recover") } else { resendRefused(j) }
         }
+    }
+
+    /// The host could not take a compile's changes (an edit past the end of
+    /// its text, a full disk): its texts are no longer what was sent, so
+    /// every document goes out whole, once until another compile is refused.
+    private func resendRefused(_ j: DL3JSON) {
+        guard ["request", "files"].contains(j["code"]?.string ?? ""), let id = j["id"]?.int.map(Int.init), id > resentID, let model else { return }
+        sentTexts = [:]; hostBytes = [:]; fastPending = []; fastAnchors = [:]; fastCheck = [:]
+        resentID = nextID
+        compile(model: model, reason: "recover")
     }
 
     // MARK: instant reopen
@@ -3982,10 +4009,16 @@ enum EngineV3Edits {
     /// UTF-8 length of `range` of `s` (Core Foundation's converter, no copy).
     static func utf8Count(_ s: NSString, _ range: NSRange) -> Int {
         guard range.length > 0 else { return 0 }
-        var used: CFIndex = 0
-        CFStringGetBytes(s as CFString, CFRange(location: range.location, length: range.length),
-                         CFStringBuiltInEncodings.UTF8.rawValue, 0, false, nil, 0, &used)
-        return used
+        var at = range.location, total = 0
+        while at < NSMaxRange(range) {
+            var used: CFIndex = 0
+            at += CFStringGetBytes(s as CFString, CFRange(location: at, length: NSMaxRange(range) - at),
+                                   CFStringBuiltInEncodings.UTF8.rawValue, 0, false, nil, 0, &used)
+            total += used
+            // It stops at half a surrogate pair, which becomes U+FFFD in the text sent.
+            if at < NSMaxRange(range) { at += 1; total += 3 }
+        }
+        return total
     }
 
     /// Where the fast path last measured a document (lane LIVE-30MS): points
