@@ -470,6 +470,15 @@ impl CatalogFace {
             fetch: None,
         };
         if listing == Some(false) {
+            // Core Text gives no font by name for the system's own faces,
+            // whose PostScript name starts with a dot (`.SFNS-Regular`,
+            // full name `System Font`): TeX Live 2026's xetex on macOS 26
+            // finds none of the 283 names of the installed ones
+            // (2026-12-27). AquaKana, whose PostScript name has no dot, is
+            // found.
+            if ps.as_deref().is_some_and(|n| n.starts_with('.')) {
+                return Vec::new();
+            }
             let names = core_text_names(&records, ps);
             if let Some(faces) = core_text_faces(&src, &face, &records, &names) {
                 return faces
@@ -1059,8 +1068,8 @@ struct Entry {
 /// file's ctime in its stamp, #2504; 3: a face's named instances and
 /// variable pattern, #2545; 4: Core Text's names and named instances of a
 /// variable font; 5: both; 6: on macOS one Core Text name per list,
-/// `core_text_names`).
-const NAME_CACHE_VERSION: &str = "flashtex-xetex font names 6";
+/// `core_text_names`; 7: without macOS's hidden faces).
+const NAME_CACHE_VERSION: &str = "flashtex-xetex font names 7";
 
 impl NameCache {
     /// `$FLASHTEX_CACHE_DIR`, else the user's cache directory

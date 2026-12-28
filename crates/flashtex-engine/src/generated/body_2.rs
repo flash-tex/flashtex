@@ -1838,6 +1838,9 @@ impl Globals {
                 self.pause_for_instructions();
             }
         }
+        if self.flashtex_long_run() {
+            self.flashtex_end_long_run();
+        }
     }
 
     /// Sometimes \TeX\ has read too far and wants to ``unscan'' what it has
@@ -4574,6 +4577,9 @@ impl Globals {
                                 b = self.is_in_csname;
                                 self.is_in_csname = true;
                                 loop {
+                                    if (self.cur_input.state_field == token_list) {
+                                        p = self.flashtex_name_run(p);
+                                    }
                                     self.get_x_token();
                                     if (self.cur_cs == 0i32) {
                                         {
@@ -4614,8 +4620,15 @@ impl Globals {
                                 // §399
                                 self.is_in_csname = b;
                                 // §401
-                                j = self.first;
-                                p = __av_mem[crate::ix::U((r) as usize)].hh_rh();
+                                j = self.flashtex_name_chars(r);
+                                if (j >= 0i32) {
+                                    p = null;
+                                } else {
+                                    {
+                                        j = self.first;
+                                        p = __av_mem[crate::ix::U((r) as usize)].hh_rh();
+                                    }
+                                }
                                 while (p != null) {
                                     {
                                         if (j >= self.pk_buf_stack) {

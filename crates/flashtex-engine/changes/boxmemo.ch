@@ -39,9 +39,9 @@
 %   for them (a character, or a control sequence whose meaning the key
 %   already holds, at the body's level or above); every other token goes
 %   through |get_next| as before those changes, so that |flashtex_bm_next|
-%   sees each control sequence that matters. [4] (skipped conditional
-%   text) reads none in place during a recording, and [10] tests
-%   |bm_rec_on| itself.
+%   sees each control sequence that matters. The runs of [4] (skipped
+%   conditional text), [13] and [14] read nothing during a recording, and
+%   [10] tests |bm_rec_on| itself.
 %   A control sequence |get_next| delivers to a caller that looks only at
 %   the token (|intr_weak|, |matching|, |skipping|) is keyed by whether it
 %   is \.{\\outer}, a \.\# or an alignment tab, or an \.{\\if} or \.{\\fi}
@@ -410,16 +410,6 @@ begin_file_reading; name:=m+1;
 @y
 if bm_rec_on then flashtex_bm_read_ln(m);
 begin_file_reading; name:=m+1;
-@z
-
-@x changes/throughput.ch [4] - ... and the skipped text of a conditional
-  if state=token_list then if loc<>null then if not intr_rec_on then
-    if not wn then
-    begin t:=info(loc);
-@y
-  if state=token_list then if loc<>null then if not(intr_rec_on or bm_rec_on) then
-    if not wn then
-    begin t:=info(loc);
 @z
 
 @x pdftex.web l.11842 (after changes/intrinsics.ch) - a recording never ends a conditional it did not begin

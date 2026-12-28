@@ -92,6 +92,9 @@ final class EngineV3Session {
     /// The external tools' state for the pane and the status bar ("Running
     /// bibtex paper…", a failure, or why one did not run); nil when settled.
     private(set) var toolNote: String?
+    /// `toolNote` when it says why a program did not run: it holds until the
+    /// host says that nothing is skipped any more.
+    @ObservationIgnored private var skipNote: String?
     /// DIAGNOSTICs from bibtex/biber/makeindex (`source`) of the latest tool
     /// cycle: kept apart from the TeX run's, which a follow-up compile's
     /// STARTED resets, and shown with them.
@@ -419,6 +422,10 @@ final class EngineV3Session {
     @ObservationIgnored private var hostStep = EngineV3HostStep()
     /// The compile that last sent every document whole after a refusal (`resendRefused`).
     @ObservationIgnored private var resentID = 0
+    /// Compares the host's files with the texts sent, while nothing happens (`scheduleSameTextCheck`).
+    @ObservationIgnored private var sameTextCheck = EngineV3SameTextCheck()
+    /// Open documents renamed since the last compile: nothing has their old names (`compile`).
+    @ObservationIgnored private var renamedAway: Set<String> = []
     @ObservationIgnored private var project: EngineV3Mirror?
     /// The project copy the host compiles in (tests).
     var projectCopyRoot: URL? { project?.root }
@@ -747,6 +754,7 @@ final class EngineV3Session {
             // project compile in a host launched confined; `compile`
             // relaunches when that changes.
             blockedReads = []
+            forgetConfinement()
             let h = try EngineV3HostProcess(executable: exe, mode: mode.mode, format: mode.format, confineRoots: model.flatMap { confineRoots(for: $0) }) { event in
                 EngineV3Session.onMain { ref.value?.hostEvent(event, generation: generation) }
             }
@@ -812,6 +820,7 @@ final class EngineV3Session {
         phase = .idle
         EngineV3MemoryPressure.shared.unregister(self)
         sentTexts = [:]; hostBytes = [:]; fastPending = []; fastAnchors = [:]; fastCheck = [:]; compiledTexts = [:]; fastSentID = [:]; caretWindows = [:]; caretWindow = nil
+        renamedAway = []; sameTextCheck.checked([])
         dropPages()
         layoutRevision &+= 1
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
@@ -926,7 +935,7 @@ final class EngineV3Session {
         let next = EngineV3StallBound.describe(EngineV3StallBound.seconds(explicit: true))
         log("stopping the host while typesetting: \(why); \(Int(worked)) s of processor time, silent for \(Int(silent)) s")
         stopRunningCompile(statusNote: "stopped · \(why) · ⌘B compiles with a \(next) limit",
-                           firstError: "TeX did not finish: \(why). The compile was stopped; ⌘B compiles again with a \(next) limit.")
+                           firstError: "TeX did not finish: \(why). The compile was stopped. Compile Again allows up to \(next).")
     }
 
     /// The processor time the host has used since its last message, read by
@@ -1224,6 +1233,7 @@ final class EngineV3Session {
             if !sent {
                 fastAnchors = [:]
                 hostStep.missed(r, delta: delta, marked: tv.hasMarkedText(), whole: r.location == 0 && r.length == storage.length)
+                if tv.hasMarkedText() { scheduleSameTextCheck() } // given up, it ends in no edit and no compile
             }
         }
         guard hostStep.allows(r, delta: delta) else { return }
@@ -1281,17 +1291,48 @@ final class EngineV3Session {
     /// Live Share's (`confineRoots(_:)`), else an untrusted project's
     /// (`untrustedRoots`), else nil (pdfTeX's own rules, exactly).
     func confineRoots(for model: ShellModel) -> [String]? {
-        if let r = Self.confineRoots(model) { return r }
+        if sessionPinned(model) { return Self.confineRoots(model) }
         guard let root = model.project.projectRoot else { return nil }
         // The walk's decision applies to the project it was made for.
         let decided: Bool? = !trustPending && project?.source == root ? projectTrusted : nil
         if decided == true { return nil } // (at every key typed: before the main file is looked for)
         let main = root.appendingPathComponent(Self.mainFile(model: model))
         guard Self.wantsUntrustedConfinement(root: root, main: main, decided: decided) else { return nil }
+        if decided != nil, let u = untrusted, u.root == root, u.main == main, u.files == trustSharedFiles { return u.roots }
+        confinementLookups &+= 1
         // A shared folder: the files the decision found the document reads,
         // else (not decided yet) the main file alone.
         let shared = EngineV3Trust.isShared(root) ? (decided != nil ? trustSharedFiles ?? [main] : [main]) : nil
-        return Self.untrustedRoots(projectRoot: root, sharedFiles: shared)
+        let roots = Self.untrustedRoots(projectRoot: root, sharedFiles: shared)
+        if decided != nil { untrusted = (root, main, trustSharedFiles, roots) }
+        return roots
+    }
+
+    /// `forcesPinnedCompile` for `model`'s project, asked up to three times
+    /// at every key: where the folder lies is looked up on disk once.
+    private func sessionPinned(_ model: ShellModel) -> Bool {
+        if model.liveShare.isActive { return true }
+        guard let root = model.project.projectRoot else { return false }
+        if let c = sessionCopy, c.root == root { return c.isCopy }
+        confinementLookups &+= 1
+        let isCopy = model.liveShare.forcesPinnedCompile(root: root)
+        sessionCopy = (root, isCopy)
+        return isCopy
+    }
+
+    /// What the file system said of the project's confinement (whether it is
+    /// a Live Share copy; an untrusted project's roots, for which TeX Live is
+    /// searched for in some twenty folders). Kept while typing, and looked up
+    /// again at every other compile (`forgetConfinement`): each key of a
+    /// downloaded project read `/etc/paths` and listed TeX Live's folders.
+    @ObservationIgnored private var sessionCopy: (root: URL, isCopy: Bool)?
+    @ObservationIgnored private var untrusted: (root: URL, main: URL, files: [URL]?, roots: [String])?
+    /// Times the file system was asked (tests).
+    @ObservationIgnored private(set) var confinementLookups = 0
+
+    private func forgetConfinement() {
+        sessionCopy = nil
+        untrusted = nil
     }
 
     /// Whether a project's compiles are read-confined because it is not
@@ -1384,7 +1425,7 @@ final class EngineV3Session {
         let want = confineRoots(for: model)
         guard host.confineRoots != want else { return false }
         // Live Share confines to the project alone; trust adds the TeX tree and fonts.
-        let why = Self.confineRoots(model) != nil || (host.confined && !Self.areUntrustedRoots(host.confineRoots)) ? "Live Share" : "project trust"
+        let why = sessionPinned(model) || (host.confined && !Self.areUntrustedRoots(host.confineRoots)) ? "Live Share" : "project trust"
         log("relaunching the host \(want == nil ? "unconfined" : "confined") (\(why))")
         if host.confined, want == nil { clearOutputAfterSession() }
         blockedReads = []
@@ -1420,6 +1461,9 @@ final class EngineV3Session {
 
     /// The project copy's output folder (tests).
     var outputDirectory: URL? { project?.output }
+
+    /// The name TeX gives the document's run and its files (`crop` for `crop.dtx`).
+    var jobName: String { DL3CompileRequest.jobName(main: mainFile, root: project?.root) }
 
     /// Whether the running host is confined (tests and evidence).
     var hostConfineRoots: [String]?? { host.map(\.confineRoots) }
@@ -1519,12 +1563,30 @@ final class EngineV3Session {
     static func mainFile(model: ShellModel) -> String {
         let entry = model.project.entryPath
         let docs = model.documents
-        func declaresClass(_ text: String) -> Bool {
-            text.range(of: #"(?m)^[^%\n]*\\documentclass"#, options: .regularExpression) != nil
-        }
         if let e = docs.first(where: { $0.path == entry }), declaresClass(e.text) { return entry }
         return docs.first(where: { declaresClass($0.text) })?.path ?? entry
     }
+
+    /// Whether `text` has a `\documentclass` with no `%` before it on its
+    /// line. Asked at every key, and a chapter opened alone has none to stop
+    /// at: a byte search (a regular expression went through each line of it).
+    nonisolated static func declaresClass(_ text: String) -> Bool {
+        var text = text
+        return text.withUTF8 { b in
+            guard let base = b.baseAddress else { return false }
+            var at = 0
+            while at < b.count, let hit = memmem(base + at, b.count - at, classCommand, classCommand.count) {
+                let found = UnsafeRawPointer(hit) - UnsafeRawPointer(base)
+                var i = found - 1
+                while i >= 0, b[i] != 0x25, b[i] != 0x0A, b[i] != 0x0D { i -= 1 }
+                if i < 0 || b[i] != 0x25 { return true }
+                at = found + classCommand.count
+            }
+            return false
+        }
+    }
+
+    nonisolated private static let classCommand = Array("\\documentclass".utf8)
 
     /// The window opened another project or file (ShellModel.replaceProject):
     /// compile it now, from a fresh copy of the project.
@@ -1727,7 +1789,7 @@ final class EngineV3Session {
         nextID += 1
         req.outputDir = project.output.path
         req.format = host?.format ?? EngineV3Mode.classic.format
-        req.jobname = (entry as NSString).lastPathComponent.replacingOccurrences(of: ".tex", with: "")
+        req.jobname = jobName
         req.haveFonts = DL3ResourceCache.shared.heldFontKeys
         req.fontFormats = ["type3", "truetype", "opentype"] // DL3Renderer draws these (lane P3-FONTS-2)
         // `viewport` makes the host typeset up to that page first. For the
@@ -1744,7 +1806,7 @@ final class EngineV3Session {
         // Owner decision 9A: a project from elsewhere runs no shell commands until trusted.
         // Live Share: a session copy, or any project while a session runs,
         // compiles with the session pins (proposal §6.2), trusted or not.
-        let pinned = model.liveShare.forcesPinnedCompile(root: model.project.projectRoot)
+        let pinned = sessionPinned(model)
         req.shellEscape = pinned ? "off" : EngineV3Trust.shellEscape(trusted: projectTrusted && !trustPending)
         // Protocol 3.2: bibtex, biber and makeindex run in the host as latexmk
         // would, only for a trusted project (DESIGN.md §4.5, owner 9A); an
@@ -1887,6 +1949,7 @@ final class EngineV3Session {
         // Live Share: a session's text compiles only in a confined host (and
         // a host launched confined serves nothing else). Relaunch, not
         // counted as a crash; the fresh host compiles when it is ready.
+        if reason != "edit" { forgetConfinement() }
         if relaunchIfConfinementChanged(model: model) { return }
         // A Unicode document runs in flashtex-host-unicode (EngineV3Mode).
         if relaunchIfModeChanged(model: model, activeText: activeText) { return }
@@ -2020,8 +2083,10 @@ final class EngineV3Session {
                 sentTexts[path] = nil; hostBytes[path] = nil; fastAnchors[path] = nil; fastCheck[path] = nil
                 fastPending.remove(path)
             }
-            Self.sendQueue.async { for path in closed { project.relink(path) } }
+            let gone = renamedAway
+            Self.sendQueue.async { for path in closed { project.relink(path, renamed: gone.contains(path)) } }
         }
+        if !renamedAway.isEmpty { renamedAway = [] }
         var req = request(model: model)
         hostStep.sent(shown: activeText != nil && !caretEditorOutOfStep)
         for doc in docs {
@@ -2308,8 +2373,7 @@ final class EngineV3Session {
     /// TeX's `.log` of the last compile (gap A21): `<output dir>/<jobname>.log`.
     var texLogURL: URL? {
         guard let project else { return nil }
-        let job = (mainFile as NSString).lastPathComponent.replacingOccurrences(of: ".tex", with: "")
-        let url = project.output.appendingPathComponent(job + ".log")
+        let url = project.output.appendingPathComponent(jobName + ".log")
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
@@ -2445,7 +2509,8 @@ final class EngineV3Session {
             }
             problemsOwed = true // published once per drain (`flushEvents`)
         case "skip":
-            toolNote = "\(name)\(file) not run: \(j["reason"]?.string ?? "skipped")"
+            toolNote = EngineV3ToolNote.notRun("\(name)\(file)", because: j["reason"]?.string ?? "skipped")
+            skipNote = toolNote
             if EngineV3Biber.isConsentRequest(j["reason"]?.string ?? ""), let p = EngineV3Biber.currentPin(), !EngineV3Biber.consented(p) {
                 biberConsentShown = true
             }
@@ -2453,7 +2518,7 @@ final class EngineV3Session {
             if let cycle = toolsCycleID, id >= cycle { toolsCycleID = nil }
             lastSettledID = max(lastSettledID, id)
             if id >= newestClientStartedID { toolsShowChange = false }
-            if toolNote?.hasPrefix("Running ") == true { toolNote = nil }
+            toolNote = EngineV3ToolNote.settled(toolNote, skip: skipNote, skipped: j["skipped"]?.int)
             if j["limit"]?.bool == true { toolNote = "Bibliography and index: stopped after \(j["rounds"]?.int ?? 5) rounds." }
             problemsOwed = true // published once per drain (`flushEvents`)
             maybeSendExport()
@@ -2761,7 +2826,7 @@ final class EngineV3Session {
                     // and the package scan follow their publication.
                     // An untrusted project's refused reads (not Live Share's:
                     // trusting does not end a session's confinement).
-                    if let host, host.confined, Self.confineRoots(model) == nil {
+                    if let host, host.confined, !sessionPinned(model) {
                         let r = host.refusals()
                         if r != blockedReads { blockedReads = r }
                     } else if !blockedReads.isEmpty {
@@ -2782,6 +2847,7 @@ final class EngineV3Session {
             for k in caretWindows.keys where k <= compileID { caretWindows[k] = nil }
             latency.done(compile: compileID, cancelled: status == "cancelled", hostFirstPageMs: j["first_page_ms"]?.double)
             if compileID >= lastSentID, compiling { compiling = false; compileRunningLong = false }
+            if !compiling { scheduleSameTextCheck() }
             if let t = typesettingID, compileID >= t { typesettingID = nil }
             for k in unanswered.keys where k <= compileID { unanswered[k] = nil }
             if status != "cancelled" { settledGeneration = hostGeneration; setHostPriority(); lastDoneID = max(lastDoneID, compileID); contentStamp &+= 1; scheduleCaretMark() }
@@ -2819,6 +2885,73 @@ final class EngineV3Session {
         sentTexts = [:]; hostBytes = [:]; fastPending = []; fastAnchors = [:]; fastCheck = [:]
         resentID = nextID
         compile(model: model, reason: "recover")
+    }
+
+    /// An open document has another name now.
+    func documentRenamed(from path: String) { renamedAway.insert(path) }
+
+    // MARK: the host's texts
+
+    /// Seconds without a key or a compile before the host's files are compared (tests shorten it).
+    @ObservationIgnored var sameTextCheckAfter: TimeInterval = 2
+    /// Documents sent whole again because the host's file was another text (tests).
+    @ObservationIgnored private(set) var driftsMended = 0
+
+    /// Once after each run of keys, when nothing has been typed or compiled
+    /// for a moment: does the model have the text the editor shows, and is
+    /// each open document's file in the copy, which the host reads and
+    /// writes, the text sent? For a key this is one timer at most (its
+    /// compile's end sets it), and texts and files are compared off the main thread.
+    private func scheduleSameTextCheck() {
+        guard !sameTextCheck.waiting else { return }
+        sameTextCheck.waiting = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + sameTextCheckAfter) { [weak self] in
+            guard let self else { return }
+            self.sameTextCheck.waiting = false
+            // (a compile, a key held back or an export under way ends in a compile's end, which asks again)
+            guard self.phase == .ready, !self.compiling, !self.exportRunning, !self.editsWaiting, self.fastPending.isEmpty,
+                  self.problemHold.editor?.hasMarkedText() != true,
+                  let project = self.project, project.exists, self.recreatingCopy !== project else { return }
+            let quiet = Double(MonotonicClock.nowNs() &- self.problemHold.lastEditNs) / 1e9
+            guard quiet >= self.sameTextCheckAfter else { return self.scheduleSameTextCheck() }
+            self.compareHostTexts(project)
+        }
+    }
+
+    private func compareHostTexts(_ project: EngineV3Mirror) {
+        let texts = sentTexts, root = project.root, id = lastSentID, generation = hostGeneration
+        let ref = EngineV3WeakRef(self)
+        let edited = problemHold.lastEditNs
+        let editor = problemHold.editor?.delegate as? SourceEditorView.Coordinator
+        let known = editor?.lastKnownText, shown = problemHold.editor.flatMap { editor?.textAtHand(of: $0) }
+        DispatchQueue.global(qos: .utility).async {
+            let unreported = known.flatMap { known in shown.map { !$0.sameBytes(as: known) } } ?? false
+            let drifts = texts.compactMap { path, text in
+                EngineV3SameTextCheck.drift(of: root.appendingPathComponent(path), from: text).map { (path, $0) }
+            }
+            EngineV3Session.onMain {
+                // Sent since: the files were read while the host may have been writing them.
+                guard let s = ref.value, s.lastSentID == id, s.hostGeneration == generation, s.phase == .ready, let model = s.model,
+                      s.problemHold.editor?.hasMarkedText() != true else { return }
+                // (the model's text is the one the editor last gave or took: no newer one is on its way to it)
+                if unreported, let known, s.problemHold.lastEditNs == edited, let tv = s.problemHold.editor,
+                   let editor = tv.delegate as? SourceEditorView.Coordinator, editor.lastDocumentID == model.editorDocumentIdentity,
+                   model.activeText.sameBytes(as: known) {
+                    s.caretEditorEdited = true
+                    return editor.takeUnreportedChange(in: tv) // (its compile's end asks again)
+                }
+                let mend = drifts.filter { s.sameTextCheck.mends($0.0) }
+                s.sameTextCheck.checked(Set(drifts.map(\.0)))
+                guard !mend.isEmpty else { return }
+                for (path, d) in mend {
+                    s.log("the engine's copy of a document was not the editor's text (\(d.held) bytes, not \(d.sent); different from byte \(d.at)): sent again whole")
+                    s.sentTexts[path] = nil; s.hostBytes[path] = nil; s.fastAnchors[path] = nil; s.fastCheck[path] = nil
+                    s.fastPending.remove(path)
+                    s.driftsMended += 1
+                }
+                if model.autoCompile { s.compile(model: model, reason: "recover") } // else the next compile sends them
+            }
+        }
     }
 
     // MARK: instant reopen
@@ -3102,6 +3235,11 @@ final class EngineV3Session {
         let copyTexts = copyTexts ?? EngineV3CopyTexts(roots: roots)
         // A row in a file no tab has open maps through the copy's text (#2819).
         func text(_ file: String) -> String? { texts?[file] ?? documents[file] ?? copyTexts.text(file) }
+        var chapters: [String: String]?, characters: [String: RuntimeV1.SourceRange?] = [:]
+        func project() -> [String: String] {
+            if chapters == nil { chapters = EngineV3Mistake.withChapters(projectTexts, text: copyTexts.text) }
+            return chapters!
+        }
         var lines = EngineV3LineIndexes()
         // Made once for all the rows (EDITOR-FREEZE: a long book's thousands
         // of rows each searched every text at each DONE, seconds on main): a
@@ -3116,6 +3254,9 @@ final class EngineV3Session {
         }
         var labelSites: [String: [EngineV3DiagPresent.Site]]?
         var loadSites: [String: EngineV3DiagPresent.Site?] = [:]
+        // The first error at each text.
+        struct Text: Hashable { var file: String, line: Int, from: Int, to: Int }
+        var firstAt: [Text: DL3Diag] = [:]
         return diags.enumerated().compactMap { i, d in
             guard d.severity != "info" else { return nil } // \show, tight/loose boxes: not problems
             guard folds[i] == nil else { return nil }
@@ -3126,7 +3267,13 @@ final class EngineV3Session {
                 ? EngineV3DiagPresent.undefinedHeadline(named ?? d.trace.first.flatMap { EngineV3DiagPresent.lastControlWord($0.before) })
                 : EngineV3DiagPresent.headline(code: d.code, message: d.message)
             if EngineV3DiagPresent.endedEarly(d) { message = "The file ended before \\end{document}" }
+            if let whole = EngineV3DiagPresent.packageHeadline(message, code: d.code, detail: d.detail) { message = whole }
             var source: RuntimeV1.SourceRange?
+            var outside: String? // what a message from a file outside the project says about its place
+            var filePrefix = ""
+            func frames() -> [(file: String, line: Int, col: Int?)] {
+                d.trace.filter { $0.kind == "file" }.compactMap { f in f.loc?.file.map { (file: rel($0), line: f.loc?.line ?? 0, col: f.loc?.col) } }
+            }
             if let file = d.file.map(rel) {
                 if let line = d.line, let text = text(file), let lineRange = lines.range(file, text, line: line) {
                     let len = lineRange.count
@@ -3142,8 +3289,11 @@ final class EngineV3Session {
                         end = endLine.lowerBound + min(ec, endLine.count)
                     }
                     source = RuntimeV1.SourceRange(path: file, startByte: lineRange.lowerBound + a, endByte: end)
+                } else if let found = EngineV3Mistake.outside(d, file: file, frames: frames(), texts: projectTexts, text: text, range: { lines.range($0, $1, line: $2) }) {
+                    (source, outside) = (found.source, found.note)
                 } else {
-                    message = "\((file as NSString).lastPathComponent)\(d.line.map { ":\($0)" } ?? "")\(d.col.map { ":\($0 + 1)" } ?? ""): " + message
+                    filePrefix = "\((file as NSString).lastPathComponent)\(d.line.map { ":\($0)" } ?? "")\(d.col.map { ":\($0 + 1)" } ?? ""): "
+                    message = filePrefix + message
                 }
             }
             var notes: [String] = []
@@ -3153,10 +3303,10 @@ final class EngineV3Session {
                 notes.append(note)
                 // TeX's display of the box (fonts and all) only where the row has no text to show.
                 if source == nil, let detail = d.detail, !detail.isEmpty { notes.append(detail) }
-            } else if let detail = d.detail.flatMap(EngineV3Explain.plainDetail) { notes.append(detail) }
+            } else if let detail = d.detail.flatMap(EngineV3Explain.plainDetail), EngineV3Mistake.missingFont(detail) == nil { notes.append(detail) }
             let macros = d.trace.filter { $0.kind == "macro" }
             for (k, f) in macros.enumerated() {
-                let name = (f.name ?? "a macro").trimmingCharacters(in: .whitespaces)
+                let name = (f.name ?? "a macro").trimmingCharacters(in: .whitespacesAndNewlines)
                 var def = f.def.flatMap { l in l.file.map { "\(rel($0))\(l.line.map { ":\($0)" } ?? "")" } }
                 // The definition in the project's text: where the engine says it was made (#1593),
                 // else (the engine names no site) the project's one definition of it.
@@ -3179,13 +3329,16 @@ final class EngineV3Session {
                 // Only a macro with a known definition (the user's, in effect): the
                 // kernel's own (\GenericWarning, \@setref, \use_i:nn) say nothing to the
                 // author, nor does a name with @ that the project's text does not define
-                // (\reserved@a, which LaTeX made while it read the document).
-                if let def, found != nil || !name.contains("@") { notes.append("in \(name) (defined at \(def))") }
+                // (\reserved@a, which LaTeX made while it read the document), nor one a
+                // package outside the project defines, nor LaTeX's nameless and spaced ones.
+                if let def, found != nil || !(name.isEmpty || def.hasPrefix("/") || name.contains { "@_: \n".contains($0) }) {
+                    notes.append("in \(name) (defined at \(def))")
+                }
             }
             // A problem inside a project package or class is also marked where
             // the document loads it (#2824; EditorDiagnostics.packageHints).
             if let source, ProjectManifest.isPackagePath(source.path) {
-                let frames = d.trace.filter { $0.kind == "file" }.compactMap { f in f.loc?.file.map { (file: rel($0), line: f.loc?.line ?? 0) } }
+                let frames = frames().map { (file: $0.file, line: $0.line) }
                 let outer = frames.drop { $0.file == source.path }.first.map { "\($0.file):\($0.line)" } ?? ""
                 let key = source.path + "\u{0}" + outer
                 if loadSites[key] == nil { loadSites[key] = .some(EngineV3PackageSite.site(of: source.path, in: projectTexts, near: frames)) }
@@ -3212,6 +3365,26 @@ final class EngineV3Session {
             // "did you mean \textbf?": the old engine's mechanical fix, only
             // where the range is the very name TeX reports (EngineV3Fixes.swift).
             if undefined, let texts, explained.help?.replacement == nil { explained = EngineV3Fixes.fix(explained, named: named, texts: texts) }
+            if let outside { explained.notes = (explained.notes ?? []) + [outside] }
+            // The mistake itself, where TeX noticed it later or elsewhere (EngineV3Mistake.swift).
+            explained = EngineV3Mistake.apply(explained, code: d.code, message: d.message, detail: d.detail, text: text,
+                                            project: project)
+            // (TeX names no place for a character its font lacks: the first one in the project)
+            if d.code == "tex/missing-character", explained.source == nil, let c = EngineV3Mistake.missingCharacter(d.message) {
+                if characters[c] == nil { characters[c] = .some(EngineV3Mistake.first(c, in: project())) }
+                explained.source = characters[c]!
+            }
+            if d.severity == "error", let file = d.file, let line = d.line, let r = d.range, r.1 > r.0 {
+                let here = Text(file: file, line: line, from: r.0, to: r.1)
+                if let first = firstAt[here] {
+                    if EngineV3Mistake.follows(d, first), explained.source == source {
+                        explained.notes = [EngineV3Mistake.consequence]
+                        if explained.help?.replacement == nil { explained.help = nil }
+                    }
+                } else { firstAt[here] = d }
+            }
+            // (a row that has found its place no longer names another in its message)
+            if !filePrefix.isEmpty, explained.source != nil, explained.message.hasPrefix(filePrefix) { explained.message.removeFirst(filePrefix.count) }
             if recovered.contains(i) { explained.message = EngineV3ErrorPolicy.marked(explained.message, engine: engine) }
             return explained
         }
@@ -4468,12 +4641,17 @@ final class EngineV3Mirror: @unchecked Sendable { // only `let`s; its walks touc
     /// project's file again, so the engine reads the disk (#2738: the copy
     /// kept the old text and outside edits, even ⌘B, never reached the
     /// preview). Only a regular file is replaced; nothing when the project
-    /// has no such file (a new, unsaved one).
-    func relink(_ relativePath: String) {
+    /// has no such file (a new, unsaved one), unless the document has another
+    /// name now (`renamed`): then the old name is no file in the copy either.
+    func relink(_ relativePath: String, renamed: Bool = false) {
         guard let source else { return }
         let fm = FileManager.default
         let src = source.appendingPathComponent(relativePath).standardizedFileURL
-        guard src.path.hasPrefix(source.standardizedFileURL.path + "/"), fm.fileExists(atPath: src.path) else { return }
+        guard src.path.hasPrefix(source.standardizedFileURL.path + "/") else { return }
+        guard fm.fileExists(atPath: src.path) else {
+            if renamed { try? fm.removeItem(at: place(relativePath)) }
+            return
+        }
         let dst = place(relativePath)
         if (try? fm.destinationOfSymbolicLink(atPath: dst.path)) != nil { return }
         try? fm.removeItem(at: dst)

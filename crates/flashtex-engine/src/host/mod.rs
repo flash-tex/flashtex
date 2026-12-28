@@ -1597,7 +1597,13 @@ impl S0Image {
             let _ = std::fs::remove_file(&tmp);
             e
         };
-        let mut f = std::io::BufWriter::with_capacity(1 << 20, f);
+        let len = data_off as usize
+            + match dense {
+                true => at.len() * CHUNK_BYTES,
+                false => pages.len() * S0_PAGE,
+            };
+        let f = std::io::BufWriter::with_capacity(1 << 20, f);
+        let mut f = crate::persist::Sealed::new(f, len as u64);
         let pad = vec![0u8; data_off as usize - 8 - head.len()];
         f.write_all(&(head.len() as u64).to_le_bytes())
             .and_then(|_| f.write_all(&head))
@@ -1634,6 +1640,7 @@ impl S0Image {
             }
         }
         drop(data);
+        let f = f.finish().map_err(|e| gone(format!("{tmp}: {e}")))?;
         let f = f.into_inner().map_err(|e| gone(format!("{tmp}: {e}")))?;
         // (a file whose sync failed may not be on disk as written: never
         // renamed over the one that is)
@@ -1673,7 +1680,7 @@ pub(crate) fn data_hash(present: &[u32], data: &[u8]) -> [u64; 2] {
 /// that no longer runs (`kill(pid, 0)` finds none) other than this one: a
 /// live writer's file is never touched. Elsewhere than Unix nothing is
 /// removed.
-pub(crate) fn remove_dead_tmps(path: &str) {
+pub fn remove_dead_tmps(path: &str) {
     #[cfg(unix)]
     {
         let p = std::path::Path::new(path);
@@ -1760,6 +1767,8 @@ pub fn read_s0_keeping(
         if Vec::<u8>::dec(&mut r)? != MAGIC {
             return Err("not an S0 file".into());
         }
+        // (every byte, before any more of it is believed)
+        let bytes = crate::persist::unsealed(bytes).map_err(|e| format!("S0 file {e}"))?;
         let mut key = Key::dec(&mut r)?;
         if key.build != engine_build() {
             return Err("S0 was saved by another engine build".into());
@@ -1896,8 +1905,10 @@ pub fn read_s0_keeping(
 // `ExtRecord::warnings`; v15: the kept forms hold what they read,
 // `KeptForm::reads`; v16: the side table by place,
 // `displaylist::SidePlaces`; v17: the records hold the length of the
-// used-character journal, `ExtRecord::marks`)
-const MAGIC: &[u8] = b"flashtex S0 v18";
+// used-character journal, `ExtRecord::marks`; v18: sealed,
+// `persist::Sealed`; v19: stretched fonts are numbered from the top,
+// changes/font-numbers.ch)
+const MAGIC: &[u8] = b"flashtex S0 v19";
 
 /// The granule of S₀'s pages in the file (v5): Apple silicon's page, which
 /// every supported system's page size divides (4 KB elsewhere).
